@@ -42,7 +42,7 @@ export default function PageHeader(props: {
         .page-header--end { align-items: flex-end; }
         .page-header--center { align-items: center; }
         .page-header__identity, .page-header__copy { min-width: 0; }
-        .page-header h1 { margin: 0; font-family: "IBM Plex Sans Condensed", sans-serif; font-size: clamp(32px, 5cqi, 42px); font-weight: 600; line-height: 0.98; letter-spacing: -0.02em; }
+        .page-header h1 { margin: 0; font-family: var(--font-sans); font-size: clamp(32px, 5cqi, 42px); font-weight: 600; line-height: 0.98; letter-spacing: -0.02em; }
         .page-header p { max-width: 680px; margin: 8px 0 0; color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
         .page-header__actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
         @container page (max-width: 740px) {

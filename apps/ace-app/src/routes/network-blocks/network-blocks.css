@@ -1,6 +1,6 @@
 @scope (.network-blocks-page) {
     h2 {
-        font-family: "IBM Plex Sans Condensed", sans-serif;
+        font-family: var(--font-sans);
     }
 
     .create-action {
@@ -52,7 +52,7 @@
     }
 
     .engine-offline strong {
-        font-family: "IBM Plex Sans Condensed", sans-serif;
+        font-family: var(--font-sans);
         font-size: 15px;
     }
 
@@ -140,7 +140,7 @@
     }
 
     .starter-paths strong {
-        font-family: "IBM Plex Sans Condensed", sans-serif;
+        font-family: var(--font-sans);
         font-size: 14px;
         font-weight: 600;
     }

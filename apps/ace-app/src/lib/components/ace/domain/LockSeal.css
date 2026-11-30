@@ -66,7 +66,7 @@
 
 .lock-seal .seal-copy strong {
     display: block;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 15px;
     font-weight: 600;
     line-height: 1.1;

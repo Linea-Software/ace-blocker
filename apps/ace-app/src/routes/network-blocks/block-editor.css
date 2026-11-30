@@ -31,7 +31,7 @@
 }
 .editor-title-row h1 {
     font:
-        600 clamp(26px, 4cqi, 32px)/1.15 "IBM Plex Sans Condensed",
+        600 clamp(26px, 4cqi, 32px)/1.15 "Plus Jakarta Sans Variable",
         sans-serif;
 }
 .editor-title-row p {
@@ -140,7 +140,7 @@
 }
 .step-intro h2 {
     font:
-        600 25px/1.25 "IBM Plex Sans Condensed",
+        600 25px/1.25 "Plus Jakarta Sans Variable",
         sans-serif;
     outline: none;
 }

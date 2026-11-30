@@ -21,7 +21,7 @@
 
 :is(.ace-settings-debug) h2 {
     margin: 0;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 18px;
     font-weight: 600;
 }
@@ -53,7 +53,7 @@
 :is(.ace-settings-debug) .setting-copy label,
 :is(.ace-settings-debug) .setting-copy strong {
     display: block;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 14px;
     font-weight: 600;
     color: var(--foreground);

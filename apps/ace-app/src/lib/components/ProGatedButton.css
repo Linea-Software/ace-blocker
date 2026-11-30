@@ -12,7 +12,7 @@
     border-radius: 4px;
     background: var(--card);
     color: var(--foreground);
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 14px;
     font-weight: 600;
     line-height: 1.2;

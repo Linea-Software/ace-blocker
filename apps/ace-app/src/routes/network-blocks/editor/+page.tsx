@@ -122,7 +122,7 @@ export default function BlockEditorPage() {
             />
             <style>{`
                 .editor-error { max-width: 660px; margin: 50px auto; padding: 26px; border: 1px solid var(--border); background: var(--card); }
-                .editor-error h1 { font: 600 26px "IBM Plex Sans Condensed", sans-serif; }
+                .editor-error h1 { font: 600 26px var(--font-sans); }
                 .editor-error p { margin: 12px 0; color: var(--muted-foreground); }
                 .editor-error a { text-decoration: underline; text-underline-offset: 3px; }
             `}</style>

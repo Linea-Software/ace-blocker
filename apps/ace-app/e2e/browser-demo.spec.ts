@@ -101,7 +101,7 @@ test("Network Block rails distinguish active and scheduled states without Pro am
         await expect(scheduled.locator(".state-rail span")).toHaveCSS("background-color", dark ? "rgb(154, 170, 184)" : "rgb(125, 142, 154)");
         await expect(active.locator(".state-rail")).toHaveCSS("width", "5px");
         await expect(active.locator(".state-word")).toHaveCSS("color", dark ? "rgb(74, 222, 128)" : "rgb(22, 101, 52)");
-        await expect(active.locator(".enable-switch")).toHaveCSS("background-color", dark ? "rgb(233, 238, 243)" : "rgb(32, 46, 57)");
+        await expect(active.locator(".enable-switch")).toHaveCSS("background-color", dark ? "rgb(242, 239, 232)" : "rgb(37, 45, 57)");
         await page.screenshot({ path: `test-results/network-block-palette-${dark ? "dark" : "light"}.png` });
     }
 });

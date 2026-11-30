@@ -31,7 +31,7 @@
 }
 
 .engine-state strong {
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 13px;
     font-weight: 600;
 }

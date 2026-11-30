@@ -48,9 +48,9 @@ test("Network Block wizard preserves the draft across steps and is usable at 800
     await expect(steps.nth(0)).toHaveAttribute("aria-current", "step");
     for (const dark of [false, true]) {
         await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
-        const foreground = dark ? "rgb(233, 238, 243)" : "rgb(32, 46, 57)";
-        const background = dark ? "rgb(18, 23, 28)" : "rgb(205, 220, 229)";
-        const card = dark ? "rgb(33, 41, 50)" : "rgb(226, 234, 240)";
+        const foreground = dark ? "rgb(242, 239, 232)" : "rgb(37, 45, 57)";
+        const background = dark ? "rgb(20, 29, 50)" : "rgb(237, 236, 230)";
+        const card = dark ? "rgb(32, 45, 69)" : "rgb(249, 248, 244)";
         await expect(steps.nth(0)).toHaveCSS("background-color", foreground);
         await expect(steps.nth(0).locator(".step-label")).toHaveCSS("color", background);
         await expect(steps.nth(0).locator(".step-number")).toHaveCSS("color", background);
@@ -83,8 +83,8 @@ test("Network Block wizard preserves the draft across steps and is usable at 800
 
     await steps.nth(1).click();
     await expect(steps.nth(1)).toHaveAttribute("aria-current", "step");
-    await expect(steps.nth(1)).toHaveCSS("background-color", "rgb(233, 238, 243)");
-    await expect(steps.nth(0)).toHaveCSS("background-color", "rgb(33, 41, 50)");
+    await expect(steps.nth(1)).toHaveCSS("background-color", "rgb(242, 239, 232)");
+    await expect(steps.nth(0)).toHaveCSS("background-color", "rgb(32, 45, 69)");
     await expect(steps.nth(0).locator(".step-number svg.lucide-check")).toBeVisible();
     await expect(
         editor.getByRole("heading", { name: "When should this block run?" }),

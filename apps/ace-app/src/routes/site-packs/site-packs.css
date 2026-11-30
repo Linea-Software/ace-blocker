@@ -1,6 +1,6 @@
 @scope (.site-packs-page) {
     h2 {
-        font-family: "IBM Plex Sans Condensed", sans-serif;
+        font-family: var(--font-sans);
     }
 
     .catalog-toolbar {
@@ -137,7 +137,7 @@
     }
 
     .load-error strong {
-        font-family: "IBM Plex Sans Condensed", sans-serif;
+        font-family: var(--font-sans);
     }
 
     .load-error p {

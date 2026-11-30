@@ -47,7 +47,7 @@
 }
 .site-pack-row .identity-heading strong {
     overflow: hidden;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 15px;
     font-weight: 600;
     text-overflow: ellipsis;

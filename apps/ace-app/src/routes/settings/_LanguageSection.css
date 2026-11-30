@@ -19,7 +19,7 @@
 :is(.ace-settings-language) h2 {
     margin: 0;
     font:
-        600 18px "IBM Plex Sans Condensed",
+        600 18px "Plus Jakarta Sans Variable",
         sans-serif;
 }
 :is(.ace-settings-language) header p {
@@ -41,7 +41,7 @@
 }
 :is(.ace-settings-language) label {
     font:
-        600 14px "IBM Plex Sans Condensed",
+        600 14px "Plus Jakarta Sans Variable",
         sans-serif;
 }
 :is(.ace-settings-language) select {
@@ -53,7 +53,7 @@
     background: var(--background);
     color: var(--foreground);
     font:
-        500 13px "IBM Plex Sans",
+        500 13px "Plus Jakarta Sans Variable",
         sans-serif;
     cursor: pointer;
 }

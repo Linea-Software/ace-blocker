@@ -39,7 +39,7 @@
 
 .inspector h2 {
     margin: 0;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 26px;
     font-weight: 600;
     line-height: 1;

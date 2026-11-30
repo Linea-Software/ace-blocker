@@ -1,6 +1,6 @@
 # Ace App — UI identity and rebuild brief
 
-Status: **approved target direction** for the next Ace desktop frontend.
+Status: **experimental Midnight & Porcelain branch** for the next Ace desktop frontend.
 
 This document defines the local visual and interaction rules for `ace-app`.
 It adds to the project-level brief at `../docs/ai/UI_IDENTITY.md`.
@@ -99,18 +99,18 @@ Avoid:
 
 ## 5. Palette
 
-### Mineral / Gunmetal (shared with the website)
+### Porcelain / Midnight (shared with the website)
 
 | Semantic surface | Light | Dark |
 | --- | --- | --- |
-| Workspace | `#CDDCE5` | `#12171C` |
-| Panel | `#E2EAF0` | `#212932` |
-| Raised dialog / menu | `#F0F5F8` | `#2C3641` |
-| Modal header / footer | `#E2EAF0` | `#35414D` |
-| Control | `#D5E1E9` | `#414E5C` |
-| Strong border | `#647C8C` | `#94A4B3` |
-| Primary text | `#202E39` | `#E9EEF3` |
-| Secondary text | `#465A69` | `#BFCAD5` |
+| Workspace | `#EDECE6` | `#141D32` |
+| Panel | `#F9F8F4` | `#202D45` |
+| Raised dialog / menu | `#FDFBF7` | `#2B3952` |
+| Modal header / footer | `#F0EFE9` | `#26344C` |
+| Control | `#E1E3DE` | `#394B66` |
+| Strong border | `#737B7B` | `#8C9CB3` |
+| Primary text | `#252D39` | `#F2EFE8` |
+| Secondary text | `#505963` | `#C3CAD5` |
 
 Brand amber remains `#FFB000` in both themes. Use semantic surface variables in
 `src/app.css`; do not introduce hard-coded theme colors in individual controls.
@@ -134,8 +134,8 @@ Network Block activity uses a 5px success-green rail, status dot and state text;
 
 Use:
 
-- **IBM Plex Sans** for normal UI text;
-- **IBM Plex Sans Condensed** for page titles and important state labels;
+- **Plus Jakarta Sans** for normal UI text;
+- **Plus Jakarta Sans** for page titles and important state labels; IBM Plex Sans Condensed only for the compact navigation rail;
 - **IBM Plex Mono** for times, durations, counts, schedules, and machine or status data.
 
 Do not use monospace only as technical decoration.

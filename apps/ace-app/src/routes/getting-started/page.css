@@ -5,7 +5,7 @@
 
 .guide-workspace h2,
 .guide-workspace h3 {
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
 }
 
 .replay-strip,
@@ -131,7 +131,7 @@
 }
 
 .concept-copy strong {
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 15px;
     font-weight: 600;
 }

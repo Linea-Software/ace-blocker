@@ -1,10 +1,5 @@
-@import "@fontsource/ibm-plex-sans/400.css";
-@import "@fontsource/ibm-plex-sans/500.css";
-@import "@fontsource/ibm-plex-sans/600.css";
-@import "@fontsource/ibm-plex-sans/700.css";
-@import "@fontsource/ibm-plex-sans-condensed/500.css";
+@import "@fontsource-variable/plus-jakarta-sans";
 @import "@fontsource/ibm-plex-sans-condensed/600.css";
-@import "@fontsource/ibm-plex-sans-condensed/700.css";
 @import "@fontsource/ibm-plex-mono/400.css";
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "@fontsource/ibm-plex-mono/600.css";
@@ -14,19 +9,20 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-    --surface-base: #cddce5;
-    --surface-panel: #e2eaf0;
-    --surface-raised: #f0f5f8;
-    --surface-control: #d5e1e9;
-    --surface-modal-chrome: #e2eaf0;
-    --surface-sidebar: #c3d4df;
-    --surface-hover: #c3d4df;
-    --border-subtle: #95aab9;
-    --border-strong: #647c8c;
-    --text-primary: #202e39;
-    --text-secondary: #465a69;
-    --overlay: rgb(18 23 28 / 68%);
-    --modal-shadow: 0 20px 60px rgb(18 23 28 / 30%);
+    --surface-base: #edece6;
+    --nav-active: #cdd2d8;
+    --surface-panel: #f9f8f4;
+    --surface-raised: #fdfbf7;
+    --surface-control: #e1e3de;
+    --surface-modal-chrome: #f0efe9;
+    --surface-sidebar: #e1e3de;
+    --surface-hover: #d4d7d1;
+    --border-subtle: #b7bcb8;
+    --border-strong: #737b7b;
+    --text-primary: #252d39;
+    --text-secondary: #505963;
+    --overlay: rgb(20 29 50 / 55%);
+    --modal-shadow: 0 20px 60px rgb(20 29 50 / 28%);
 
     --ace-signal: #ffb000;
     --ace-signal-bright: #ffc533;
@@ -34,17 +30,17 @@
     --ace-pro: var(--ace-signal);
     --ace-pro-text: var(--foreground);
     --ace-pro-border: var(--ace-signal);
-    --ace-ink: #10100e;
-    --ace-graphite: #212932;
-    --ace-steel: #414e5c;
-    --ace-ash: #7d8e9a;
-    --ace-paper: #cddce5;
-    --ace-paper-strong: #f0f5f8;
-    --ace-line: #95aab9;
+    --ace-ink: #141d32;
+    --ace-graphite: #202d45;
+    --ace-steel: #394b66;
+    --ace-ash: #687476;
+    --ace-paper: #edece6;
+    --ace-paper-strong: #fdfbf7;
+    --ace-line: #b7bcb8;
     --ace-success: #166534;
     --ace-danger: #b42318;
     --ace-information: #426784;
-    --ace-text-tertiary: #465a69;
+    --ace-text-tertiary: #505963;
 
     --radius: 0.375rem;
     --background: var(--surface-base);
@@ -75,26 +71,27 @@
     --sidebar-foreground: var(--text-primary);
     --sidebar-primary: var(--text-primary);
     --sidebar-primary-foreground: var(--surface-base);
-    --sidebar-accent: var(--surface-control);
+    --sidebar-accent: var(--nav-active);
     --sidebar-accent-foreground: var(--text-primary);
     --sidebar-border: var(--border-subtle);
     --sidebar-ring: var(--text-secondary);
 }
 
 .dark {
-    --surface-base: #12171c;
-    --surface-panel: #212932;
-    --surface-raised: #2c3641;
-    --surface-control: #414e5c;
-    --surface-modal-chrome: #35414d;
-    --surface-sidebar: #1a222b;
-    --surface-hover: #4b5a69;
-    --border-subtle: #637180;
-    --border-strong: #94a4b3;
-    --text-primary: #e9eef3;
-    --text-secondary: #bfcad5;
-    --overlay: rgb(0 0 0 / 76%);
-    --modal-shadow: 0 20px 64px rgb(0 0 0 / 60%);
+    --surface-base: #141d32;
+    --nav-active: #394b66;
+    --surface-panel: #202d45;
+    --surface-raised: #2b3952;
+    --surface-control: #394b66;
+    --surface-modal-chrome: #26344c;
+    --surface-sidebar: #19243a;
+    --surface-hover: #435570;
+    --border-subtle: #566881;
+    --border-strong: #8c9cb3;
+    --text-primary: #f2efe8;
+    --text-secondary: #c3cad5;
+    --overlay: rgb(8 12 22 / 65%);
+    --modal-shadow: 0 20px 64px rgb(8 12 22 / 55%);
 
     --background: var(--surface-base);
     --foreground: var(--text-primary);
@@ -108,7 +105,7 @@
     --secondary-foreground: var(--text-primary);
     --muted: var(--surface-control);
     --muted-foreground: var(--text-secondary);
-    --ace-text-tertiary: #aabac8;
+    --ace-text-tertiary: #b9c3d1;
     --ace-pro-text: var(--ace-pro);
     --ace-pro-border: var(--ace-signal);
     --accent: var(--surface-hover);
@@ -123,7 +120,7 @@
     --chart-3: #9bc68f;
     --chart-4: #a9a69b;
     --chart-5: #ef786d;
-    --ace-ash: #9aaab8;
+    --ace-ash: #9daabd;
     --ace-success: #4ade80;
     --ace-danger: #ef786d;
     --ace-information: #8eaccb;
@@ -131,7 +128,7 @@
     --sidebar-foreground: var(--text-primary);
     --sidebar-primary: var(--text-primary);
     --sidebar-primary-foreground: var(--surface-base);
-    --sidebar-accent: var(--surface-control);
+    --sidebar-accent: var(--nav-active);
     --sidebar-accent-foreground: var(--text-primary);
     --sidebar-border: var(--border-subtle);
     --sidebar-ring: var(--text-secondary);
@@ -141,8 +138,8 @@
     --color-surface-control: var(--surface-control);
     --color-surface-raised: var(--surface-raised);
     --color-border-strong: var(--border-strong);
-    --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
-    --font-condensed: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+    --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+    --font-condensed: var(--font-sans);
     --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 
     --shadow-sm: 0 1px 2px rgba(16, 16, 14, 0.08);

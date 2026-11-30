@@ -90,7 +90,7 @@
 
 .network-policy .state-word {
     color: var(--muted-foreground);
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 13px;
     font-weight: 600;
 }
@@ -120,7 +120,7 @@
     margin: 0;
     overflow: hidden;
     color: var(--foreground);
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: clamp(20px, 3cqi, 24px);
     font-weight: 600;
     line-height: 1.05;
@@ -148,7 +148,7 @@
 }
 
 .network-policy .unscheduled-copy {
-    font-family: "IBM Plex Sans", sans-serif;
+    font-family: "Plus Jakarta Sans Variable", sans-serif;
 }
 
 .network-policy .transition-copy {

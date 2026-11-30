@@ -21,7 +21,7 @@
 
 :is(.ace-settings-license) h2 {
     margin: 0;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 18px;
     font-weight: 600;
 }
@@ -77,7 +77,7 @@
 
 :is(.ace-settings-license) .plan-copy h3 {
     margin: 0;
-    font-family: "IBM Plex Sans Condensed", sans-serif;
+    font-family: var(--font-sans);
     font-size: 15px;
     font-weight: 600;
 }
