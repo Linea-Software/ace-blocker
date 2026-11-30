@@ -2,13 +2,13 @@
     position: relative;
     display: grid;
     grid-template-columns: 5px minmax(0, 1fr);
-    overflow: hidden;
     border: 1px solid var(--border);
     border-radius: 7px;
     background: var(--card);
-    transition:
-        border-color 150ms ease,
-        background 150ms ease;
+}
+
+.network-policy:has([aria-expanded="true"]) {
+    z-index: 2;
 }
 
 .network-policy:hover {
@@ -17,7 +17,8 @@
 
 .network-policy .state-rail {
     position: relative;
-    border-right: 1px solid var(--border);
+    border-radius: 6px 0 0 6px;
+    overflow: hidden;
     background: var(--muted);
 }
 
@@ -46,10 +47,10 @@
 .network-policy .policy-header {
     min-width: 0;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 20px;
-    padding: 17px 18px 14px;
+    padding: 16px 18px 12px;
 }
 
 .network-policy .identity {
@@ -85,7 +86,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 4px;
+    margin: 0;
 }
 
 .network-policy .state-word {
@@ -118,14 +119,12 @@
 
 .network-policy h2 {
     margin: 0;
-    overflow: hidden;
+    overflow-wrap: anywhere;
     color: var(--foreground);
     font-family: var(--font-sans);
     font-size: clamp(20px, 3cqi, 24px);
     font-weight: 600;
-    line-height: 1.05;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.2;
 }
 
 .network-policy .schedule-copy {
@@ -134,7 +133,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    overflow: hidden;
+    flex-wrap: wrap;
     color: var(--muted-foreground);
     font-family: "IBM Plex Mono", monospace;
     font-size: 13px;
@@ -142,9 +141,7 @@
 }
 
 .network-policy .schedule-copy > span:first-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .network-policy .unscheduled-copy {
@@ -152,26 +149,40 @@
 }
 
 .network-policy .transition-copy {
-    flex: 0 0 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
     padding-left: 9px;
     border-left: 1px solid var(--border);
     color: var(--foreground);
     font-size: 12px;
 }
 
+.network-policy .policy-state {
+    display: grid;
+    justify-items: end;
+    gap: 7px;
+    flex: 0 0 auto;
+}
+
+.network-policy .policy-footer {
+    background: var(--surface-base);
+    border-top: 1px solid var(--border);
+    border-bottom-right-radius: 6px;
+    padding: 8px 18px;
+}
+
 .network-policy .actions {
     display: flex;
     align-items: center;
-    gap: 3px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
 .network-policy .enable-action {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    margin-right: 5px;
-    padding-right: 10px;
-    border-right: 1px solid var(--border);
     color: var(--muted-foreground);
     font-size: 12px;
     font-weight: 500;
@@ -185,7 +196,7 @@
     height: 22px;
     min-height: 22px;
     padding: 2px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-strong);
     border-radius: 12px;
     background: var(--muted);
 }
@@ -224,37 +235,44 @@
     background: transparent;
     color: var(--foreground);
     cursor: pointer;
-    transition:
-        background 140ms ease,
-        border-color 140ms ease,
-        color 140ms ease;
+
 }
 
-.network-policy .quiet-action {
+.network-policy :is(.quiet-action, .more-action) {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 0 9px;
-    color: var(--muted-foreground);
-    font-size: 12px;
-    font-weight: 500;
-}
-
-.network-policy .quiet-action:hover {
-    border-color: var(--border);
-    background: var(--muted);
+    justify-content: center;
+    gap: 7px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-control);
     color: var(--foreground);
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 36px;
 }
 
-.network-policy .commit-action {
-    border-color: var(--border);
-    color: var(--foreground);
+.network-policy .more-action {
+    padding: 0;
+    width: 36px;
 }
 
-.network-policy .commit-action:hover {
+.network-policy .edit-action {
+    background: var(--surface-raised);
+}
+
+.network-policy :is(.quiet-action, .more-action):hover:not(:disabled) {
+    background: var(--surface-hover);
     border-color: var(--foreground);
-    background: var(--muted);
-    color: var(--foreground);
+}
+
+.network-policy :is(.quiet-action, .more-action):focus-visible {
+    outline: 2px solid var(--foreground);
+    outline-offset: 2px;
+}
+
+.network-policy [role="menuitem"] {
+    color: var(--ace-danger);
 }
 
 .network-policy button:disabled {
@@ -274,11 +292,28 @@
 .network-policy .policy-grid {
     display: flex;
     align-items: center;
-    padding: 10px 18px 13px;
-    border-top: 1px solid var(--border);
-    margin: 0 18px;
-    padding-left: 0;
-    padding-right: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 0 18px 12px;
+}
+
+.network-policy .policy-protection {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 7px;
+    min-width: 0;
+    color: var(--foreground);
+    font-size: 12px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.network-policy .protection-detail {
+    font-weight: 400;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
 }
 
 .network-policy .policy-facts {
@@ -317,40 +352,39 @@
 
 @container page (max-width: 680px) {
     .network-policy .policy-header {
-        flex-direction: column;
         gap: 12px;
     }
 
-    .network-policy .actions {
-        width: 100%;
-    }
-
-    .network-policy .policy-facts {
-        justify-self: stretch;
+    .network-policy .policy-grid {
+        align-items: flex-start;
+        flex-direction: column;
     }
 }
 
 @container page (max-width: 480px) {
-    .network-policy .policy-name-row {
-        gap: 10px;
-    }
-    .network-policy .policy-icon {
-        width: 36px;
-        height: 36px;
-        flex-basis: 36px;
-    }
-    .network-policy .schedule-copy {
-        align-items: flex-start;
-        flex-direction: column;
-        gap: 4px;
+    .network-policy .policy-header {
+        flex-wrap: wrap;
+        padding-inline: 12px;
     }
 
-    .network-policy .transition-copy {
-        padding-left: 0;
-        border-left: 0;
+    .network-policy .identity {
+        flex-basis: 100%;
     }
 
-    .network-policy .actions {
+    .network-policy .policy-state {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        width: 100%;
         flex-wrap: wrap;
     }
+
+    .network-policy .policy-name-row { gap: 10px; }
+    .network-policy .policy-icon { width: 36px; height: 36px; flex-basis: 36px; }
+    .network-policy .schedule-copy { gap: 4px; }
+    .network-policy .transition-copy { padding-left: 0; border-left: 0; }
+    .network-policy .policy-grid { padding-inline: 12px; }
+    .network-policy .policy-footer { padding-inline: 12px; }
+    .network-policy .policy-facts > div + div { padding-left: 0; border-left: 0; }
+    .network-policy .actions { justify-content: flex-start; }
 }

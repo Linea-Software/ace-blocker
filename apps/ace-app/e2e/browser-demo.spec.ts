@@ -97,11 +97,45 @@ test("Network Block rails distinguish active and scheduled states without Pro am
     await expect(scheduled).toBeVisible();
     for (const dark of [false, true]) {
         await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
+        await expect(active).toHaveCSS("background-color", dark ? "rgb(32, 45, 69)" : "rgb(249, 248, 244)");
+        await expect(active.locator(".policy-footer")).toHaveCSS("background-color", dark ? "rgb(20, 29, 50)" : "rgb(237, 236, 230)");
+        await expect(active.locator(".commit-action")).toHaveCSS("background-color", dark ? "rgb(57, 75, 102)" : "rgb(225, 227, 222)");
         await expect(active.locator(".state-rail span")).toHaveCSS("background-color", dark ? "rgb(74, 222, 128)" : "rgb(22, 101, 52)");
-        await expect(scheduled.locator(".state-rail span")).toHaveCSS("background-color", dark ? "rgb(154, 170, 184)" : "rgb(125, 142, 154)");
+        await expect(scheduled.locator(".state-rail span")).toHaveCSS("background-color", dark ? "rgb(157, 170, 189)" : "rgb(104, 116, 118)");
         await expect(active.locator(".state-rail")).toHaveCSS("width", "5px");
         await expect(active.locator(".state-word")).toHaveCSS("color", dark ? "rgb(74, 222, 128)" : "rgb(22, 101, 52)");
         await expect(active.locator(".enable-switch")).toHaveCSS("background-color", dark ? "rgb(242, 239, 232)" : "rgb(37, 45, 57)");
         await page.screenshot({ path: `test-results/network-block-palette-${dark ? "dark" : "light"}.png` });
+    }
+});
+
+
+test("Network Block actions remain readable and menus are not clipped at compact widths", async ({ page }) => {
+    await page.goto("/network-blocks");
+    const cards = page.getByTestId("network-policy");
+    await expect(cards.first()).toBeVisible();
+    for (const width of [1050, 800, 360]) {
+        await page.setViewportSize({ width, height: 800 });
+        for (const dark of [false, true]) {
+            await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
+            for (const card of await cards.all()) {
+                await expect(card.locator(".policy-state").getByRole("switch")).toBeVisible();
+                await expect(card.locator(".policy-footer .edit-action")).toBeVisible();
+                const overflow = await card.evaluate((el) => el.scrollWidth - el.clientWidth);
+                expect(overflow).toBeLessThanOrEqual(1);
+            }
+            const first = cards.first();
+            await first.getByRole("button", { name: "More options" }).click();
+            const item = first.getByRole("menuitem", { name: "Delete" });
+            await expect(item).toBeVisible();
+            const unobscured = await item.evaluate((el) => {
+                const box = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+            });
+            expect(unobscured).toBe(true);
+            await page.keyboard.press("Escape");
+            await expect(item).toHaveCount(0);
+            await page.screenshot({path: `test-results/network-redesign-${width}-${dark ? "dark" : "light"}.png`});
+        }
     }
 });

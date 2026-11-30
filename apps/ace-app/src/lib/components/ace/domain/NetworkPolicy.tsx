@@ -18,7 +18,6 @@ import {
     Trash2,
     Ellipsis,
 } from "@lucide/solid";
-import LockSeal from "./LockSeal";
 import { findNextScheduleTransition } from "$lib/utils/schedule-transitions";
 import { getPackIcon } from "../solid-pack-icons";
 
@@ -225,19 +224,8 @@ export default function NetworkPolicy(props: {
                 <span />
             </div>
             <div class="policy-body">
-                <Show when={locked()}>
-                    <LockSeal
-                        compact
-                        title={lockLabel()}
-                        description={lockDescription()}
-                        detail={formatLockEnd(props.policy.lockInfo?.lockEnd)}
-                    />
-                </Show>
                 <div class="policy-header">
                     <div class="identity">
-                        <div class="state-line">
-                            <span class="state-word">{stateLabel()}</span>
-                        </div>
                         <div class="policy-name-row">
                             <span
                                 class="policy-icon"
@@ -268,7 +256,10 @@ export default function NetworkPolicy(props: {
                             </div>
                         </div>
                     </div>
-                    <div class="actions">
+                    <div class="policy-state">
+                        <div class="state-line">
+                            <span class="state-word">{stateLabel()}</span>
+                        </div>
                         <div class="enable-action">
                             <span>{m.block_enabled_label()}</span>
                             <button
@@ -299,9 +290,41 @@ export default function NetworkPolicy(props: {
                                 <span class="enable-thumb" aria-hidden="true" />
                             </button>
                         </div>
+                    </div>
+                </div>
+                <div class="policy-grid">
+                    <dl class="policy-facts">
+                        <div>
+                            <dt>{m.sites_lists()}</dt>
+                            <dd>{props.policy.sitesListCount ?? 0}</dd>
+                        </div>
+                        <div>
+                            <dt>{m.custom_rules()}</dt>
+                            <dd>{props.policy.rulesCount ?? 0}</dd>
+                        </div>
+                        <Show when={props.policy.safeSearch}>
+                            <div data-testid="network-policy-safe-search">
+                                <dt>{m.force_safe_search()}</dt>
+                                <dd>{m.block_safe_search_included()}</dd>
+                            </div>
+                        </Show>
+                    </dl>
+                    <Show when={locked()}>
+                        <div class="policy-protection" title={lockDescription()}>
+                            <Lock size={15} aria-hidden="true" />
+                            <span>{lockLabel()}</span>
+                            <Show when={formatLockEnd(props.policy.lockInfo?.lockEnd)}>
+                                <span class="protection-detail">{formatLockEnd(props.policy.lockInfo?.lockEnd)}</span>
+                            </Show>
+                            <span class="sr-only">{lockDescription()}</span>
+                        </div>
+                    </Show>
+                </div>
+                <div class="policy-footer">
+                    <div class="policy-actions actions">
                         <button
                             type="button"
-                            class="quiet-action"
+                            class="quiet-action edit-action"
                             onClick={() => props.onEdit(props.policy)}
                         >
                             <Show
@@ -319,10 +342,7 @@ export default function NetworkPolicy(props: {
                         </button>
                         <button
                             type="button"
-                            class={[
-                                "quiet-action",
-                                { "commit-action": !locked() },
-                            ]}
+                            class="quiet-action commit-action"
                             onClick={() => props.onLock(props.policy)}
                             aria-label={lockActionAria()}
                             title={lockLabel()}
@@ -343,7 +363,7 @@ export default function NetworkPolicy(props: {
                                 onClick={() => setMenuOpen((v) => !v)}
                                 aria-haspopup="menu"
                                 aria-expanded={menuOpen() ? "true" : "false"}
-                                class="inline-flex size-9 items-center justify-center rounded-sm border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
+                                class="inline-flex size-9 items-center justify-center more-action rounded-sm"
                                 aria-label={m.more_options()}
                                 title={m.more_options()}
                             >
@@ -352,7 +372,7 @@ export default function NetworkPolicy(props: {
                             <Show when={menuOpen()}>
                                 <div
                                     role="menu"
-                                    class="absolute z-50 right-0 top-full mt-1 min-w-36 rounded-sm border border-border bg-popover p-1 shadow-none"
+                                    class="absolute z-50 right-0 top-full mt-1 min-w-36 rounded-sm border border-input bg-popover p-1 shadow-md"
                                 >
                                     <button
                                         type="button"
@@ -376,24 +396,6 @@ export default function NetworkPolicy(props: {
                             </Show>
                         </div>
                     </div>
-                </div>
-                <div class="policy-grid">
-                    <dl class="policy-facts">
-                        <div>
-                            <dt>{m.sites_lists()}</dt>
-                            <dd>{props.policy.sitesListCount ?? 0}</dd>
-                        </div>
-                        <div>
-                            <dt>{m.custom_rules()}</dt>
-                            <dd>{props.policy.rulesCount ?? 0}</dd>
-                        </div>
-                        <Show when={props.policy.safeSearch}>
-                            <div data-testid="network-policy-safe-search">
-                                <dt>{m.force_safe_search()}</dt>
-                                <dd>{m.block_safe_search_included()}</dd>
-                            </div>
-                        </Show>
-                    </dl>
                 </div>
             </div>
         </article>
