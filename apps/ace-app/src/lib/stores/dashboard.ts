@@ -38,16 +38,16 @@ class DashboardStore {
         ]);
     }
 
-    async refresh() {
+    async refresh(): Promise<boolean> {
         this.loadError = false;
         // Single batch call replaces the previous dashboard polling.
         const response = await getDashboardSnapshot();
 
-        if (response.error) {
+        if (response.error || !response.data) {
             console.error("Dashboard Polling - Batch Error:", response.error);
             this.loadError = true;
             this.isLoading = false;
-            return;
+            return false;
         }
 
         const snapshot = response.data;
@@ -77,6 +77,7 @@ class DashboardStore {
         }
 
         this.isLoading = false;
+        return true;
     }
 }
 

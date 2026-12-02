@@ -1,3 +1,4 @@
+import { engineStore } from "$lib/stores/engine";
 import { For, onSettled } from "solid-js";
 import { Dynamic } from "@solidjs/web";
 import * as Accordion from "$lib/components/ui/accordion/solid";
@@ -179,6 +180,7 @@ export default function GettingStartedPage() {
                     <div class="replay-actions">
                         <button
                             type="button"
+                            disabled={!engineStore.isAlive}
                             onClick={() => onboardingStore.startTour()}
                         >
                             <Compass size={15} aria-hidden="true" />
@@ -186,6 +188,7 @@ export default function GettingStartedPage() {
                         </button>
                         <button
                             type="button"
+                            disabled={!engineStore.isAlive}
                             onClick={() => onboardingStore.restartWizard()}
                         >
                             <RotateCcw size={15} aria-hidden="true" />

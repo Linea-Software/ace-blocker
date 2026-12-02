@@ -216,6 +216,10 @@ It must answer:
 
 Show active policies and upcoming schedule changes before generic metric cards. Keep Resistance directly below active policies in an independent column; a longer upcoming schedule must not create blank space between them. An empty upcoming schedule is a compact informational row.
 
+### Recovery
+
+When the desktop cannot verify its protection, replace service-dependent pages with a single recovery workspace, without a duplicate header warning. Do not equate loss of IPC with proof that enforcement has stopped. Keep local appearance/language settings, Guide and Help accessible with a compact persistent status strip. Disable setup replay during recovery. Use read-only health checks, automatic retry, a manual retry, and a fresh dashboard snapshot before reopening the current route. Technical diagnostics must be opt-in and limited to coarse connection status and check time; never expose tokens, rules, or raw transport errors.
+
 ### Blocks
 
 Network Blocks are **policy objects**.

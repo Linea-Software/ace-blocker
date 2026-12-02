@@ -71,21 +71,82 @@ test.describe("Desktop UI friction", () => {
         await expect(settingsLink).toBeInViewport();
     });
 
-    test("Offline Blocks does not offer an unusable create action", async ({
-        page,
-    }) => {
+    test("Recovery replaces unavailable pages without duplicate alerts and restores the current route", async ({ page }) => {
         await page.goto("/network-blocks");
-        await expect(
-            page.getByRole("heading", { name: "Network Blocks" }),
-        ).toBeVisible({
-            timeout: 15_000,
+        await expect(page.getByRole("heading", { name: "Network Blocks" })).toBeVisible();
+        await page.evaluate(async () => {
+            const path = "/src/lib/stores/engine.ts";
+            const loaded = performance.getEntriesByType("resource")
+                .map(entry => new URL(entry.name))
+                .filter(url => url.pathname === path).at(-1);
+            const { engineStore } = await import(
+                /* @vite-ignore */ loaded ? loaded.pathname + loaded.search : path
+            );
+            const fixture = { connected: false, retryCount: 0, store: engineStore };
+            (window as any).__recoveryFixture = fixture;
+            // Presentation fixture only: never calls or mutates a native service.
+            engineStore.refresh = async () => {
+                fixture.retryCount++;
+                engineStore.lastCheckedAt = Date.now();
+                engineStore.isAlive = fixture.connected;
+                engineStore.lastCheck = fixture.connected ? "ok" : "connection_failed";
+                return fixture.connected;
+            };
+            engineStore.isAlive = false;
+            engineStore.outageSince = Date.now();
+            engineStore.lastCheckedAt = Date.now();
+            engineStore.lastCheck = "connection_failed";
         });
-        await expect(
-            page.getByRole("button", { name: "Create Block" }),
-        ).toBeDisabled();
-        await expect(
-            page.getByRole("link", { name: "Getting Started" }),
-        ).toBeVisible();
+
+        const recovery = page.getByTestId("recovery-screen");
+        const nav = page.getByRole("navigation");
+        await expect(recovery).toBeVisible();
+        await expect(recovery).toHaveAttribute("data-state", "reconnecting");
+        await expect(recovery.getByRole("heading", { name: "Protection unavailable" })).toBeVisible();
+        await expect(page.getByTestId("recovery-status-strip")).toHaveCount(0);
+        await expect(page.getByRole("heading", { name: "Network Blocks" })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Create Block" })).toHaveCount(0);
+        await recovery.getByRole("button", { name: "Troubleshoot" }).click();
+        await expect(recovery.getByText(/restart your computer/)).toBeVisible();
+        await recovery.getByText("Technical details", { exact: true }).click();
+        await expect(recovery.getByText("Could not contact Ace Engine.")).toBeVisible();
+        await expect(recovery.locator("textarea")).toHaveValue(/Last check: connection_failed/);
+
+        await page.evaluate(() => {
+            const store = (window as any).__recoveryFixture.store;
+            store.lastCheckedAt = store.outageSince + 20_000;
+        });
+        await expect(recovery).toHaveAttribute("data-state", "unavailable");
+        await recovery.getByRole("button", { name: "Retry now" }).click();
+        expect(await page.evaluate(() => (window as any).__recoveryFixture.retryCount)).toBeGreaterThan(0);
+
+        for (const [label, route] of [["Control", "/"], ["Resistance", "/resistance-mode"], ["Categories", "/site-packs"]]) {
+            await nav.getByRole("link", { name: label, exact: true }).click();
+            await expect(page).toHaveURL(new RegExp(route + "$"));
+            await expect(recovery).toBeVisible();
+            await expect(page.getByTestId("recovery-status-strip")).toHaveCount(0);
+        }
+        for (const label of ["Help", "Guide", "Settings"]) {
+            await nav.getByRole("link", { name: label, exact: true }).click();
+            await expect(recovery).toHaveCount(0);
+            await expect(page.getByTestId("recovery-status-strip")).toBeVisible();
+        }
+        await expect(page.getByRole("button", { name: "Dark", exact: true })).toBeVisible();
+        await expect(page.getByText("Developer diagnostics", { exact: true })).toHaveCount(0);
+        await nav.getByRole("link", { name: "Blocks", exact: true }).click();
+        await expect(recovery).toBeVisible();
+        for (const width of [1200, 800, 400, 320]) {
+            await page.setViewportSize({ width, height: 800 });
+            expect(await recovery.evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+        }
+        await page.setViewportSize({ width: 1200, height: 800 });
+        await page.screenshot({path: "test-results/ui-audit/recovery-mode.png"});
+        await page.evaluate(() => { (window as any).__recoveryFixture.connected = true; });
+        await recovery.getByRole("button", { name: "Retry now" }).click();
+        await expect(recovery).toHaveCount(0);
+        await expect(page.getByRole("heading", { name: "Network Blocks" })).toBeVisible();
+        await expect(page).toHaveURL(/\/network-blocks$/);
+        await expect(page.getByText("Adult websites", { exact: true })).toBeVisible();
     });
 
     test("Control fills large screens without overflowing compact windows", async ({

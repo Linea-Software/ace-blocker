@@ -1,7 +1,7 @@
-import { onSettled, Show, type ParentProps } from "solid-js";
-import { useIsRouting } from "@solidjs/router";
+import { createEffect, onSettled, Show, type ParentProps } from "solid-js";
+import { useIsRouting, useLocation } from "@solidjs/router";
 import * as m from "$lib/paraglide/messages.js";
-import { Toaster } from "solid-sonner";
+import { Toaster, toast } from "solid-sonner";
 import { CircleCheck, Info, Loader2, OctagonX, TriangleAlert } from "@lucide/solid";
 import { initializeAppLanguage } from "$lib/utils/app-language";
 import { initializeTheme, themeMode } from "$lib/utils/theme";
@@ -12,19 +12,36 @@ import TosModal from "$lib/components/TosModal";
 import OnboardingWizard from "$lib/components/onboarding/OnboardingWizard";
 import TutorialTour from "$lib/components/onboarding/TutorialTour";
 import NavigationRail from "$lib/components/ace/structural/NavigationRail";
+import RecoveryScreen from "$lib/components/ace/structural/RecoveryScreen";
 import StatusStrip from "$lib/components/ace/structural/StatusStrip";
 import { Router } from "./router";
 
 function AppShell(props: ParentProps) {
     const isRouting = useIsRouting();
+    const location = useLocation();
+    const recovering = () => engineStore.connection !== "connected";
+    const localRoute = () => ["/help", "/getting-started", "/settings"].includes(location.pathname.replace(/\/$/, ""));
+    const showRecovery = () => recovering() && !localRoute();
+    let previousConnection = engineStore.connection;
+    createEffect(
+        () => engineStore.connection,
+        (connection) => {
+            if (connection === "connected") {
+                if (!userStore.accountInfoLoaded) void userStore.fetch();
+                if (previousConnection === "reconnecting" || previousConnection === "unavailable") {
+                    toast.success(m.recovery_check_ok());
+                }
+            }
+            previousConnection = connection;
+        },
+    );
     onSettled(() => {
         void initializeAppLanguage();
         return initializeTheme();
     });
 
     const legalGateLoading = () =>
-        !engineStore.isReady ||
-        (engineStore.isAlive && !userStore.accountInfoLoaded);
+        engineStore.isAlive && (!engineStore.isReady || !userStore.accountInfoLoaded);
     const showTosModal = () =>
         engineStore.isAlive &&
         userStore.accountInfoLoaded &&
@@ -43,6 +60,7 @@ function AppShell(props: ParentProps) {
     // with the workspace must remain disabled until it is dismissed.
     const shellBlocked = () => legalGateActive() || showOnboardingWizard();
     const showTutorialTour = () =>
+        engineStore.isAlive &&
         !legalGateActive() &&
         onboardingStore.loaded &&
         onboardingStore.tourRunning &&
@@ -90,8 +108,8 @@ function AppShell(props: ParentProps) {
             >
                 <NavigationRail />
                 <div class="workspace-column">
-                    <StatusStrip />
-                    <Show when={isRouting()}>
+                    <StatusStrip showRecovery={recovering() && localRoute()} />
+                    <Show when={isRouting() && !showRecovery()}>
                         <div
                             class="workspace-navigation-progress"
                             role="status"
@@ -105,7 +123,9 @@ function AppShell(props: ParentProps) {
                         class="workspace ace-scrollbar"
                         aria-busy={isRouting() ? "true" : "false"}
                     >
-                        {props.children}
+                        <Show when={!showRecovery()} fallback={<RecoveryScreen />}>
+                            {props.children}
+                        </Show>
                     </main>
                 </div>
             </div>

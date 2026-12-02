@@ -1,6 +1,7 @@
-import { onSettled } from "solid-js";
+import { onSettled, Show } from "solid-js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import * as m from "$lib/paraglide/messages.js";
+import { engineStore } from "$lib/stores/engine";
 import { reactiveFields } from "$lib/stores/reactive-fields";
 import { setMode, themeMode, type ThemeMode } from "$lib/utils/theme";
 import PageLayout from "$lib/components/PageLayout";
@@ -58,20 +59,22 @@ export default function SettingsPage() {
                 />
                 <div class="settings-rule" aria-hidden="true"></div>
                 <LanguageSection />
-                <div class="settings-rule" aria-hidden="true"></div>
-                <BackupSection />
-                <div class="settings-rule" aria-hidden="true"></div>
-                <LicenseSection />
-                <div class="settings-rule" aria-hidden="true"></div>
-                <ProductUpdateSection />
-                <div class="settings-rule" aria-hidden="true"></div>
-                <ResistanceScriptsUpdateSection />
-                {state.showDebugSettings ? (
-                    <>
-                        <div class="settings-rule" aria-hidden="true"></div>
-                        <DebugSection />
-                    </>
-                ) : null}
+                <Show when={engineStore.isAlive}>
+                    <div class="settings-rule" aria-hidden="true"></div>
+                    <BackupSection />
+                    <div class="settings-rule" aria-hidden="true"></div>
+                    <LicenseSection />
+                    <div class="settings-rule" aria-hidden="true"></div>
+                    <ProductUpdateSection />
+                    <div class="settings-rule" aria-hidden="true"></div>
+                    <ResistanceScriptsUpdateSection />
+                    {state.showDebugSettings ? (
+                        <>
+                            <div class="settings-rule" aria-hidden="true"></div>
+                            <DebugSection />
+                        </>
+                    ) : null}
+                </Show>
             </div>
         </PageLayout>
     );

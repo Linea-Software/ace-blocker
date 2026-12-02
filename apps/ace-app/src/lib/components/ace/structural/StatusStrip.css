@@ -50,3 +50,15 @@
 .status-strip--demo svg {
     color: var(--ace-information);
 }
+
+.recovery-strip-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
