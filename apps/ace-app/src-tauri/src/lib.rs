@@ -23,6 +23,18 @@ fn is_debug_mode() -> bool {
 }
 
 #[tauri::command]
+fn webdriver_enabled() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        std::env::var_os(tauri_plugin_wdio_webdriver::PORT_ENV_VAR).is_some()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
 fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
@@ -123,10 +135,10 @@ pub fn run() {
     // session launched by WebdriverIO (which supplies its port automatically),
     // not for an ordinary debug app window.
     #[cfg(debug_assertions)]
-    let builder = builder.plugin(tauri_plugin_wdio::init());
-    #[cfg(debug_assertions)]
-    let builder = if std::env::var_os(tauri_plugin_wdio_webdriver::PORT_ENV_VAR).is_some() {
-        builder.plugin(tauri_plugin_wdio_webdriver::init())
+    let builder = if webdriver_enabled() {
+        builder
+            .plugin(tauri_plugin_wdio::init())
+            .plugin(tauri_plugin_wdio_webdriver::init())
     } else {
         builder
     };
@@ -134,6 +146,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             is_debug_mode,
+            webdriver_enabled,
             engine_call,
             engine_stream,
             app_version,

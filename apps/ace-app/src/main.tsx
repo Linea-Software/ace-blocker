@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { render } from "@solidjs/web";
 import App from "./App";
 import "./app.css";
@@ -9,7 +10,9 @@ if (
     typeof window !== "undefined" &&
     "__TAURI_INTERNALS__" in window
 ) {
-    void import("@wdio/tauri-plugin");
+    void invoke<boolean>("webdriver_enabled")
+        .then(enabled => enabled ? import("@wdio/tauri-plugin") : undefined)
+        .catch(() => undefined);
 }
 
 const root = document.getElementById("app");
