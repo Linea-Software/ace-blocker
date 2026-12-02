@@ -2,8 +2,8 @@ CREATE TABLE IF NOT EXISTS site_pack_sources (
     id TEXT NOT NULL PRIMARY KEY,
     site_pack_id TEXT NOT NULL,
     source TEXT NOT NULL,
-    source_type TEXT NOT NULL CHECK (source_type IN ('url', 'file')),
-    format TEXT NOT NULL DEFAULT 'standard' CHECK (format IN ('standard', 'wildcard')),
+    source_type TEXT NOT NULL CHECK (source_type IN ('url', 'file', 'text')),
+    format TEXT NOT NULL DEFAULT 'auto' CHECK (format IN ('standard', 'wildcard', 'auto')),
     FOREIGN KEY (site_pack_id) REFERENCES site_packs (id) ON DELETE CASCADE
 );
 

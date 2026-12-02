@@ -101,8 +101,9 @@ fn parse_source_type(token: &str) -> Result<SitePackSourceType> {
     match token.trim().to_ascii_lowercase().as_str() {
         "url" => Ok(SitePackSourceType::Url),
         "file" => Ok(SitePackSourceType::File),
+        "text" => Ok(SitePackSourceType::Text),
         other => Err(eyre!(
-            "unknown source_type {other:?} in catalog (expected url|file)"
+            "unknown source_type {other:?} in catalog (expected url|file|text)"
         )),
     }
 }
@@ -347,6 +348,7 @@ async fn build_pack_db(
                     None => (SitePackSourceType::Url, source.source.clone()),
                 },
                 SitePackSourceType::File => (SitePackSourceType::File, source.source.clone()),
+                SitePackSourceType::Text => (SitePackSourceType::Text, source.source.clone()),
             };
             SitePackSource {
                 id: SitePackSourceId::from(Uuid::new_v4()),

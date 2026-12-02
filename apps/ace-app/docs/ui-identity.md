@@ -271,6 +271,8 @@ Put script updates and installed-version maintenance in Settings, not on this pa
 
 ### Categories
 
+Create Custom List is the primary action. Offer direct website entry, file import, and online lists with automatic format detection. Keep technical format, icon and description settings optional; use the native parser for manual-entry previews. New installations use the canonical source schema (text, file, URL); unpublished development databases using the old schema must be recreated rather than migrated.
+
 Categories are curated sets of known websites provided by Ace.
 Custom Lists are domain lists imported by the user.
 Show both in a dense, easy-to-scan catalog or inventory.

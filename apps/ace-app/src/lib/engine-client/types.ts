@@ -449,7 +449,7 @@ export type SitePackSourceSchema = {
     sourceType: SitePackSourceType;
 };
 
-export type SitePackSourceType = "url" | "file";
+export type SitePackSourceType = "url" | "file" | "text";
 
 export type SitePackUpdateEntry = {
     currentVersion: string;

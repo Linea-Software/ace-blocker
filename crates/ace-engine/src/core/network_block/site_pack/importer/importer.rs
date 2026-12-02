@@ -29,6 +29,8 @@ const INSERT_BATCH_SIZE: usize = 50_000;
 /// A domain/hosts/adblock rule should never need a 16 KiB line. Keep the
 /// parser's memory usage independent from the (up to GiB-sized) input file.
 const MAX_IMPORT_LINE_BYTES: usize = 16 * 1024;
+/// Maximum UTF-8 bytes for an inline list.
+const MAX_INLINE_SOURCE_BYTES: usize = 256 * 1024;
 
 /// Reads through a newline without ever buffering more than the line cap.
 /// Oversized lines are drained in bounded chunks, then skipped by callers.
@@ -192,6 +194,31 @@ fn download_source_stream(
 pub struct Importer;
 
 impl Importer {
+    /// Validate inline content before persistence, without logging its contents.
+    pub fn validate_inline_source(
+        text: &str,
+        format: SitePackFormat,
+    ) -> Result<(), SitePackImportError> {
+        if text.len() > MAX_INLINE_SOURCE_BYTES {
+            return Err(SitePackImportError::ParsingFailure {
+                message: format!("Inline list exceeds {MAX_INLINE_SOURCE_BYTES} UTF-8 bytes"),
+            });
+        }
+        let kind = inline_format(text, format);
+        if !text.split_inclusive('\n').any(|line| {
+            line.len() <= MAX_IMPORT_LINE_BYTES
+                && matches!(
+                    kind.parse_line(line),
+                    Ok(DomainLineParsingResult::Domains(domains)) if !domains.is_empty()
+                )
+        }) {
+            return Err(SitePackImportError::ParsingFailure {
+                message: "Inline list contains no valid entries".to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// Imports the given sources into `db`, reporting progress through the
     /// returned stream.
     ///
@@ -210,6 +237,15 @@ impl Importer {
                 progress: Percentage::new(0.0),
                 phase: SitePackImportPhase::Initializing,
             };
+
+            for source in &sources {
+                if source.source_type == SitePackSourceType::Text
+                    && let Err(error) = Self::validate_inline_source(&source.source, source.format)
+                {
+                    yield Self::failed(error, SitePackImportPhase::Initializing);
+                    return;
+                }
+            }
 
             if let Err(error) = db.clear() {
                 yield Self::failed(error, SitePackImportPhase::Initializing);
@@ -269,44 +305,50 @@ impl Importer {
                     + source_offset as f64 / source_group.len() as f64 * (100.0 - download_weight) / 100.0);
 
                 // URL sources have already been downloaded concurrently.
-                let (file_path, is_temp_file) = match source.source_type {
-                    SitePackSourceType::Url => (temp_dir.join(format!("{}.txt", source.id)), true),
-                    SitePackSourceType::File => (PathBuf::from(&source.source), false),
+                let file_path = match source.source_type {
+                    SitePackSourceType::Url => Some(temp_dir.join(format!("{}.txt", source.id))),
+                    SitePackSourceType::File => Some(PathBuf::from(&source.source)),
+                    SitePackSourceType::Text => None,
                 };
 
-                // ── 2. Resolve the list format ────────────────────────
-                let kind = match source.format {
-                    SitePackFormat::Standard => DomainListFormatKind::Hosts,
-                    SitePackFormat::WildCardDomains => DomainListFormatKind::Wildcard,
-                    SitePackFormat::Auto => {
-                        let sample = match read_sample(&file_path).await {
-                            Ok(sample) => sample,
+                // Inline lists use the same bounded streaming parser directly
+                // from memory, never as a path or a temporary plaintext file.
+                let (kind, total_bytes, mut reader): (_, _, Box<dyn AsyncBufRead + Unpin + Send + '_>) =
+                    if let Some(path) = &file_path {
+                        let kind = match source.format {
+                            SitePackFormat::Standard => DomainListFormatKind::Hosts,
+                            SitePackFormat::WildCardDomains => DomainListFormatKind::Wildcard,
+                            SitePackFormat::Auto => {
+                                let sample = match read_sample(path).await {
+                                    Ok(sample) => sample,
+                                    Err(error) => {
+                                        yield Self::failed(error, SitePackImportPhase::Importing);
+                                        return;
+                                    }
+                                };
+                                detect_format(&sample)
+                            }
+                        };
+                        let file = match tokio::fs::File::open(path).await {
+                            Ok(file) => file,
                             Err(error) => {
-                                yield Self::failed(error, SitePackImportPhase::Importing);
+                                yield Self::failed(io_error(error), SitePackImportPhase::Importing);
                                 return;
                             }
                         };
-                        detect_format(&sample)
-                    }
-                };
-
-                // ── 3. Stream the list into the database ──────────────
-                let file = match tokio::fs::File::open(&file_path).await {
-                    Ok(file) => file,
-                    Err(error) => {
-                        yield Self::failed(io_error(error), SitePackImportPhase::Importing);
-                        return;
-                    }
-                };
-                let total_bytes = match file.metadata().await {
-                    Ok(metadata) => metadata.len(),
-                    Err(error) => {
-                        yield Self::failed(io_error(error), SitePackImportPhase::Importing);
-                        return;
-                    }
-                };
-
-                let mut reader = BufReader::with_capacity(64 * 1024, file);
+                        let total_bytes = match file.metadata().await {
+                            Ok(metadata) => metadata.len(),
+                            Err(error) => {
+                                yield Self::failed(io_error(error), SitePackImportPhase::Importing);
+                                return;
+                            }
+                        };
+                        (kind, total_bytes, Box::new(BufReader::with_capacity(64 * 1024, file)))
+                    } else {
+                        let kind = inline_format(&source.source, source.format);
+                        let total_bytes = source.source.len() as u64;
+                        (kind, total_bytes, Box::new(source.source.as_bytes()))
+                    };
                 let mut line_buffer: Vec<u8> = Vec::new();
                 let mut consumed_bytes: u64 = 0;
                 let mut last_percent: u32 = 0;
@@ -392,8 +434,8 @@ impl Importer {
 
                 if bad_encoding_lines > 0 || malformed_lines > 0 {
                     warn!(
-                        "skipped {bad_encoding_lines} non-UTF-8 and {malformed_lines} malformed lines in {}",
-                        source.source
+                        source_id = %source.id,
+                        "skipped {bad_encoding_lines} non-UTF-8 and {malformed_lines} malformed lines"
                     );
                 }
 
@@ -426,8 +468,10 @@ impl Importer {
                     "site pack source import timing"
                 );
 
-                if is_temp_file {
-                    let _ = tokio::fs::remove_file(&file_path).await;
+                if source.source_type == SitePackSourceType::Url
+                    && let Some(path) = file_path
+                {
+                    let _ = tokio::fs::remove_file(path).await;
                 }
             }
 
@@ -511,6 +555,22 @@ fn progress_percent(consumed: u64, total: u64) -> u32 {
     (consumed.min(total) as f64 / total as f64 * 100.0) as u32
 }
 
+/// Match file sampling, including its line-length cap, for inline data.
+fn inline_format(text: &str, format: SitePackFormat) -> DomainListFormatKind {
+    match format {
+        SitePackFormat::Standard => DomainListFormatKind::Hosts,
+        SitePackFormat::WildCardDomains => DomainListFormatKind::Wildcard,
+        SitePackFormat::Auto => {
+            let sample: String = text
+                .split_inclusive('\n')
+                .take(ace_domain_blocklist::DETECTION_SAMPLE_LINES)
+                .filter(|line| line.len() <= MAX_IMPORT_LINE_BYTES)
+                .collect();
+            detect_format(&sample)
+        }
+    }
+}
+
 /// Reads up to `DETECTION_SAMPLE_LINES` leading lines of the file.
 async fn read_sample(path: &Path) -> Result<String, SitePackImportError> {
     let file = tokio::fs::File::open(path).await.map_err(io_error)?;
@@ -580,6 +640,151 @@ mod tests {
         )
         .collect()
         .await
+    }
+
+    fn text_source(text: &str) -> SitePackSource {
+        SitePackSource {
+            source_type: SitePackSourceType::Text,
+            ..file_source(text, SitePackFormat::Auto)
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_sources_import_and_deduplicate_on_reimport() {
+        let temp = tempdir().unwrap();
+        let db = test_db(&temp.path().join("pack.db"));
+        let sources = vec![
+            text_source("# comment\r\nexample.com\r\nexample.com\ninvalid..com\n"),
+            text_source("0.0.0.0 example.com ads.example.com\n"),
+            text_source("||tracker.example.com^\n"),
+        ];
+        for _ in 0..2 {
+            let statuses = run_import(&db, sources.clone()).await;
+            assert!(matches!(
+                statuses.last(),
+                Some(SitePackCreationStatus::Completed { .. })
+            ));
+            assert_eq!(db.count_entries().unwrap(), 3);
+            assert_eq!(db.get_entry_count().unwrap(), 3);
+            for domain in ["example.com", "ads.example.com", "tracker.example.com"] {
+                assert!(db.blocking_result(&hash_host(domain)).unwrap().is_blocked());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_inline_sources_fail_before_clearing_existing_entries() {
+        let temp = tempdir().unwrap();
+        let db = test_db(&temp.path().join("pack.db"));
+        let statuses = run_import(&db, vec![text_source("example.com")]).await;
+        assert!(matches!(
+            statuses.last(),
+            Some(SitePackCreationStatus::Completed { .. })
+        ));
+        for invalid in [
+            "",
+            "  \n# comment\n",
+            "bad..com",
+            "https://example.com",
+            "@@||example.com^",
+        ] {
+            let statuses = run_import(&db, vec![text_source(invalid)]).await;
+            assert!(matches!(
+                statuses.last(),
+                Some(SitePackCreationStatus::Failed { .. })
+            ));
+            assert_eq!(db.count_entries().unwrap(), 1);
+        }
+        let oversized = " ".repeat(MAX_INLINE_SOURCE_BYTES + 1);
+        assert!(Importer::validate_inline_source(&oversized, SitePackFormat::Auto).is_err());
+    }
+
+    #[tokio::test]
+    async fn inline_sources_survive_database_reopen_and_backup_restore() {
+        use crate::db::{
+            EngineDB,
+            models::{SitePackModel, SitePackSourceModel},
+        };
+        use crate::manager::network::backup::BackupSitePackSource;
+
+        let temp = tempdir().unwrap();
+        let db_path = temp.path().join("engine.db");
+        let source = text_source("# my list\r\nexample.com\r\nads.example.com");
+        let pack_id = source.site_pack_id.to_string();
+        {
+            let engine_db = EngineDB::from(&db_path).unwrap();
+            engine_db
+                .add_local_site_pack_with_sources(
+                    &pack_id,
+                    "Inline pack",
+                    None,
+                    None,
+                    std::slice::from_ref(&source),
+                )
+                .unwrap();
+        }
+        let engine_db = EngineDB::from(&db_path).unwrap();
+        let persisted = engine_db
+            .get_site_pack_sources(&pack_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(persisted.source, source.source);
+        assert_eq!(persisted.source_type, "text");
+        assert_eq!(persisted.format, "auto");
+
+        let backup = BackupSitePackSource {
+            source: persisted.source,
+            source_type: persisted.source_type,
+            format: persisted.format,
+        };
+        let json = serde_json::to_string(&backup).unwrap();
+        let restored: BackupSitePackSource = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, backup);
+
+        let restored_db = EngineDB::from(&temp.path().join("restored.db")).unwrap();
+        let restored_source = SitePackSourceModel {
+            id: Uuid::now_v7().to_string(),
+            site_pack_id: pack_id.clone(),
+            source: restored.source,
+            source_type: restored.source_type,
+            format: restored.format,
+        };
+        let pack = SitePackModel {
+            id: pack_id.clone(),
+            remote_id: None,
+            name: "Inline pack".into(),
+            description: None,
+            requires_pro: true,
+            last_updated_at: None,
+            version: None,
+            is_ignored: false,
+            icon: None,
+        };
+        assert!(
+            restored_db
+                .restore_missing_site_pack(&pack, &[restored_source])
+                .unwrap()
+        );
+        let row = restored_db
+            .get_site_pack_sources(&pack_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let reconstructed = SitePackSource {
+            id: SitePackSourceId::from(Uuid::parse_str(&row.id).unwrap()),
+            site_pack_id: SitePackId::try_new(row.site_pack_id).unwrap(),
+            source: row.source,
+            source_type: row.source_type.parse().unwrap(),
+            format: row.format.parse().unwrap(),
+        };
+        let pack_db = test_db(&temp.path().join("pack.db"));
+        let statuses = run_import(&pack_db, vec![reconstructed]).await;
+        assert!(matches!(
+            statuses.last(),
+            Some(SitePackCreationStatus::Completed { .. })
+        ));
+        assert_eq!(pack_db.count_entries().unwrap(), 2);
     }
 
     #[tokio::test]

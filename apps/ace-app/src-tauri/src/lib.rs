@@ -1,4 +1,5 @@
 mod device_link;
+mod list_preview;
 use ace_engine::service::api::bridge;
 use ace_engine::service::api::rpc::RpcError;
 use serde_json::Value;
@@ -136,6 +137,7 @@ pub fn run() {
             engine_stream,
             app_version,
             system_locale,
+            list_preview::preview_custom_list,
             device_link::device_link_start,
             device_link::device_link_poll,
             device_link::device_link_cancel

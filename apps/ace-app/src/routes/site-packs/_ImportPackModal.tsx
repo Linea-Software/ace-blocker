@@ -1,42 +1,25 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
 import { open as openFilePicker } from "@tauri-apps/plugin-dialog";
 import { toast } from "solid-sonner";
-import {
-    createSitePack,
-    type SitePackFormat,
-    type SitePackSourceType,
-} from "$engine-client";
+import { createSitePack, type SitePackFormat, type SitePackSourceType } from "$engine-client";
 import * as m from "$lib/paraglide/messages.js";
-import {
-    ChevronDown,
-    FileText,
-    FileUp,
-    Globe,
-    Info,
-    Link2,
-    PackagePlus,
-    Plus,
-    Trash2,
-    X,
-} from "@lucide/solid";
+import { FileText, FileUp, Globe, Plus, Trash2, X } from "@lucide/solid";
 import { Input } from "$lib/components/ui/input/solid";
 import { Textarea } from "$lib/components/ui/textarea/solid";
 import { Button } from "$lib/components/ui/button/solid";
-import { Badge } from "$lib/components/ui/badge/solid";
 import { Spinner } from "$lib/components/ui/spinner/solid";
-import * as Card from "$lib/components/ui/card/solid";
 import { Label } from "$lib/components/ui/label/solid";
 import IconPicker from "./_IconPicker";
-import {
-    IncompleteSitePackImportError,
-    waitForSitePackImport,
-} from "./_site-pack-import";
+import { IncompleteSitePackImportError, waitForSitePackImport } from "./_site-pack-import";
 
 export interface ImportPackModalProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onSave?: () => void | Promise<void>;
 }
+
+type ListPreview = { validWebsites: number; duplicates: number; invalidEntries: number };
 
 type Source = {
     type: SitePackSourceType;
@@ -45,110 +28,214 @@ type Source = {
 };
 
 export default function ImportPackModal(props: ImportPackModalProps) {
+    return (
+        <Show when={props.open}>
+            <CreateListDialog open={props.open} onOpenChange={props.onOpenChange} onSave={props.onSave} />
+        </Show>
+    );
+}
+
+function CreateListDialog(props: ImportPackModalProps) {
     const [packName, setPackName] = createSignal("");
-    const [packDescription, setPackDescription] = createSignal("");
+    const [description, setDescription] = createSignal("");
     const [sources, setSources] = createSignal<Source[]>([]);
-    const [currentSourceType, setCurrentSourceType] =
-        createSignal<SitePackSourceType>("url");
-    const [currentSourceFormat, setCurrentSourceFormat] =
-        createSignal<SitePackFormat>("standard");
-    const [currentUrlInput, setCurrentUrlInput] = createSignal("");
-    const [isCreating, setIsCreating] = createSignal(false);
-    const [selectedIcon, setSelectedIcon] = createSignal<string | null>(null);
-    const [showIconPicker, setShowIconPicker] = createSignal(false);
+    const [choice, setChoice] = createSignal<SitePackSourceType>("text");
+    const [format, setFormat] = createSignal<SitePackFormat>("auto");
+    const [websites, setWebsites] = createSignal("");
+    const [url, setUrl] = createSignal("");
+    const [icon, setIcon] = createSignal<string | null>(null);
+    const [pickerOpen, setPickerOpen] = createSignal(false);
+    const [advanced, setAdvanced] = createSignal(false);
+    const [creating, setCreating] = createSignal(false);
+    const [pickingFile, setPickingFile] = createSignal(false);
+    const [error, setError] = createSignal("");
+    const [checkingPreview, setCheckingPreview] = createSignal(false);
+    const [preview, setPreview] = createSignal<{ text: string; format: SitePackFormat; counts: ListPreview } | null>(null);
+    const currentPreview = () => {
+        const result = preview();
+        return result?.text === websites().trim() && result.format === format() ? result.counts : null;
+    };
+    const busy = () => creating() || pickingFile() || checkingPreview();
+    const hasPending = () => Boolean(websites().trim() || url().trim());
+    const ready = createMemo(() => !!packName().trim() && (sources().length > 0 || hasPending()));
+    let overlay!: HTMLDivElement;
+    let dialog!: HTMLElement;
+    let alive = true;
 
-    const formatOptions: Array<{ value: SitePackFormat; label: string }> = [
-        { value: "standard", label: m.format_default() },
-        { value: "wildcarddomains", label: m.format_wildcard() },
+    const choices: { value: SitePackSourceType; label: () => string }[] = [
+        { value: "text", label: m.custom_list_enter_websites },
+        { value: "file", label: m.custom_list_import_file },
+        { value: "url", label: m.custom_list_online },
     ];
-    const isFormReady = createMemo(
-        () => packName().trim().length > 0 && sources().length > 0,
-    );
-    const sourceCountLabel = createMemo(() =>
-        sources().length === 0
-            ? m.sources_added_zero()
-            : sources().length === 1
-              ? m.one_source_added()
-              : m.sources_added({ count: sources().length }),
-    );
 
-    function isValidUrl(value: string) {
+    function dismiss() {
+        if (!busy()) props.onOpenChange?.(false);
+    }
+
+    // The existing icon picker uses a body portal. Include its controls in the
+    // focus scope rather than clipping it inside a native top-layer dialog.
+    onSettled(() => {
+        const previous = document.activeElement;
+        const changed: HTMLElement[] = [];
+        for (let node: HTMLElement | null = overlay; node?.parentElement; node = node.parentElement) {
+            for (const sibling of node.parentElement.children) {
+                if (sibling !== node && sibling instanceof HTMLElement && !sibling.inert) {
+                    sibling.inert = true;
+                    changed.push(sibling);
+                }
+            }
+            if (node.parentElement === document.body) break;
+        }
+        const frame = requestAnimationFrame(() => dialog.querySelector<HTMLElement>("#custom-list-name")?.focus());
+        const popup = () => pickerOpen()
+            ? document.querySelector<HTMLElement>('[data-slot="popover-content"][aria-label="' + CSS.escape(m.choose_icon()) + '"]')
+            : null;
+        const inScope = (target: Node | null) => !!target &&
+            (dialog.contains(target) || Boolean(popup()?.contains(target)));
+        const focusable = () => [dialog, popup()].flatMap((root) => root
+            ? Array.from(root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex]:not([tabindex="-1"])'))
+            : []).filter((el) => el.getClientRects().length > 0 && !el.closest("[inert]"));
+        function keydown(event: KeyboardEvent) {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (pickerOpen()) {
+                    setPickerOpen(false);
+                    dialog.querySelector<HTMLElement>('button[aria-expanded="true"]')?.focus();
+                } else dismiss();
+                return;
+            }
+            if (event.key !== "Tab") return;
+            const items = focusable();
+            const first = items[0], last = items[items.length - 1];
+            if (!first || !last) {
+                event.preventDefault();
+                dialog.focus();
+            } else if (!inScope(document.activeElement) ||
+                (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            }
+        }
+        function focusin(event: FocusEvent) {
+            if (event.target instanceof Node && !inScope(event.target)) {
+                (focusable()[0] ?? dialog).focus();
+            }
+        }
+        document.addEventListener("keydown", keydown, true);
+        document.addEventListener("focusin", focusin, true);
+        return () => {
+            alive = false;
+            cancelAnimationFrame(frame);
+            document.removeEventListener("keydown", keydown, true);
+            document.removeEventListener("focusin", focusin, true);
+            for (const element of changed) element.inert = false;
+            queueMicrotask(() => {
+                if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+            });
+        };
+    });
+
+    function validUrl(value: string) {
         try {
             const parsed = new URL(value);
-            return parsed.protocol === "https:" || parsed.protocol === "http:";
+            return (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+                !parsed.username && !parsed.password;
         } catch {
             return false;
         }
     }
 
-    function addUrlSource() {
-        const sourceUrl = currentUrlInput().trim();
-        if (!isValidUrl(sourceUrl)) {
-            toast.error(m.invalid_url());
+    function draftSource(type: "text" | "url"): Source | null {
+        const value = (type === "text" ? websites() : url()).trim();
+        if (!value) return null;
+        return { type, value, format: format() };
+    }
+
+    function addDraft(type: "text" | "url") {
+        const source = draftSource(type);
+        if (!source || busy()) return;
+        if (type === "url" && !validUrl(source.value)) {
+            setError(m.custom_list_invalid_url());
             return;
         }
-        setSources((previous) => [
-            ...previous,
-            { type: "url", format: currentSourceFormat(), value: sourceUrl },
-        ]);
-        setCurrentUrlInput("");
+        setSources((previous) => [...previous, source]);
+        if (type === "text") setWebsites("");
+        else setUrl("");
+        setError("");
     }
 
-    function handleUrlKeydown(event: KeyboardEvent) {
-        if (event.key !== "Enter" || !currentUrlInput().trim()) return;
-        event.preventDefault();
-        addUrlSource();
+    async function previewWebsites() {
+        const text = websites().trim();
+        if (!text || busy() || !isTauri()) return;
+        const selectedFormat = format();
+        setCheckingPreview(true);
+        setError("");
+        try {
+            const counts = await invoke<ListPreview>("preview_custom_list", { text, format: selectedFormat });
+            if (alive) setPreview({ text, format: selectedFormat, counts });
+        } catch {
+            if (alive) setError(m.custom_list_preview_failed());
+        } finally {
+            if (alive) setCheckingPreview(false);
+        }
     }
 
-    async function handleFileSelect() {
+    async function selectFile() {
+        if (busy()) return;
+        setPickingFile(true);
+        setError("");
+        const selectedFormat = format();
         try {
             const result = await openFilePicker({
                 multiple: false,
-                filters: [{ name: "Text", extensions: ["txt", "hosts"] }],
+                filters: [{ name: m.custom_list_import_file(), extensions: ["txt", "hosts"] }],
             });
-            if (result && typeof result === "string") {
-                setSources((previous) => [
-                    ...previous,
-                    {
-                        type: "file",
-                        format: currentSourceFormat(),
-                        value: result,
-                    },
-                ]);
+            if (alive && typeof result === "string") {
+                setSources((previous) => [...previous, { type: "file", value: result, format: selectedFormat }]);
             }
-        } catch (error) {
-            console.error(error);
-            toast.error(m.failed_to_sync());
+        } catch {
+            if (alive) setError(m.custom_list_file_error());
+        } finally {
+            if (alive) setPickingFile(false);
         }
     }
 
-    function removeSource(sourceToRemove: Source) {
-        setSources((previous) =>
-            previous.filter((source) => source !== sourceToRemove),
-        );
-    }
-
-    function resetForm() {
-        setPackName("");
-        setPackDescription("");
-        setSources([]);
-        setCurrentUrlInput("");
-        setCurrentSourceType("url");
-        setCurrentSourceFormat("standard");
-        setSelectedIcon(null);
-        setShowIconPicker(false);
-    }
-
-    async function handleCreate() {
-        if (!isFormReady() || isCreating()) return;
-        setIsCreating(true);
+    async function create() {
+        if (!ready() || busy()) return;
+        const pendingUrl = draftSource("url");
+        if (pendingUrl && !validUrl(pendingUrl.value)) {
+            setChoice("url");
+            setError(m.custom_list_invalid_url());
+            return;
+        }
+        // Include both drafts, even if the user has switched input methods.
+        const pendingText = draftSource("text");
+        const allSources = [...sources(), ...(pendingText ? [pendingText] : []), ...(pendingUrl ? [pendingUrl] : [])];
+        setError("");
+        setPickerOpen(false);
+        setCreating(true);
         try {
+            if (isTauri()) {
+                // Check manual entries again before creation, using the native parser.
+                for (const source of allSources.filter(item => item.type === "text")) {
+                    const counts = await invoke<ListPreview>("preview_custom_list", {
+                        text: source.value, format: source.format,
+                    });
+                    if (counts.validWebsites === 0 || counts.invalidEntries > 0) {
+                        setChoice("text");
+                        setError(m.custom_list_invalid_entries());
+                        setCreating(false);
+                        return;
+                    }
+                }
+            }
             const { stream } = await createSitePack({
                 body: {
                     name: packName().trim(),
-                    description: packDescription().trim() || null,
-                    icon: selectedIcon(),
-                    sources: sources().map((source) => ({
+                    description: description().trim() || null,
+                    icon: icon(),
+                    sources: allSources.map((source) => ({
                         source: source.value,
                         sourceType: source.type,
                         format: source.format,
@@ -157,424 +244,153 @@ export default function ImportPackModal(props: ImportPackModalProps) {
             });
             if (!stream) throw new IncompleteSitePackImportError();
             await waitForSitePackImport(stream);
-            toast.success(m.site_pack_created_success());
+        } catch (failure) {
+            setError(failure instanceof IncompleteSitePackImportError
+                ? m.custom_list_incomplete()
+                : m.custom_list_create_error());
+            setCreating(false);
+            return;
+        }
+        toast.success(m.site_pack_created_success());
+        // A refresh failure must not invite a second creation after success.
+        props.onOpenChange?.(false);
+        try {
             await props.onSave?.();
-            props.onOpenChange(false);
-            resetForm();
-        } catch (error) {
-            toast.error(
-                error instanceof IncompleteSitePackImportError
-                    ? m.site_pack_import_incomplete()
-                    : error instanceof Error
-                      ? error.message
-                      : m.failed_to_sync(),
-            );
-        } finally {
-            setIsCreating(false);
+        } catch {
+            toast.error(m.custom_list_refresh_error());
         }
     }
 
-    const dismiss = () => {
-        if (!isCreating()) props.onOpenChange(false);
-    };
+    function sourceLabel(source: Source) {
+        if (source.type === "text") return m.custom_list_enter_websites();
+        if (source.type === "file") return source.value.split(/[\\/]/).pop() || source.value;
+        return source.value;
+    }
 
     return (
-        <Show when={props.open}>
-            <div
-                class="fixed inset-0 z-[70] grid place-items-center ace-modal-overlay p-4"
-                role="presentation"
-                onClick={(e) => {
-                    if (e.target === e.currentTarget) dismiss();
-                }}
-            >
-                <section
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="import-pack-title"
-                    aria-describedby="import-pack-description"
-                    class="border-border/80 bg-card flex max-h-[min(90dvh,760px)] w-full max-w-2xl flex-col gap-0 overflow-hidden rounded-md border p-0 shadow-none"
-                    onKeyDown={(e) => {
-                        if (e.key === "Escape") dismiss();
-                    }}
-                >
-                    <header class="border-border/60 relative flex flex-row items-start gap-3 border-b p-5 pr-12 text-left">
-                        <div class="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg">
-                            <PackagePlus class="size-5" aria-hidden="true" />
-                        </div>
-                        <div class="flex min-w-0 flex-col gap-1">
-                            <h2
-                                id="import-pack-title"
-                                class="text-xl font-semibold tracking-tight"
-                            >
-                                {m.import_custom_pack()}
-                            </h2>
-                            <p
-                                id="import-pack-description"
-                                class="text-sm leading-relaxed text-muted-foreground"
-                            >
-                                {m.import_custom_pack_description()}
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            class="absolute right-4 top-4 text-muted-foreground hover:text-foreground"
-                            disabled={isCreating()}
-                            aria-label={m.close()}
-                            onClick={dismiss}
-                        >
-                            <X size={18} aria-hidden="true" />
-                        </button>
-                    </header>
-
-                    <div class="bg-background flex-1 overflow-y-auto p-4 sm:p-5">
-                        <div class="flex flex-col gap-4">
-                            <Card.Root class="border-border/70 gap-0 rounded-md py-0 shadow-none">
-                                <Card.Header class="gap-1 p-4 pb-3">
-                                    <Card.Title class="text-base font-semibold">
-                                        {m.pack_details_title()}
-                                    </Card.Title>
-                                    <Card.Description>
-                                        {m.pack_details_description()}
-                                    </Card.Description>
-                                </Card.Header>
-                                <Card.Content class="flex flex-col gap-4 p-4 pt-0">
-                                    <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
-                                        <div class="flex flex-col gap-2">
-                                            <Label for="name">
-                                                {m.pack_name()}
-                                            </Label>
-                                            <Input
-                                                id="name"
-                                                autofocus
-                                                value={packName()}
-                                                onInput={(e) =>
-                                                    setPackName(
-                                                        e.currentTarget.value,
-                                                    )
-                                                }
-                                                placeholder={m.import_pack_name_placeholder()}
-                                                autocomplete="off"
-                                            />
-                                        </div>
-                                        <div class="flex min-w-36 flex-col gap-2">
-                                            <Label>{m.pack_icon()}</Label>
-                                            <div class="flex items-center gap-2">
-                                                <IconPicker
-                                                    selectedIcon={selectedIcon()}
-                                                    onSelectedIconChange={
-                                                        setSelectedIcon
-                                                    }
-                                                    open={showIconPicker()}
-                                                    onOpenChange={
-                                                        setShowIconPicker
-                                                    }
-                                                    label={m.choose_icon()}
-                                                    side="left"
-                                                />
-                                                <span class="text-muted-foreground truncate text-sm">
-                                                    {selectedIcon() ||
-                                                        m.choose_icon()}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div class="flex flex-col gap-2">
-                                        <Label for="description">
-                                            {m.pack_description()}
-                                        </Label>
-                                        <Textarea
-                                            id="description"
-                                            value={packDescription()}
-                                            onInput={(e) =>
-                                                setPackDescription(
-                                                    e.currentTarget.value,
-                                                )
-                                            }
-                                            placeholder={m.import_pack_description_placeholder()}
-                                            class="min-h-20 resize-none"
-                                        />
-                                    </div>
-                                </Card.Content>
-                            </Card.Root>
-
-                            <Card.Root class="border-border/70 gap-0 rounded-md py-0 shadow-none">
-                                <Card.Header class="flex-row items-start justify-between gap-4 p-4 pb-3">
-                                    <div class="flex min-w-0 flex-col gap-1">
-                                        <Card.Title class="text-base font-semibold">
-                                            {m.sources_label()}
-                                        </Card.Title>
-                                        <Card.Description>
-                                            {m.sources_description()}
-                                        </Card.Description>
-                                    </div>
-                                    <Show when={sources().length > 0}>
-                                        <Badge variant="secondary">
-                                            {sourceCountLabel()}
-                                        </Badge>
-                                    </Show>
-                                </Card.Header>
-                                <Card.Content class="flex flex-col gap-4 p-4 pt-0">
-                                    <div class="flex flex-col gap-2">
-                                        <Label for="pack-format">
-                                            {m.pack_format()}
-                                        </Label>
-                                        <div class="relative">
-                                            <select
-                                                id="pack-format"
-                                                class="border-input h-9 w-full appearance-none rounded-md border bg-transparent px-3 pr-9 text-sm shadow-xs"
-                                                value={currentSourceFormat()}
-                                                onChange={(e) =>
-                                                    setCurrentSourceFormat(
-                                                        e.currentTarget
-                                                            .value as SitePackFormat,
-                                                    )
-                                                }
-                                            >
-                                                <For each={formatOptions}>
-                                                    {(format) => (
-                                                        <option
-                                                            value={format.value}
-                                                        >
-                                                            {format.label}
-                                                        </option>
-                                                    )}
-                                                </For>
-                                            </select>
-                                            <ChevronDown class="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground opacity-50" />
-                                        </div>
-                                    </div>
-                                    <div class="w-full">
-                                        <div
-                                            class="bg-muted text-muted-foreground grid h-9 w-full grid-cols-2 items-center rounded-lg p-[3px]"
-                                            role="tablist"
-                                        >
-                                            <button
-                                                type="button"
-                                                role="tab"
-                                                aria-selected={
-                                                    currentSourceType() ===
-                                                    "url"
-                                                        ? "true"
-                                                        : "false"
-                                                }
-                                                class={`flex h-[calc(100%-1px)] items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium ${currentSourceType() === "url" ? "bg-background text-foreground shadow-sm" : ""}`}
-                                                onClick={() =>
-                                                    setCurrentSourceType("url")
-                                                }
-                                            >
-                                                <Link2
-                                                    size={16}
-                                                    aria-hidden="true"
-                                                />
-                                                {m.url()}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                role="tab"
-                                                aria-selected={
-                                                    currentSourceType() ===
-                                                    "file"
-                                                        ? "true"
-                                                        : "false"
-                                                }
-                                                class={`flex h-[calc(100%-1px)] items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium ${currentSourceType() === "file" ? "bg-background text-foreground shadow-sm" : ""}`}
-                                                onClick={() =>
-                                                    setCurrentSourceType("file")
-                                                }
-                                            >
-                                                <FileText
-                                                    size={16}
-                                                    aria-hidden="true"
-                                                />
-                                                {m.local_file()}
-                                            </button>
-                                        </div>
-                                        <Show
-                                            when={currentSourceType() === "url"}
-                                            fallback={
-                                                <div class="pt-3">
-                                                    <Button
-                                                        variant="outline"
-                                                        class="text-muted-foreground hover:text-foreground h-auto w-full justify-start whitespace-normal p-4 text-left"
-                                                        onClick={() =>
-                                                            void handleFileSelect()
-                                                        }
-                                                    >
-                                                        <FileUp data-icon="inline-start" />
-                                                        <span class="flex flex-col gap-0.5">
-                                                            <span class="text-foreground font-medium">
-                                                                {m.select_file()}
-                                                            </span>
-                                                            <span class="text-xs font-normal">
-                                                                {m.supported_pack_files()}
-                                                            </span>
-                                                        </span>
-                                                    </Button>
-                                                </div>
-                                            }
-                                        >
-                                            <div class="flex gap-2 pt-3">
-                                                <Input
-                                                    aria-label={m.source_url_label()}
-                                                    value={currentUrlInput()}
-                                                    onInput={(e) =>
-                                                        setCurrentUrlInput(
-                                                            e.currentTarget
-                                                                .value,
-                                                        )
-                                                    }
-                                                    placeholder={m.import_source_url_placeholder()}
-                                                    onKeyDown={handleUrlKeydown}
-                                                />
-                                                <Button
-                                                    variant="secondary"
-                                                    size="icon"
-                                                    onClick={addUrlSource}
-                                                    disabled={
-                                                        !currentUrlInput().trim()
-                                                    }
-                                                    aria-label={m.add_source_url()}
-                                                    title={m.add_source_url()}
-                                                >
-                                                    <Plus aria-hidden="true" />
-                                                </Button>
-                                            </div>
-                                        </Show>
-                                    </div>
-                                    <div class="flex min-h-20 flex-col gap-2">
-                                        <Show
-                                            when={sources().length > 0}
-                                            fallback={
-                                                <div class="border-border/70 bg-muted/20 text-muted-foreground flex min-h-20 items-center justify-center gap-2 rounded-lg border border-dashed px-4 text-center text-sm">
-                                                    <Plus
-                                                        class="size-4"
-                                                        aria-hidden="true"
-                                                    />
-                                                    <span>
-                                                        {m.no_sources_added()}
-                                                    </span>
-                                                </div>
-                                            }
-                                        >
-                                            <For each={sources()}>
-                                                {(source) => (
-                                                    <div class="border-border/70 bg-muted/30 flex items-center justify-between gap-3 rounded-lg border p-3">
-                                                        <div class="flex min-w-0 items-center gap-3">
-                                                            <div class="bg-background text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-md border">
-                                                                <Show
-                                                                    when={
-                                                                        source.type ===
-                                                                        "url"
-                                                                    }
-                                                                    fallback={
-                                                                        <FileText
-                                                                            class="size-4"
-                                                                            aria-hidden="true"
-                                                                        />
-                                                                    }
-                                                                >
-                                                                    <Globe
-                                                                        class="size-4"
-                                                                        aria-hidden="true"
-                                                                    />
-                                                                </Show>
-                                                            </div>
-                                                            <div class="flex min-w-0 flex-col gap-1">
-                                                                <span
-                                                                    class="truncate text-sm font-medium"
-                                                                    title={
-                                                                        source.value
-                                                                    }
-                                                                >
-                                                                    {
-                                                                        source.value
-                                                                    }
-                                                                </span>
-                                                                <div class="flex flex-wrap gap-1.5">
-                                                                    <Badge variant="outline">
-                                                                        {source.type ===
-                                                                        "url"
-                                                                            ? m.url()
-                                                                            : m.local_file()}
-                                                                    </Badge>
-                                                                    <Badge variant="outline">
-                                                                        {source.format ===
-                                                                        "standard"
-                                                                            ? m.format_standard()
-                                                                            : m.format_wildcard()}
-                                                                    </Badge>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            class="text-muted-foreground hover:text-destructive shrink-0"
-                                                            onClick={() =>
-                                                                removeSource(
-                                                                    source,
-                                                                )
-                                                            }
-                                                            aria-label={m.remove_source()}
-                                                            title={m.remove_source()}
-                                                        >
-                                                            <Trash2 aria-hidden="true" />
-                                                        </Button>
-                                                    </div>
-                                                )}
-                                            </For>
-                                        </Show>
-                                    </div>
-                                </Card.Content>
-                            </Card.Root>
-                        </div>
+        <div ref={overlay} class="fixed inset-0 z-[70] grid place-items-center ace-modal-overlay p-4" role="presentation"
+            onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
+            <section ref={dialog} role="dialog" aria-modal="true" aria-labelledby="custom-list-title"
+                aria-describedby="custom-list-description" tabindex={-1}
+                class="custom-list-dialog border-border bg-card flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-md border">
+                <header class="flex items-start justify-between gap-3 border-b border-border p-4">
+                    <div>
+                        <h2 id="custom-list-title" class="text-xl font-semibold">{m.import_custom_pack()}</h2>
+                        <p id="custom-list-description" class="text-sm text-muted-foreground">{m.import_custom_pack_description()}</p>
                     </div>
-
-                    <footer class="border-border/60 bg-card flex w-full flex-col gap-3 border-t p-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div
-                            class="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 text-sm"
-                            aria-live="polite"
-                        >
-                            <Info class="size-4 shrink-0" aria-hidden="true" />
-                            <span>
-                                {!packName().trim()
-                                    ? m.import_name_validation_message()
-                                    : sources().length === 0
-                                      ? m.import_validation_message()
-                                      : m.import_ready_message()}
-                            </span>
+                    <button type="button" class="shrink-0 p-1 text-muted-foreground hover:text-foreground"
+                        aria-label={m.close()} disabled={busy()} onClick={dismiss}><X size={18} aria-hidden="true" /></button>
+                </header>
+                <div class="flex-1 overflow-y-auto p-4">
+                    <fieldset disabled={busy()} class="flex min-w-0 flex-col gap-4">
+                        <div class="grid gap-1.5">
+                            <Label for="custom-list-name">{m.pack_name()}</Label>
+                            <Input id="custom-list-name" value={packName()} onInput={(e) => setPackName(e.currentTarget.value)}
+                                placeholder={m.import_pack_name_placeholder()} autocomplete="off" />
                         </div>
-                        <div class="flex w-full items-center gap-2 sm:w-auto">
-                            <Button
-                                variant="outline"
-                                onClick={dismiss}
-                                class="flex-1 sm:flex-none"
-                                disabled={isCreating()}
-                            >
-                                {m.cancel()}
-                            </Button>
-                            <Button
-                                class="min-w-32 flex-1 sm:flex-none"
-                                onClick={() => void handleCreate()}
-                                disabled={!isFormReady() || isCreating()}
-                            >
-                                <Show
-                                    when={isCreating()}
-                                    fallback={
-                                        <>
-                                            <PackagePlus data-icon="inline-start" />
-                                            {m.create_pack()}
-                                        </>
-                                    }
-                                >
-                                    <Spinner data-icon="inline-start" />
-                                    {m.creating()}
+                        <div class="grid gap-2">
+                            <p class="text-sm font-medium">{m.custom_list_add_heading()}</p>
+                            <div class="custom-list-choices" role="group" aria-label={m.custom_list_add_heading()}>
+                                <For each={choices}>{(item) => (
+                                    <button type="button" aria-pressed={choice() === item.value ? "true" : "false"} onClick={() => {setChoice(item.value); setError("");}}>
+                                        <Show when={item.value === "text"}><FileText size={17} aria-hidden="true" /></Show>
+                                        <Show when={item.value === "file"}><FileUp size={17} aria-hidden="true" /></Show>
+                                        <Show when={item.value === "url"}><Globe size={17} aria-hidden="true" /></Show>
+                                        <span>{item.label()}</span>
+                                    </button>
+                                )}</For>
+                            </div>
+                            <Show when={choice() === "text"}>
+                                <Label for="custom-list-websites">{m.custom_list_websites_label()}</Label>
+                                <Textarea id="custom-list-websites" value={websites()} onInput={(e) => setWebsites(e.currentTarget.value)}
+                                    placeholder={"example.com\nexample.org"} class="min-h-24 resize-y" />
+                                <p class="text-xs text-muted-foreground">{m.custom_list_websites_help()}</p>
+                                <Show when={isTauri()}>
+                                    <Button type="button" variant="outline" disabled={!websites().trim() || checkingPreview()} onClick={() => void previewWebsites()}>
+                                        {m.custom_list_preview()}
+                                    </Button>
+                                    <Show when={currentPreview()}>
+                                        {(result) => <p role="status" class="text-xs text-muted-foreground">
+                                            {m.custom_list_preview_counts({ valid: result().validWebsites, duplicates: result().duplicates, invalid: result().invalidEntries })}
+                                        </p>}
+                                    </Show>
                                 </Show>
-                            </Button>
+                                <Button type="button" variant="outline" disabled={!websites().trim()} onClick={() => addDraft("text")}>
+                                    <Plus size={16} aria-hidden="true" />{m.custom_list_add_source()}
+                                </Button>
+                            </Show>
+                            <Show when={choice() === "file"}>
+                                <Button type="button" variant="outline" class="w-full" onClick={() => void selectFile()}>
+                                    <FileUp size={16} aria-hidden="true" />{m.select_file()}
+                                </Button>
+                                <p class="text-xs text-muted-foreground">{m.supported_pack_files()}</p>
+                            </Show>
+                            <Show when={choice() === "url"}>
+                                <Label for="custom-list-url">{m.source_url_label()}</Label>
+                                <Input id="custom-list-url" value={url()} onInput={(e) => setUrl(e.currentTarget.value)}
+                                    placeholder={m.import_source_url_placeholder()}
+                                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addDraft("url"); } }} />
+                                <Button type="button" variant="outline" disabled={!url().trim()} onClick={() => addDraft("url")}>
+                                    <Plus size={16} aria-hidden="true" />{m.custom_list_add_source()}
+                                </Button>
+                            </Show>
                         </div>
-                    </footer>
-                </section>
-            </div>
-        </Show>
+                        <Show when={sources().length > 0}>
+                            <div class="grid gap-2">
+                                <p class="text-sm font-medium">{sources().length === 1 ? m.one_source_added() : m.sources_added({count: sources().length})}</p>
+                                <For each={sources()}>{(source) => (
+                                    <div class="flex min-w-0 items-center gap-2 rounded-sm border border-border p-2">
+                                        <span class="min-w-0 flex-1 truncate text-sm" title={sourceLabel(source)}>{sourceLabel(source)}</span>
+                                        <Button type="button" size="icon" variant="ghost" aria-label={m.remove_source()}
+                                            onClick={() => setSources((old) => old.filter((item) => item !== source))}><Trash2 size={16} aria-hidden="true" /></Button>
+                                    </div>
+                                )}</For>
+                            </div>
+                        </Show>
+                        <Show when={hasPending()}><p class="text-xs text-muted-foreground" aria-live="polite">{m.custom_list_pending()}</p></Show>
+                        <details open={advanced()} onToggle={(e) => {
+                            setAdvanced(e.currentTarget.open);
+                            if (!e.currentTarget.open) setPickerOpen(false);
+                        }} class="border-t border-border pt-3">
+                            <summary class="cursor-pointer text-sm font-medium">{m.custom_list_advanced()}</summary>
+                            <div class="grid gap-3 pt-3">
+                                <div class="grid gap-1.5">
+                                    <Label for="custom-list-description-input">{m.pack_description()}</Label>
+                                    <Textarea id="custom-list-description-input" value={description()} onInput={(e) => setDescription(e.currentTarget.value)} />
+                                </div>
+                                <div class="flex items-center justify-between gap-3">
+                                    <span class="text-sm">{m.pack_icon()}</span>
+                                    <IconPicker selectedIcon={icon()} onSelectedIconChange={setIcon}
+                                        open={pickerOpen()} onOpenChange={setPickerOpen} label={m.choose_icon()} side="left" disabled={busy()} />
+                                </div>
+                                <div class="grid gap-1.5">
+                                    <Label for="custom-list-format">{m.pack_format()}</Label>
+                                    <select id="custom-list-format" class="h-9 w-full rounded-sm border border-border bg-card px-2 text-sm"
+                                        value={format()} onChange={(e) => setFormat(e.currentTarget.value as SitePackFormat)}>
+                                        <option value="auto">{m.custom_list_format_auto()}</option>
+                                        <option value="standard">{m.format_default()}</option>
+                                        <option value="wildcarddomains">{m.format_wildcard()}</option>
+                                    </select>
+                                    <p class="text-xs text-muted-foreground">{m.custom_list_format_help()}</p>
+                                </div>
+                            </div>
+                        </details>
+                    </fieldset>
+                    <Show when={error()}><p role="alert" class="mt-3 text-sm text-destructive">{error()}</p></Show>
+                </div>
+                <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-border p-4">
+                    <p class="min-w-0 flex-1 text-xs text-muted-foreground" aria-live="polite">
+                        {creating() ? m.creating() : m.custom_list_verified_hint()}
+                    </p>
+                    <div class="flex gap-2">
+                        <Button type="button" variant="outline" disabled={busy()} onClick={dismiss}>{m.cancel()}</Button>
+                        <Button type="button" disabled={!ready() || busy()} onClick={() => void create()}>
+                            <Show when={creating()}><Spinner data-icon="inline-start" /></Show>
+                            {creating() ? m.creating() : m.create_pack()}
+                        </Button>
+                    </div>
+                </footer>
+            </section>
+        </div>
     );
 }

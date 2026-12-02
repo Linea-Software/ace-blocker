@@ -38,6 +38,8 @@ pub enum SitePackFormat {
 pub enum SitePackSourceType {
     Url,
     File,
+    /// Inline blocklist content, persisted with the source metadata.
+    Text,
 }
 
 #[nutype(

@@ -1,6 +1,6 @@
 use futures_util::Stream;
 
-use crate::core::importer::{SitePackSource, SitePackSourceId};
+use crate::core::importer::{Importer, SitePackSource, SitePackSourceId, SitePackSourceType};
 use crate::core::{SitePackId, network_block::site_pack::SitePackCreationStatus};
 use crate::service::api::{AppState, error::ApiError, schemas};
 
@@ -49,6 +49,10 @@ pub(super) async fn create_site_pack(
 
     let mut core_sources = Vec::new();
     for source in payload.sources {
+        if source.source_type == SitePackSourceType::Text {
+            Importer::validate_inline_source(&source.source, source.format)
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        }
         core_sources.push(SitePackSource {
             id: SitePackSourceId::from(uuid::Uuid::now_v7()),
             site_pack_id: SitePackId::try_new(uuid::Uuid::nil().to_string())
@@ -175,6 +179,10 @@ pub(super) async fn add_site_pack_source(
         .map_err(|error| ApiError::BadRequest(format!("Invalid site pack ID: {error}")))?;
     if !state.is_pro_account_entitled().await {
         return Err(ApiError::Forbidden("Pro subscription required".to_string()));
+    }
+    if payload.source_type == SitePackSourceType::Text {
+        Importer::validate_inline_source(&payload.source, payload.format)
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     }
     let mut manager = state.policy_write().await?;
 

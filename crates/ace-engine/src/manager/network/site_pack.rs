@@ -1307,11 +1307,21 @@ impl NetworkManager {
                         let format = crate::core::importer::SitePackFormat::try_from(
                             source_model.format.as_str(),
                         )
-                        .unwrap_or(crate::core::importer::SitePackFormat::Standard);
+                        .map_err(|error| {
+                            NetworkManagerOpErr::InternalError {
+                                message: format!("Invalid persisted site-pack format: {error}"),
+                            }
+                        })?;
                         let source_type = crate::core::importer::SitePackSourceType::try_from(
                             source_model.source_type.as_str(),
                         )
-                        .unwrap_or(crate::core::importer::SitePackSourceType::Url);
+                        .map_err(|error| {
+                            NetworkManagerOpErr::InternalError {
+                                message: format!(
+                                    "Invalid persisted site-pack source type: {error}"
+                                ),
+                            }
+                        })?;
                         let source_id =
                             uuid::Uuid::parse_str(&source_model.id).map_err(|error| {
                                 NetworkManagerOpErr::InternalError {

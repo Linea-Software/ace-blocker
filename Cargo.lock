@@ -6,6 +6,7 @@ version = 4
 name = "ace-app"
 version = "0.1.0"
 dependencies = [
+ "ace-domain-blocklist",
  "ace-engine",
  "app_dirs2",
  "reqwest 0.13.5",

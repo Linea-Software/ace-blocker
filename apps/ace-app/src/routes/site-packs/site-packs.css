@@ -1,3 +1,41 @@
+@scope (.custom-list-dialog) {
+    .custom-list-choices {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+        gap: 6px;
+    }
+
+    .custom-list-choices button {
+        min-height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--card);
+        font-size: 12px;
+        text-align: center;
+    }
+
+    .custom-list-choices button:hover:not(:disabled) {
+        background: var(--muted);
+    }
+
+    .custom-list-choices button[aria-pressed="true"] {
+        border-color: var(--foreground);
+        box-shadow: inset 0 -3px var(--foreground);
+    }
+
+    .custom-list-choices button:focus-visible,
+    summary:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+    }
+}
+
 @scope (.site-packs-page) {
     h2 {
         font-family: var(--font-sans);

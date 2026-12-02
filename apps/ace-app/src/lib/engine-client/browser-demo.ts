@@ -130,7 +130,11 @@ export function browserDemoResponse(
             networkBlockId: blockId, isActive: false, lockState: unlockState,
         } }; break;
         case "getSitePackSources": value = {
-            sources: catalog.find((item) => item.id === sitePackId)?.sources.map((item, i) => ({
+            sources: sitePackId === "demo-custom" ? [{
+                id: "demo-inline-source", sitePackId,
+                source: "example.com\nnews.example.com\nvideo.example.com",
+                sourceType: "text", format: "auto",
+            }] : catalog.find((item) => item.id === sitePackId)?.sources.map((item, i) => ({
                 id: `demo-source-${i}`, sitePackId,
                 source: item.source,
                 sourceType: item.source_type, format: item.format,

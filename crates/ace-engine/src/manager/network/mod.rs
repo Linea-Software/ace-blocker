@@ -346,11 +346,17 @@ impl NetworkManager {
             let sources = source_models
                 .into_iter()
                 .map(|source_model| {
-                    let format = SitePackFormat::try_from(source_model.format.as_str())
-                        .unwrap_or(SitePackFormat::Standard);
-                    let source_type =
-                        SitePackSourceType::try_from(source_model.source_type.as_str())
-                            .unwrap_or(SitePackSourceType::Url);
+                    let format = SitePackFormat::try_from(source_model.format.as_str()).map_err(
+                        |error| NetworkManagerOpErr::InternalError {
+                            message: format!("Invalid persisted site-pack format: {error}"),
+                        },
+                    )?;
+                    let source_type = SitePackSourceType::try_from(
+                        source_model.source_type.as_str(),
+                    )
+                    .map_err(|error| NetworkManagerOpErr::InternalError {
+                        message: format!("Invalid persisted site-pack source type: {error}"),
+                    })?;
                     let source_id = uuid::Uuid::parse_str(&source_model.id).map_err(|error| {
                         NetworkManagerOpErr::InternalError {
                             message: format!(

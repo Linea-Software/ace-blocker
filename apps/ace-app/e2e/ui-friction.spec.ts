@@ -32,7 +32,7 @@ test.describe("Desktop UI friction", () => {
         await page.goto("/site-packs");
 
         const importAction = page.getByRole("button", {
-            name: /Import Custom List/,
+            name: /Create Custom List/,
         });
         await expect(importAction).toBeVisible({ timeout: 15_000 });
         const bounds = await importAction.boundingBox();
@@ -42,13 +42,13 @@ test.describe("Desktop UI friction", () => {
 
         // Feature labels do not change on hover or keyboard focus.
         const label = importAction.locator(".action-label");
-        await expect(label).toHaveText("Import Custom List");
+        await expect(label).toHaveText("Create Custom List");
         const initialWidth = (await importAction.boundingBox())!.width;
         await importAction.hover();
-        await expect(label).toHaveText("Import Custom List");
+        await expect(label).toHaveText("Create Custom List");
         expect((await importAction.boundingBox())!.width).toBe(initialWidth);
         await importAction.focus();
-        await expect(label).toHaveText("Import Custom List");
+        await expect(label).toHaveText("Create Custom List");
 
         const search = page.getByRole("searchbox", {
             name: "Search categories and Custom Lists...",
@@ -586,6 +586,50 @@ test("Free users can inspect Pro Resistance interventions without changing them"
     await expect(page.locator(".rm-script-upgrade")).toHaveAccessibleName("Upgrade to Pro");
 });
 
+test("Create Custom List keeps pending sources and hides technical options by default", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.goto("/site-packs");
+    await page.evaluate(async () => {
+        const { mount } = await import(/* @vite-ignore */ "/src/test-fixture-runtime.ts");
+        const { default: ImportPackModal } = await import(/* @vite-ignore */ "/src/routes/site-packs/_ImportPackModal.tsx");
+        const host = document.createElement("div");
+        document.body.append(host);
+        mount(ImportPackModal, { target: host, props: { open: true } });
+    });
+    const dialog = page.getByRole("dialog", { name: "Create Custom List" });
+    await expect(dialog).toBeVisible();
+    const create = dialog.getByRole("button", { name: "Create List", exact: true });
+    const name = dialog.getByRole("textbox", { name: "List Name" });
+    await expect(name).toBeFocused();
+    await expect(create).toBeDisabled();
+    await expect(dialog.getByLabel("List Format")).toBeHidden();
+    await expect(dialog.getByRole("button", { name: "Import a file" })).toBeVisible();
+    await name.fill("Focus websites");
+    await expect(create).toBeDisabled();
+    const websites = dialog.getByRole("textbox", { name: "Websites", exact: true });
+    await websites.fill("example.com\nexample.org");
+    await expect(create).toBeEnabled();
+    await dialog.getByRole("button", { name: "Use online list" }).click();
+    await dialog.getByRole("textbox", { name: "Source URL" }).fill("not a URL");
+    await dialog.getByRole("button", { name: "Enter websites" }).click();
+    await expect(websites).toHaveValue("example.com\nexample.org");
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText("Enter a valid");
+    await expect(dialog.getByRole("textbox", { name: "Source URL" })).toHaveValue("not a URL");
+    await dialog.getByRole("textbox", { name: "Source URL" }).fill("https://example.net/list.txt");
+    await dialog.getByRole("button", { name: "Add to list" }).click();
+    await dialog.getByRole("button", { name: "Enter websites" }).click();
+    await expect(websites).toHaveValue("example.com\nexample.org");
+    await dialog.getByRole("button", { name: "Add to list" }).click();
+    await expect(dialog.getByText("2 sources", { exact: true })).toBeVisible();
+    await dialog.getByText("Advanced options", { exact: true }).click();
+    await expect(dialog.getByLabel("List Format")).toHaveValue("auto");
+    await expect(dialog.getByLabel("List Description")).toBeVisible();
+    await create.focus();
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+});
+
 test("Custom List icon picker stays inside the window and above dialog footer", async ({
     page,
 }) => {
@@ -606,6 +650,7 @@ test("Custom List icon picker stays inside the window and above dialog footer", 
     });
     const dialog = page.getByRole("dialog").first();
     await expect(dialog).toBeVisible();
+    await dialog.getByText("Advanced options", { exact: true }).click();
     await dialog.getByRole("button", { name: "Choose icon" }).click();
     const iconPanel = page.locator('[data-slot="popover-content"]');
     await expect(iconPanel).toBeVisible();
