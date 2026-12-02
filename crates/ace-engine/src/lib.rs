@@ -6,6 +6,8 @@ pub mod lock_check;
 pub mod manager;
 pub mod platform;
 pub mod protocol;
+#[cfg(target_os = "linux")]
+mod resource_limits;
 pub mod schema_main_db;
 pub mod schema_site_packs;
 pub mod service;
@@ -36,6 +38,10 @@ pub async fn run() -> Result<()> {
     }
     let _log_guard = setup_logging();
     tracing::info!("Tracing initialized. Starting proxy setup...");
+    #[cfg(target_os = "linux")]
+    resource_limits::prepare_descriptor_limit();
+    #[cfg(target_os = "linux")]
+    let _descriptor_monitor = tokio::spawn(resource_limits::log_descriptor_usage());
 
     // Process protection (Windows only). The installed production path uses a
     // separate SCM-owned AceEngineWatchdog service. The historical same-binary
@@ -151,12 +157,17 @@ pub async fn run() -> Result<()> {
     .await;
 
     // Wait for all services to complete.
+    let shutdown_requested = shutdown_rx.clone();
     tokio::select! {
         _ = proxy_handle => {
             tracing::info!("Proxy service task finished.");
         },
-        _ = api_handle => {
-            tracing::info!("API service task finished.");
+        result = api_handle => {
+            // An unexpected control-plane exit is not an authorized shutdown.
+            result??;
+            if !*shutdown_requested.borrow() {
+                eyre::bail!("Engine IPC service exited unexpectedly");
+            }
         },
         _ = background_update_handle => {
             tracing::info!("Background update task finished.");
@@ -365,7 +376,7 @@ async fn spawn_api_service(
     content_update_service: crate::service::content_updater::SharedContentUpdateService,
     update_check_interval: crate::service::content_updater::SharedUpdateInterval,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<Result<()>> {
     let state = service::api::AppState {
         network_manager,
         account_manager,
@@ -379,8 +390,10 @@ async fn spawn_api_service(
         enforce_capability: cfg!(not(debug_assertions)),
     };
     tokio::spawn(async move {
-        if let Err(error) = service::api::transport::serve(state).await {
+        let result = service::api::transport::serve(state).await;
+        if let Err(error) = &result {
             tracing::error!("Engine IPC server failed: {error:#}");
         }
+        result
     })
 }

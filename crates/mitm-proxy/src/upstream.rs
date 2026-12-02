@@ -36,7 +36,10 @@ type H2Sender = hyper::client::conn::http2::SendRequest<UpstreamBody>;
 
 // Hold protocol hints and reusable h2 senders for a bounded number of origins.
 // Evicting a slot never aborts already active requests holding sender clones.
+// Protocol probes do not retain sockets; reusable senders do. Keep their
+// cache substantially smaller to preserve descriptor headroom on Linux.
 const MAX_CACHED_ORIGINS: usize = 1024;
+const MAX_CACHED_CONNECTION_ORIGINS: usize = 128;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct OriginKey {
@@ -333,7 +336,7 @@ impl Upstream {
             .origins
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !origins.contains_key(&key) && origins.len() >= MAX_CACHED_ORIGINS {
+        if !origins.contains_key(&key) && origins.len() >= MAX_CACHED_CONNECTION_ORIGINS {
             if let Some(oldest) = origins.keys().next().cloned() {
                 origins.remove(&oldest);
             }
@@ -555,6 +558,24 @@ fn prepare_http1_request<B>(request: &mut Request<B>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reusable_origin_slots_have_a_small_bound() {
+        let upstream =
+            Upstream::new(crate::tls::client_config(true, crate::tls::TCP_ALPN).unwrap());
+        let first = upstream.origin_slot("example.test", 443);
+        assert!(Arc::ptr_eq(
+            &first,
+            &upstream.origin_slot("example.test", 443)
+        ));
+        for origin in 0..(MAX_CACHED_CONNECTION_ORIGINS * 2) {
+            upstream.origin_slot(&format!("origin-{origin}.test"), 443);
+        }
+        assert_eq!(
+            upstream.origins.lock().unwrap().len(),
+            MAX_CACHED_CONNECTION_ORIGINS
+        );
+    }
 
     #[test]
     fn certificate_required_alert_is_detectable_through_io_error() {

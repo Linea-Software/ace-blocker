@@ -18,11 +18,12 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ipstack::{IpStack, IpStackStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use crate::callback::ConnectionInfo;
 use crate::dial;
@@ -326,15 +327,57 @@ fn process_names_match(configured: &str, observed: &str) -> bool {
     configured.eq_ignore_ascii_case(observed)
 }
 
+// A proxied flow may own a relay socket, the local proxy's accepted socket,
+// and an origin socket. Keep generous extra headroom for cached origins,
+// IPC, the firewall subprocess, database and runtime descriptors. This is
+// an admission bound, not an assertion that all descriptors are flow-owned.
+const MAX_ACTIVE_FLOWS: usize = 2048;
+#[cfg(target_os = "linux")]
+fn flow_budget(soft_limit: usize) -> usize {
+    soft_limit
+        .saturating_sub(512)
+        .saturating_div(4)
+        .min(MAX_ACTIVE_FLOWS)
+}
+
+fn active_flow_limit() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        let mut limits = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: limits is a valid writable rlimit for the current process.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } == 0 {
+            return flow_budget(limits.rlim_cur.try_into().unwrap_or(usize::MAX));
+        }
+        // Unknown limit: use a conservative budget rather than unbounded sockets.
+        return flow_budget(1024);
+    }
+    #[cfg(not(target_os = "linux"))]
+    MAX_ACTIVE_FLOWS
+}
+
 /// Accept flows until the stack closes or `shutdown` fires.
 pub(crate) async fn run(
     mut stack: IpStack,
     shared: Arc<Shared>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let limit = active_flow_limit();
+    let mut flows = JoinSet::new();
+    let mut last_overload_log: Option<Instant> = None;
+    tracing::info!(limit, "netstack concurrent flow limit");
     loop {
         let stream = tokio::select! {
+            biased;
             _ = shutdown.changed() => break,
+            completed = flows.join_next(), if !flows.is_empty() => {
+                if let Some(Err(error)) = completed {
+                    tracing::warn!(%error, "relay task failed");
+                }
+                continue;
+            }
             accepted = stack.accept() => match accepted {
                 Ok(s) => s,
                 Err(error) => {
@@ -344,11 +387,21 @@ pub(crate) async fn run(
             },
         };
 
+        if flows.len() >= limit {
+            // Reject overload at the intercepted side; never open a direct
+            // fallback or wait in an unbounded queue of accepted streams.
+            if last_overload_log.is_none_or(|last| last.elapsed() >= Duration::from_secs(5)) {
+                tracing::warn!(limit, "netstack at capacity; rejecting new flow");
+                last_overload_log = Some(Instant::now());
+            }
+            drop(stream);
+            continue;
+        }
         let shared = Arc::clone(&shared);
         match stream {
             IpStackStream::Tcp(tcp) => {
                 shared.stats.tcp_flows.fetch_add(1, Ordering::Relaxed);
-                tokio::spawn(async move {
+                flows.spawn(async move {
                     if let Err(error) = handle_tcp(tcp, &shared).await {
                         shared.log(format!("tcp flow ended: {error}"));
                     }
@@ -356,7 +409,7 @@ pub(crate) async fn run(
             }
             IpStackStream::Udp(udp) => {
                 shared.stats.udp_flows.fetch_add(1, Ordering::Relaxed);
-                tokio::spawn(async move {
+                flows.spawn(async move {
                     if let Err(error) = handle_udp(udp, &shared).await {
                         shared.log(format!("udp flow ended: {error}"));
                     }
@@ -366,7 +419,7 @@ pub(crate) async fn run(
                 #[cfg(target_os = "windows")]
                 {
                     let protocol = unknown.ip_protocol();
-                    tokio::spawn(async move {
+                    flows.spawn(async move {
                         match crate::platform::relay_icmp_echo(unknown).await {
                             Ok(true) => {}
                             Ok(false) => {
@@ -388,6 +441,8 @@ pub(crate) async fn run(
             }
         }
     }
+    // End every relay before adapter teardown, including long-lived TCP flows.
+    flows.shutdown().await;
     shared.log("netstack accept loop stopped");
 }
 
@@ -1528,5 +1583,19 @@ mod tests {
             decide(&shared, &facts(d, false, Some(3), "chrome.exe")),
             Decision::Proxy(_)
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod flow_budget_tests {
+    use super::*;
+
+    #[test]
+    fn flow_budget_preserves_descriptor_headroom_and_caps_large_limits() {
+        assert_eq!(flow_budget(1024), 128);
+        assert_eq!(flow_budget(4096), 896);
+        assert_eq!(flow_budget(16_384), MAX_ACTIVE_FLOWS);
+        assert_eq!(flow_budget(usize::MAX), MAX_ACTIVE_FLOWS);
+        assert_eq!(flow_budget(128), 0);
     }
 }

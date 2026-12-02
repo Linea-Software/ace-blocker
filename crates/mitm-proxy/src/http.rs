@@ -111,6 +111,7 @@ pub async fn serve(state: SharedState) -> Result<()> {
             Ok(pair) => pair,
             Err(error) => {
                 warn!("accept failed: {error}");
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 continue;
             }
         };

@@ -63,6 +63,38 @@ pub async fn serve(state: AppState) -> Result<()> {
     }
 }
 
+// A temporary descriptor shortage must not kill the control plane (or the
+// engine). Back off so the relay and existing sessions can release resources.
+#[cfg(target_os = "linux")]
+async fn accept_with_retry<T, F, Fut>(mut accept: F) -> std::io::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+                ) =>
+            {
+                tracing::warn!(%error, "control accept temporarily unavailable; retrying");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                continue;
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub async fn serve(state: AppState) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -84,7 +116,7 @@ pub async fn serve(state: AppState) -> Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     tracing::info!("Engine control RPC listening on Unix socket");
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = accept_with_retry(|| listener.accept()).await?;
         let state = state.clone();
         tokio::spawn(async move {
             let (rx, tx) = tokio::io::split(stream);
@@ -218,5 +250,102 @@ mod linux_tests {
     fn standard_user_control_socket_is_outside_private_watchdog_directory() {
         assert!(!Path::new(ENGINE_SOCKET_PATH).starts_with(LINUX_WATCHDOG_RUNTIME_DIR));
         assert!(ENGINE_SOCKET_PATH.starts_with("/run/ace-blocker-control/"));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod accept_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn descriptor_exhaustion_is_retried_without_exiting() {
+        let mut attempts = 0;
+        let result = accept_with_retry(|| {
+            attempts += 1;
+            std::future::ready(if attempts == 1 {
+                Err(std::io::Error::from_raw_os_error(libc::EMFILE))
+            } else {
+                Ok(42)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, 42);
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn unix_listener_recovers_after_real_descriptor_exhaustion() {
+        const CHILD_FLAG: &str = "ACE_TEST_EMFILE_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            // RLIMIT_NOFILE is process-wide. Exhaust it only in a dedicated
+            // test child, never in the concurrent engine test harness.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "service::api::transport::accept_retry_tests::unix_listener_recovers_after_real_descriptor_exhaustion", "--nocapture"])
+                .env(CHILD_FLAG, "1")
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "child did not execute the descriptor exhaustion test"
+            );
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ipc.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let _client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut limits = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: limits is a valid current-process rlimit; only the child soft
+        // limit is reduced, after the listener and Tokio runtime are created.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) },
+            0
+        );
+        limits.rlim_cur = limits.rlim_cur.min(64);
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) }, 0);
+        let mut descriptors = Vec::new();
+        loop {
+            match std::fs::File::open("/dev/null") {
+                Ok(file) => descriptors.push(file),
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                    break;
+                }
+            }
+        }
+        let error = listener.accept().await.unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            drop(descriptors);
+        });
+        let accepted = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            accept_with_retry(|| listener.accept()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(accepted);
+        release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn permanent_listener_failure_is_not_swallowed() {
+        let error = accept_with_retry(|| {
+            std::future::ready(Err::<(), _>(std::io::Error::from_raw_os_error(libc::EBADF)))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EBADF));
     }
 }

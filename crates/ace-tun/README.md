@@ -84,6 +84,21 @@ because getting it wrong looks like a total outbound hang.
 If ACE cannot establish the platform escape invariant for a non-loopback relay,
 the connection is rejected rather than retried with ordinary routing.
 
+### Resource pressure
+
+The engine raises its Linux soft `RLIMIT_NOFILE` to 16,384 where the inherited
+hard limit permits it. The generated systemd unit also declares a limit. Relay
+admission is bounded to 2,048 concurrent tasks; on Linux a smaller soft limit
+reduces that budget using a conservative four-descriptor estimate and 512
+reserved descriptors. This is not a process-wide descriptor quota. A relay at
+capacity is closed at the intercepted side, never sent around inspection.
+Relay tasks are joined/cancelled before tunnel teardown. The local HTTP/2
+connection cache retains at most 128 origin slots (active work may outlive
+cache eviction). The engine logs aggregate descriptor usage once per minute.
+A transient Linux IPC accept failure backs off and retries without shutting
+traffic enforcement down; a permanent IPC failure exits unsuccessfully so the
+installed service manager can recover. The firewall heartbeat policy is unchanged.
+
 ### Failure posture
 
 Unknown process attribution and an empty ruleset still fail open to direct relay,

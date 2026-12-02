@@ -70,6 +70,7 @@ dependencies = [
  "hyper-util",
  "iana-time-zone",
  "interprocess",
+ "libc",
  "libsqlite3-sys",
  "mitm-proxy",
  "moka",
