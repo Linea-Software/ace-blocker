@@ -1,4 +1,5 @@
 mod device_link;
+mod diagnostics;
 mod list_preview;
 use ace_engine::service::api::bridge;
 use ace_engine::service::api::rpc::RpcError;
@@ -137,6 +138,8 @@ pub fn run() {
             engine_stream,
             app_version,
             system_locale,
+            diagnostics::diagnostics_preview,
+            diagnostics::diagnostics_submit,
             list_preview::preview_custom_list,
             device_link::device_link_start,
             device_link::device_link_poll,

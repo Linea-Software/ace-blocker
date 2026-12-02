@@ -135,7 +135,34 @@
 .recovery-details dd { margin: 0; overflow-wrap: anywhere; }
 .recovery-details textarea { width: 100%; resize: vertical; font: 11px/1.5 "IBM Plex Mono", monospace; background: var(--background); color: var(--foreground); padding: 10px; border: 1px solid var(--border); border-radius: 4px; }
 .recovery-screen .recovery-copy { margin-top: 10px; min-height: 34px; }
-.recovery-screen :is(button, a, summary):focus-visible { outline: 2px solid var(--foreground); outline-offset: 3px; }
+.recovery-diagnostics {
+    display: grid;
+    justify-items: start;
+    gap: 10px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+}
+.recovery-diagnostics h3 { margin: 0; font-size: 14px; }
+.recovery-diagnostics p { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
+.recovery-diagnostics textarea { min-width: 0; }
+.recovery-diagnostics-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.recovery-screen .recovery-diagnostics-actions button { min-height: 34px; margin: 0; }
+.recovery-diagnostics-consent {
+    display: flex;
+    align-items: start;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    cursor: pointer;
+}
+.recovery-diagnostics-consent input { flex: none; margin-top: 3px; accent-color: var(--foreground); }
+.recovery-diagnostics p.recovery-diagnostics-feedback { color: var(--foreground); overflow-wrap: anywhere; }
+.recovery-screen :is(button, a, summary, input):focus-visible { outline: 2px solid var(--foreground); outline-offset: 3px; }
 @container ace-workspace (max-width: 460px) {
     .recovery-screen { padding: 24px 14px; }
     .recovery-mark { width: 112px; height: 112px; }

@@ -218,6 +218,8 @@ Show active policies and upcoming schedule changes before generic metric cards. 
 
 ### Recovery
 
+Diagnostic submission requires a native, frozen preview and explicit consent. Reports are independent of engine availability and contain only app version, platform, architecture, connection state, last check result and timestamp. Never upload raw logs. Copy and save remain available if submission cannot be confirmed.
+
 When the desktop cannot verify its protection, replace service-dependent pages with a single recovery workspace, without a duplicate header warning. Do not equate loss of IPC with proof that enforcement has stopped. Keep local appearance/language settings, Guide and Help accessible with a compact persistent status strip. Disable setup replay during recovery. Use read-only health checks, automatic retry, a manual retry, and a fresh dashboard snapshot before reopening the current route. Technical diagnostics must be opt-in and limited to coarse connection status and check time; never expose tokens, rules, or raw transport errors.
 
 ### Blocks
