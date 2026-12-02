@@ -199,195 +199,222 @@ export default function DashboardPage() {
                         </section>
 
                         <div class="dashboard-grid">
-                            <section
-                                class="surface-panel active-panel"
-                                aria-labelledby="enforcing-now-title"
-                            >
-                                <header class="panel-heading">
-                                    <h2 id="enforcing-now-title">
-                                        {m.enforcing_now()}
-                                    </h2>
-                                    {dashboardStore.totalBlocksCount > 0 &&
-                                    activeSnapshots().length <=
-                                        previewSnapshots().length ? (
-                                        <>
-                                            <a
-                                                class="panel-link"
-                                                href={"/network-blocks"}
-                                            >
-                                                {m.control_view_all_blocks()}
-                                                <ArrowUpRight
-                                                    size={15}
-                                                    aria-hidden="true"
-                                                />
-                                            </a>
-                                        </>
-                                    ) : null}
-                                </header>
+                            <div class="enforcement-column">
+                                <section
+                                    class="surface-panel active-panel"
+                                    aria-labelledby="enforcing-now-title"
+                                >
+                                    <header class="panel-heading">
+                                        <h2 id="enforcing-now-title">
+                                            {m.enforcing_now()}
+                                        </h2>
+                                        {dashboardStore.totalBlocksCount > 0 &&
+                                        activeSnapshots().length <=
+                                            previewSnapshots().length ? (
+                                            <>
+                                                <a
+                                                    class="panel-link"
+                                                    href={"/network-blocks"}
+                                                >
+                                                    {m.control_view_all_blocks()}
+                                                    <ArrowUpRight
+                                                        size={15}
+                                                        aria-hidden="true"
+                                                    />
+                                                </a>
+                                            </>
+                                        ) : null}
+                                    </header>
 
-                                {activeSnapshots().length > 0 ? (
-                                    <>
-                                        <div class="enforcement-list">
-                                            <For each={previewSnapshots()}>
-                                                {(snapshot) => (
-                                                    <>
-                                                        <a
-                                                            class="enforcement-row"
-                                                            href={
-                                                                "/network-blocks" +
-                                                                "?block=" +
-                                                                encodeURIComponent(
-                                                                    snapshot
-                                                                        .block
-                                                                        .id,
-                                                                )
-                                                            }
-                                                        >
-                                                            <span
-                                                                class="policy-rail"
-                                                                aria-hidden="true"
-                                                            ></span>
-                                                            <span class="policy-copy">
-                                                                <strong>
-                                                                    {
+                                    {activeSnapshots().length > 0 ? (
+                                        <>
+                                            <div class="enforcement-list">
+                                                <For each={previewSnapshots()}>
+                                                    {(snapshot) => (
+                                                        <>
+                                                            <a
+                                                                class="enforcement-row"
+                                                                href={
+                                                                    "/network-blocks" +
+                                                                    "?block=" +
+                                                                    encodeURIComponent(
                                                                         snapshot
                                                                             .block
-                                                                            .name
-                                                                    }
-                                                                </strong>
-                                                                <span class="policy-facts">
-                                                                    {snapshot.sitePackConnectionCount >
-                                                                    0 ? (
-                                                                        <>
-                                                                            {snapshot.sitePackConnectionCount ===
-                                                                            1
-                                                                                ? m.dashboard_policy_collection_count_one()
-                                                                                : m.dashboard_policy_collection_count_other(
-                                                                                      {
-                                                                                          count: snapshot.sitePackConnectionCount,
-                                                                                      },
-                                                                                  )}
-                                                                        </>
-                                                                    ) : null}
-                                                                    {snapshot.sitePackConnectionCount >
-                                                                        0 &&
-                                                                    snapshot.userRulesCount >
+                                                                            .id,
+                                                                    )
+                                                                }
+                                                            >
+                                                                <span
+                                                                    class="policy-rail"
+                                                                    aria-hidden="true"
+                                                                ></span>
+                                                                <span class="policy-copy">
+                                                                    <strong>
+                                                                        {
+                                                                            snapshot
+                                                                                .block
+                                                                                .name
+                                                                        }
+                                                                    </strong>
+                                                                    <span class="policy-facts">
+                                                                        {snapshot.sitePackConnectionCount >
                                                                         0 ? (
-                                                                        <>
-                                                                            <span aria-hidden="true">
-                                                                                ·
-                                                                            </span>
-                                                                        </>
-                                                                    ) : null}
-                                                                    {snapshot.userRulesCount >
-                                                                    0 ? (
-                                                                        <>
-                                                                            {snapshot.userRulesCount ===
-                                                                            1
-                                                                                ? m.dashboard_policy_website_count_one()
-                                                                                : m.dashboard_policy_website_count_other(
-                                                                                      {
-                                                                                          count: snapshot.userRulesCount,
-                                                                                      },
-                                                                                  )}
-                                                                        </>
-                                                                    ) : null}
-                                                                    {snapshot.sitePackConnectionCount ===
-                                                                        0 &&
-                                                                    snapshot.userRulesCount ===
+                                                                            <>
+                                                                                {snapshot.sitePackConnectionCount ===
+                                                                                1
+                                                                                    ? m.dashboard_policy_collection_count_one()
+                                                                                    : m.dashboard_policy_collection_count_other(
+                                                                                          {
+                                                                                              count: snapshot.sitePackConnectionCount,
+                                                                                          },
+                                                                                      )}
+                                                                            </>
+                                                                        ) : null}
+                                                                        {snapshot.sitePackConnectionCount >
+                                                                            0 &&
+                                                                        snapshot.userRulesCount >
+                                                                            0 ? (
+                                                                            <>
+                                                                                <span aria-hidden="true">
+                                                                                    ·
+                                                                                </span>
+                                                                            </>
+                                                                        ) : null}
+                                                                        {snapshot.userRulesCount >
                                                                         0 ? (
-                                                                        <>
-                                                                            {m.control_block_no_rules()}
-                                                                        </>
-                                                                    ) : null}
-                                                                </span>
-                                                            </span>
-                                                            {snapshot.block
-                                                                .lockState
-                                                                .state !==
-                                                            "inactive" ? (
-                                                                <>
-                                                                    <span
-                                                                        class="sealed-note"
-                                                                        title={m.control_lock_explanation_short()}
-                                                                    >
-                                                                        <LockKeyhole
-                                                                            size={
-                                                                                14
-                                                                            }
-                                                                            aria-hidden="true"
-                                                                        />
-                                                                        {snapshot
-                                                                            .block
-                                                                            .isLocked
-                                                                            ? m.control_lock_active_label()
-                                                                            : m.control_lock_configured_label()}
+                                                                            <>
+                                                                                {snapshot.userRulesCount ===
+                                                                                1
+                                                                                    ? m.dashboard_policy_website_count_one()
+                                                                                    : m.dashboard_policy_website_count_other(
+                                                                                          {
+                                                                                              count: snapshot.userRulesCount,
+                                                                                          },
+                                                                                      )}
+                                                                            </>
+                                                                        ) : null}
+                                                                        {snapshot.sitePackConnectionCount ===
+                                                                            0 &&
+                                                                        snapshot.userRulesCount ===
+                                                                            0 ? (
+                                                                            <>
+                                                                                {m.control_block_no_rules()}
+                                                                            </>
+                                                                        ) : null}
                                                                     </span>
-                                                                </>
-                                                            ) : null}
-                                                            <ArrowUpRight
-                                                                class="row-arrow"
+                                                                </span>
+                                                                {snapshot.block
+                                                                    .lockState
+                                                                    .state !==
+                                                                "inactive" ? (
+                                                                    <>
+                                                                        <span
+                                                                            class="sealed-note"
+                                                                            title={m.control_lock_explanation_short()}
+                                                                        >
+                                                                            <LockKeyhole
+                                                                                size={
+                                                                                    14
+                                                                                }
+                                                                                aria-hidden="true"
+                                                                            />
+                                                                            {snapshot
+                                                                                .block
+                                                                                .isLocked
+                                                                                ? m.control_lock_active_label()
+                                                                                : m.control_lock_configured_label()}
+                                                                        </span>
+                                                                    </>
+                                                                ) : null}
+                                                                <ArrowUpRight
+                                                                    class="row-arrow"
+                                                                    size={15}
+                                                                    aria-hidden="true"
+                                                                />
+                                                            </a>
+                                                        </>
+                                                    )}
+                                                </For>
+                                                {activeSnapshots().length >
+                                                previewSnapshots().length ? (
+                                                    <>
+                                                        <a
+                                                            class="preview-footer"
+                                                            href={"/network-blocks"}
+                                                        >
+                                                            {m.control_view_all_blocks()}
+                                                            <ArrowRight
                                                                 size={15}
                                                                 aria-hidden="true"
                                                             />
                                                         </a>
                                                     </>
-                                                )}
-                                            </For>
-                                            {activeSnapshots().length >
-                                            previewSnapshots().length ? (
-                                                <>
-                                                    <a
-                                                        class="preview-footer"
-                                                        href={"/network-blocks"}
-                                                    >
-                                                        {m.control_view_all_blocks()}
-                                                        <ArrowRight
-                                                            size={15}
-                                                            aria-hidden="true"
-                                                        />
-                                                    </a>
-                                                </>
-                                            ) : null}
-                                        </div>
-                                    </>
-                                ) : (
-                                    <>
-                                        <div class="empty-enforcement">
-                                            <Shield
-                                                size={24}
-                                                aria-hidden="true"
-                                            />
-                                            <strong>
-                                                {m.control_no_enforcement_title()}
-                                            </strong>
-                                            <p>
+                                                ) : null}
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <div class="empty-enforcement">
+                                                <Shield
+                                                    size={24}
+                                                    aria-hidden="true"
+                                                />
+                                                <strong>
+                                                    {m.control_no_enforcement_title()}
+                                                </strong>
+                                                <p>
+                                                    {dashboardStore.totalBlocksCount ===
+                                                    0
+                                                        ? m.no_network_blocks_description()
+                                                        : m.no_active_enforcement()}
+                                                </p>
                                                 {dashboardStore.totalBlocksCount ===
-                                                0
-                                                    ? m.no_network_blocks_description()
-                                                    : m.no_active_enforcement()}
-                                            </p>
-                                            {dashboardStore.totalBlocksCount ===
-                                            0 ? (
-                                                <>
-                                                    <a
-                                                        class="empty-action"
-                                                        href={
-                                                            "/network-blocks/editor"
-                                                        }
-                                                    >
-                                                        {m.create_block()}
-                                                        <ArrowRight
-                                                            size={15}
-                                                            aria-hidden="true"
-                                                        />
-                                                    </a>
-                                                </>
-                                            ) : null}
-                                        </div>
-                                    </>
-                                )}
-                            </section>
+                                                0 ? (
+                                                    <>
+                                                        <a
+                                                            class="empty-action"
+                                                            href={
+                                                                "/network-blocks/editor"
+                                                            }
+                                                        >
+                                                            {m.create_block()}
+                                                            <ArrowRight
+                                                                size={15}
+                                                                aria-hidden="true"
+                                                            />
+                                                        </a>
+                                                    </>
+                                                ) : null}
+                                            </div>
+                                        </>
+                                    )}
+                                </section>
+
+                                <a class="resistance-strip" href={"/resistance-mode"}>
+                                    <span class="resistance-icon" aria-hidden="true">
+                                        <SlidersHorizontal
+                                            size={18}
+                                            strokeWidth={1.8}
+                                        />
+                                    </span>
+                                    <strong>{m.resistance_state()}</strong>
+                                    {resistanceLockText() ? (
+                                        <>
+                                            <span class="resistance-lock">
+                                                <LockKeyhole
+                                                    size={14}
+                                                    aria-hidden="true"
+                                                />
+                                                {resistanceLockText()}
+                                            </span>
+                                        </>
+                                    ) : null}
+                                    <span class="resistance-state">
+                                        {resistanceLabel()}
+                                    </span>
+                                    <ArrowUpRight size={16} aria-hidden="true" />
+                                </a>
+                            </div>
 
                             <section
                                 class="surface-panel upcoming-panel"
@@ -458,31 +485,6 @@ export default function DashboardPage() {
                                 )}
                             </section>
                         </div>
-
-                        <a class="resistance-strip" href={"/resistance-mode"}>
-                            <span class="resistance-icon" aria-hidden="true">
-                                <SlidersHorizontal
-                                    size={18}
-                                    strokeWidth={1.8}
-                                />
-                            </span>
-                            <strong>{m.resistance_state()}</strong>
-                            {resistanceLockText() ? (
-                                <>
-                                    <span class="resistance-lock">
-                                        <LockKeyhole
-                                            size={14}
-                                            aria-hidden="true"
-                                        />
-                                        {resistanceLockText()}
-                                    </span>
-                                </>
-                            ) : null}
-                            <span class="resistance-state">
-                                {resistanceLabel()}
-                            </span>
-                            <ArrowUpRight size={16} aria-hidden="true" />
-                        </a>
                     </div>
                 </>
             )}

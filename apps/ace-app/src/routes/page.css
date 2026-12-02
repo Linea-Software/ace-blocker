@@ -110,6 +110,12 @@ h2 {
     gap: 14px;
 }
 
+.enforcement-column {
+    display: grid;
+    min-width: 0;
+    gap: 14px;
+}
+
 .panel-heading {
     display: flex;
     min-height: 62px;
@@ -356,18 +362,20 @@ h2 {
 }
 
 .upcoming-empty {
-    display: grid;
-    min-height: 175px;
-    place-items: center;
-    align-content: center;
+    display: flex;
+    min-height: 65px;
+    align-items: center;
     gap: 10px;
-    padding: 18px;
+    padding: 14px 18px;
     color: var(--muted-foreground);
-    text-align: center;
+}
+
+.upcoming-empty svg {
+    flex: none;
 }
 
 .upcoming-empty p {
-    max-width: 250px;
+    min-width: 0;
     margin: 0;
     font-size: 12px;
     line-height: 1.5;
@@ -375,6 +383,7 @@ h2 {
 
 .resistance-strip {
     display: flex;
+    flex-wrap: wrap;
     min-height: 61px;
     align-items: center;
     gap: 13px;
@@ -420,7 +429,7 @@ h2 {
     color: var(--muted-foreground);
     font-size: 12px;
     font-weight: 600;
-    white-space: nowrap;
+    white-space: normal;
 }
 
 .resistance-strip > :global(svg) {

@@ -222,11 +222,79 @@ test.describe("Desktop UI friction", () => {
         }
     });
 
+    test("Resistance stays directly below a single active block regardless of upcoming schedules", async ({
+        page,
+    }) => {
+        await page.goto("/");
+        const board = page.locator(".control-dashboard");
+        await expect(board).toBeVisible();
+        for (const scheduled of [false, true]) {
+            await page.evaluate(async (scheduled) => {
+                const modulePath = "/src/lib/stores/dashboard.ts";
+                const loaded = performance.getEntriesByType("resource")
+                    .map(entry => new URL(entry.name))
+                    .filter(url => url.pathname === modulePath).at(-1);
+                const { dashboardStore } = await import(
+                    /* @vite-ignore */ loaded ? loaded.pathname + loaded.search : modulePath
+                );
+                dashboardStore.networkBlockSnapshots = [{
+                    block: {
+                        id: "single-policy", name: "Social platforms",
+                        isActive: true, enabled: true, isLocked: false,
+                        scheduleMode: scheduled ? "scheduled" : "always",
+                        lockState: { state: "inactive" },
+                    },
+                    scheduleEntries: scheduled ? [{
+                        startTime: "06:00", endTime: "22:00",
+                        sunday: true, monday: true, tuesday: true, wednesday: true,
+                        thursday: true, friday: true, saturday: true,
+                    }] : [],
+                    sitePackConnectionCount: 1, userRulesCount: 0,
+                }];
+                dashboardStore.totalBlocksCount = 1;
+                dashboardStore.activeBlocksCount = 1;
+            }, scheduled);
+            await expect(board.locator(".enforcement-row")).toHaveCount(1);
+            if (scheduled) {
+                await expect(board.locator(".upcoming-list li")).toHaveCount(4);
+            } else {
+                await expect(board.locator(".upcoming-empty")).toBeVisible();
+            }
+            for (const width of [1600, 1200, 800, 400, 320]) {
+                await page.setViewportSize({ width, height: 800 });
+                const layout = await board.evaluate(node => {
+                    const active = node.querySelector(".active-panel")!.getBoundingClientRect();
+                    const resistance = node.querySelector(".resistance-strip")!.getBoundingClientRect();
+                    return {
+                        gap: resistance.top - active.bottom,
+                        offset: Math.abs(resistance.left - active.left),
+                        widthDifference: Math.abs(resistance.width - active.width),
+                        overflow: node.scrollWidth > node.clientWidth + 1,
+                    };
+                });
+                expect(layout.gap).toBeGreaterThanOrEqual(13);
+                expect(layout.gap).toBeLessThanOrEqual(15);
+                expect(layout.offset).toBeLessThanOrEqual(1);
+                expect(layout.widthDifference).toBeLessThanOrEqual(1);
+                expect(layout.overflow).toBe(false);
+                if (width === 1200 || width === 400) {
+                    await page.screenshot({
+                        path: `test-results/ui-audit/control-single-${scheduled}-${width}.png`,
+                        fullPage: true,
+                    });
+                }
+            }
+        }
+    });
+
     test("Control shows a direct create action without extra panels when empty", async ({
         page,
     }) => {
         await page.setViewportSize({ width: 900, height: 700 });
         await page.goto("/");
+
+        // Wait for the initial browser snapshot before replacing its data.
+        await expect(page.locator(".control-dashboard .enforcement-row")).toHaveCount(2);
 
         // Only simulate the browser's reactive UI stores. No engine IPC is used.
         await page.evaluate(async () => {

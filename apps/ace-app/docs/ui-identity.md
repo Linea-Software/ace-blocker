@@ -214,7 +214,7 @@ It must answer:
 2. What is Ace enforcing now?
 3. What changes next?
 
-Show active policies and upcoming schedule changes before generic metric cards.
+Show active policies and upcoming schedule changes before generic metric cards. Keep Resistance directly below active policies in an independent column; a longer upcoming schedule must not create blank space between them. An empty upcoming schedule is a compact informational row.
 
 ### Blocks
 
