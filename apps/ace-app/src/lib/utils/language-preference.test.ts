@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { locales } from "$lib/paraglide/runtime";
+import settings from "../../../project.inlang/settings.json";
 import {
     isLanguagePreference,
     loadLanguagePreference,
@@ -8,6 +10,11 @@ import {
 } from "./language-preference";
 
 describe("desktop language preference", () => {
+    it("only compiles the supported desktop locales", () => {
+        expect([...settings.languageTags].sort()).toEqual(["de", "en", "es", "it"]);
+        expect([...locales].sort()).toEqual(["de", "en", "es", "it"]);
+    });
+
     it("starts in system mode and detects Italian, German and Spanish", () => {
         expect(isLanguagePreference(undefined)).toBe(false);
         expect(isLanguagePreference("system")).toBe(true);
@@ -30,7 +37,7 @@ describe("desktop language preference", () => {
         }
     });
 
-    it("falls back to English for configured but untranslated languages", () => {
+    it("falls back to English for unsupported languages", () => {
         for (const locale of ["fr", "pt-BR", "zh-Hans", null, ""]) {
             expect(resolveAppLocale("system", locale)).toBe("en");
         }

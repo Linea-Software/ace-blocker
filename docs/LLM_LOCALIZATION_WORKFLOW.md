@@ -52,6 +52,10 @@ If the operating system uses an untranslated locale, the app falls back to Engli
 This does **not** certify native-speaker review or legal validation.
 Complete an additional editorial review of locks, dates, and privacy.
 
+## Current desktop configuration
+
+Only `en`, `de`, `it`, and `es` are compiled and selectable. Do not register an empty catalog in Paraglide: the compiler can emit imports for locale modules that do not exist. Add a new locale to the compiler settings and the application language preference only when its catalog is ready. Unsupported system languages continue to fall back to English.
+
 <a id="checklist-finale"></a>
 
 ## Final checklist
