@@ -1,4 +1,6 @@
 import { onSettled, Show, type ParentProps } from "solid-js";
+import { useIsRouting } from "@solidjs/router";
+import * as m from "$lib/paraglide/messages.js";
 import { Toaster } from "solid-sonner";
 import { CircleCheck, Info, Loader2, OctagonX, TriangleAlert } from "@lucide/solid";
 import { initializeAppLanguage } from "$lib/utils/app-language";
@@ -14,6 +16,7 @@ import StatusStrip from "$lib/components/ace/structural/StatusStrip";
 import { Router } from "./router";
 
 function AppShell(props: ParentProps) {
+    const isRouting = useIsRouting();
     onSettled(() => {
         void initializeAppLanguage();
         return initializeTheme();
@@ -88,7 +91,20 @@ function AppShell(props: ParentProps) {
                 <NavigationRail />
                 <div class="workspace-column">
                     <StatusStrip />
-                    <main id="ace-workspace" class="workspace ace-scrollbar">
+                    <Show when={isRouting()}>
+                        <div
+                            class="workspace-navigation-progress"
+                            role="status"
+                            aria-label={m.ui_loading()}
+                        >
+                            <span aria-hidden="true" />
+                        </div>
+                    </Show>
+                    <main
+                        id="ace-workspace"
+                        class="workspace ace-scrollbar"
+                        aria-busy={isRouting() ? "true" : "false"}
+                    >
                         {props.children}
                     </main>
                 </div>

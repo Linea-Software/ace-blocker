@@ -8,6 +8,7 @@
     color: var(--foreground);
 }
 .workspace-column {
+    position: relative;
     min-width: 0;
     flex: 1;
     display: flex;
@@ -22,4 +23,29 @@
     scrollbar-gutter: stable;
     container-type: inline-size;
     container-name: ace-workspace;
+}
+
+/* Acknowledge pending lazy-route navigation without replacing the current page. */
+.workspace-navigation-progress {
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    height: 3px;
+    overflow: hidden;
+    background: var(--border);
+    pointer-events: none;
+}
+.workspace-navigation-progress span {
+    display: block;
+    width: 35%;
+    height: 100%;
+    background: var(--foreground);
+    animation: workspace-navigation-progress 900ms ease-in-out infinite alternate;
+}
+@keyframes workspace-navigation-progress {
+    from { transform: translateX(0); }
+    to { transform: translateX(185%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .workspace-navigation-progress span { animation: none; width: 100%; }
 }

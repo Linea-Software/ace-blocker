@@ -1,9 +1,10 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { useLocation, useNavigate } from "@solidjs/router";
 import * as m from "$lib/paraglide/messages.js";
 import BlockEditor from "../_BlockEditor";
 import LockModal from "../_components/_LockModal";
 import { loadBlockEditor, type BlockEditorLoad } from "./_data";
+import { engineStore } from "$lib/stores/engine";
 
 export default function BlockEditorPage() {
     const navigate = useNavigate();
@@ -16,14 +17,14 @@ export default function BlockEditorPage() {
     );
     const [data, setData] = createSignal<BlockEditorLoad>({
         block: null,
-        requestedId: requestedId(),
+        requestedId: null,
         engineOffline: false,
         loadError: false,
     });
     const [loading, setLoading] = createSignal(true);
     const [lockOpen, setLockOpen] = createSignal(false);
     const [editorStep, setEditorStep] = createSignal<0 | 1 | 2>(
-        section() === "schedule" ? 1 : 0,
+        () => (section() === "schedule" ? 1 : 0),
     );
     const returnToList = () => navigate("/network-blocks");
 
@@ -31,6 +32,9 @@ export default function BlockEditorPage() {
     // change. Every request carries its identity, and stale RPC responses must
     // never overwrite the draft for the currently selected block.
     let requestGeneration = 0;
+    onCleanup(() => {
+        ++requestGeneration;
+    });
     async function refresh(id: string | null = requestedId()) {
         const generation = ++requestGeneration;
         setLoading(true);
@@ -53,11 +57,17 @@ export default function BlockEditorPage() {
     }
 
     createEffect(
-        () => ({ id: requestedId(), section: section() }),
-        ({ id, section: selectedSection }) => {
+        () => ({
+            id: requestedId(),
+            section: section(),
+            ready: engineStore.isReady,
+        }),
+        ({ id, section: selectedSection, ready }) => {
             setLockOpen(false);
             setEditorStep(selectedSection === "schedule" ? 1 : 0);
-            void refresh(id);
+            // Engine initialization owns the initial reachability check.
+            // Do not read its reactive fields again inside the effect callback.
+            if (ready) void refresh(id);
         },
     );
 

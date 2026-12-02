@@ -20,9 +20,9 @@ export default function ResistanceScriptsUpdateSection() {
     reactiveFields(state, ["installedVersion", "versionState", "updating"]);
     let requestSeq = 0;
     const engineOnline = () => engineStore.isAlive;
-    const canUpdate = () => engineOnline() && !state.updating;
-    async function loadInstalledVersion() {
-        if (!engineStore.isAlive) {
+    const canUpdate = () => engineStore.isTauri && engineOnline() && !state.updating;
+    async function loadInstalledVersion(online: boolean) {
+        if (!online) {
             state.versionState = "unavailable";
             return;
         }
@@ -47,9 +47,9 @@ export default function ResistanceScriptsUpdateSection() {
 
     createEffect(
         () => engineOnline(),
-        () => {
-            if (engineOnline()) {
-                void loadInstalledVersion();
+        (online) => {
+            if (online) {
+                void loadInstalledVersion(online);
             } else {
                 ++requestSeq;
                 state.installedVersion = null;
@@ -71,7 +71,7 @@ export default function ResistanceScriptsUpdateSection() {
                 return;
             }
             toast.success(m.scripts_sync_success());
-            await loadInstalledVersion();
+            await loadInstalledVersion(engineOnline());
         } catch {
             toast.error(m.failed_to_download_scripts());
         } finally {
@@ -134,7 +134,7 @@ export default function ResistanceScriptsUpdateSection() {
                 </div>
                 <button
                     type="button"
-                    class="refresh-button"
+                    class={["refresh-button", { spinning: state.updating }]}
                     data-testid="settings-resistance-scripts-update"
                     disabled={!canUpdate()}
                     onClick={handleUpdate}
@@ -142,7 +142,7 @@ export default function ResistanceScriptsUpdateSection() {
                     <RefreshCw
                         size={15}
                         aria-hidden="true"
-                        class={state.updating ? "spinning" : undefined}
+                        class="refresh-icon"
                     />
                     {state.updating
                         ? m.settings_resistance_scripts_updating()

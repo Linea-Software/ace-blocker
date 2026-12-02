@@ -52,15 +52,19 @@ export default function ResistanceModePage() {
         document.title = `${m.resistance_mode()} · ${m.app_name()}`;
     });
     async function refresh() {
-        const seq = ++refreshSeq;
         if (
             !engineOnline() ||
             !state.mounted ||
             (state.isMutating && state.settings)
         )
             return;
-        // Polling an already-loaded view should not flash a state.loading state.
-        if (!state.settings) state.loading = true;
+        return fetchResistanceData(!state.settings);
+    }
+
+    async function fetchResistanceData(showLoading: boolean) {
+        const seq = ++refreshSeq;
+        // Polling an already-loaded view should not flash a loading state.
+        if (showLoading) state.loading = true;
         state.loadError = false;
         try {
             const [scriptsRes, settingsRes] = await Promise.all([
@@ -92,10 +96,12 @@ export default function ResistanceModePage() {
     // Reachability changes invalidate pending reads and reload on reconnect.
     createEffect(
         () => [state.mounted, engineOnline()] as const,
-        () => {
-            if (!state.mounted) return;
-            if (engineOnline()) {
-                void refresh();
+        ([mounted, online]) => {
+            if (!mounted) return;
+            if (online) {
+                // The initial load and reconnect both start without settings.
+                // Polls and mutation handlers use the guarded refresh() path.
+                void fetchResistanceData(true);
             } else {
                 ++refreshSeq;
                 state.loading = false;

@@ -143,7 +143,7 @@ export default function ProductUpdateSection() {
                 </div>
 
                 <button
-                    class="refresh-button"
+                    class={["refresh-button", { spinning: state.busy }]}
                     type="button"
                     disabled={state.busy}
                     onClick={() => void refreshStatus()}
@@ -152,7 +152,7 @@ export default function ProductUpdateSection() {
                     <RefreshCw
                         size={15}
                         aria-hidden="true"
-                        class={state.busy ? "spinning" : undefined}
+                        class="refresh-icon"
                     />
                     <span>{m.product_updates_retry()}</span>
                 </button>

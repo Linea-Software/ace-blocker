@@ -81,6 +81,7 @@ test("onboarding is modal: the shell is inert, focus is trapped, and Escape is d
         userStore.tosAccepted = true;
         onboardingStore.loaded = true;
         onboardingStore.tourRunning = false;
+        onboardingStore.wizardPreviouslyCompleted = true;
         onboardingStore.wizardCompleted = false;
     });
 
@@ -199,7 +200,11 @@ test("failed device linking retains its destructive error styling", async ({
 }) => {
     await page.goto("/settings");
     // Browser-only deterministic failure: the mock has no native/engine access.
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
+        const { userStore } = await import("/src/lib/stores/user-store.ts");
+        // Browser preview defaults to Pro; exercise the Free account UI.
+        userStore.destroy();
+        userStore.isPro = false;
         const tauri = window as typeof window & {
             isTauri?: boolean;
             __TAURI_INTERNALS__?: { invoke: (name: string) => Promise<never> };
@@ -218,4 +223,20 @@ test("failed device linking retains its destructive error styling", async ({
     await expect(
         page.locator(".ace-settings-license .device-link-panel"),
     ).toContainText(/link|account|code/i);
+});
+
+test("lazy navigation acknowledges the wait and keeps the previous route until ready", async ({ page }) => {
+    await page.goto("/getting-started");
+    await expect(page.getByRole("heading", { level: 1, name: "Getting Started" })).toBeVisible();
+    await page.route(/\/src\/routes\/settings\/page\.tsx(?:\?|$)/, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        await route.continue();
+    });
+    const workspace = page.locator("#ace-workspace");
+    await page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
+    await expect(workspace).toHaveAttribute("aria-busy", "true");
+    await expect(page.locator(".workspace-navigation-progress")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await expect(workspace).toHaveAttribute("aria-busy", "false");
+    await expect(page.locator(".workspace-navigation-progress")).toHaveCount(0);
 });

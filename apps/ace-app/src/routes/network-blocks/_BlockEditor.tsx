@@ -50,20 +50,20 @@ export interface BlockEditorProps {
 
 export default function BlockEditor(props: BlockEditorProps) {
     const [canonicalBlock, setCanonicalBlock] =
-        createSignal<NetworkBlockSchema | null>(props.block);
-    const [name, setName] = createSignal(props.block?.name ?? "");
+        createSignal<NetworkBlockSchema | null>(() => props.block);
+    const [name, setName] = createSignal(() => props.block?.name ?? "");
     const [blockIcon, setBlockIcon] = createSignal<string | null>(
-        props.block?.icon ?? null,
+        () => props.block?.icon ?? null,
     );
     const [isSafeSearch, setIsSafeSearch] = createSignal(
-        props.block?.safeSearch ?? false,
+        () => props.block?.safeSearch ?? false,
     );
     const [scheduleMode, setScheduleMode] = createSignal<ScheduleMode>(
-        props.block?.scheduleMode ?? "always",
+        () => props.block?.scheduleMode ?? "always",
     );
     const [isSubmitting, setIsSubmitting] = createSignal(false);
     const [isLoadingData, setIsLoadingData] = createSignal(
-        props.block !== null,
+        () => props.block !== null,
     );
     const [rulesDelta, setRulesDelta] = createSignal(
         new UserDefinedRulesDelta(),
@@ -91,7 +91,7 @@ export default function BlockEditor(props: BlockEditorProps) {
     const [websitesOpen, setWebsitesOpen] = createSignal(false);
     const [hasMoreBelow, setHasMoreBelow] = createSignal(false);
     const [currentStep, setCurrentStep] = createSignal<0 | 1 | 2>(
-        props.step ?? 0,
+        () => props.step ?? 0,
     );
 
     const step = () => props.step ?? currentStep();

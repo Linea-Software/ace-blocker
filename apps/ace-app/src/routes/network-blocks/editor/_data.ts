@@ -13,7 +13,6 @@ export interface BlockEditorLoad {
 export async function loadBlockEditor(
     requestedId: string | null,
 ): Promise<BlockEditorLoad> {
-    if (!engineStore.isReady) await engineStore.refresh();
     const response = await getDashboardSnapshot();
     if (response.error) {
         return {
