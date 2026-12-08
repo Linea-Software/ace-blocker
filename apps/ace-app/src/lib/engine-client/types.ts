@@ -588,7 +588,7 @@ export type RefreshAccountResponse =
     RefreshAccountResponses[keyof RefreshAccountResponses];
 
 export type ExportBackupToCloudData = {
-    body: { password: string };
+    body?: never;
     path?: never;
     query?: never;
 };
@@ -601,7 +601,7 @@ export type ExportBackupToCloudResponses = {
 };
 
 export type ImportBackupFromCloudData = {
-    body: { password: string };
+    body?: never;
     path?: never;
     query?: never;
 };

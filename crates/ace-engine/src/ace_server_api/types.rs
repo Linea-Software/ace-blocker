@@ -164,27 +164,30 @@ pub enum GetLatestReleasesVersionDataResponseInstallerCreatedAt {
 pub type GetLatestReleasesVersionDataResponseInstallerCreatedAtInlineVariant = serde_json::Value;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct FetchBackupResponse {
-    #[serde(rename = "customSitesLists")]
-    pub custom_sites_lists: Vec<FetchBackupResponseCustomSitesListsItem>,
-    #[serde(rename = "deactivatedResistanceModeScripts")]
-    pub deactivated_resistance_mode_scripts: Vec<String>,
+    #[serde(rename = "activatedResistanceScripts")]
+    pub activated_resistance_scripts: Vec<String>,
+    #[serde(rename = "customSitePacks")]
+    pub custom_site_packs: Vec<FetchBackupResponseCustomSitePacksItem>,
+    #[serde(rename = "deactivatedResistanceScripts")]
+    pub deactivated_resistance_scripts: Vec<String>,
     #[serde(rename = "networkBlocks")]
     pub network_blocks: Vec<FetchBackupResponseNetworkBlocksItem>,
     pub version: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct FetchBackupResponseNetworkBlocksItem {
-    #[serde(rename = "connectedSitesLists")]
-    pub connected_sites_lists: Vec<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "tri_state_serde::deserialize"
-    )]
-    pub icon: Option<Option<String>>,
+    #[serde(rename = "connectedSitePacks")]
+    pub connected_site_packs: Vec<String>,
+    pub enabled: bool,
+    pub icon: Option<String>,
     pub id: uuid::Uuid,
     pub name: String,
+    #[serde(rename = "safeSearch")]
     pub safe_search: bool,
+    #[serde(rename = "scheduleMode")]
+    pub schedule_mode: FetchBackupResponseNetworkBlocksItemScheduleMode,
+    #[serde(rename = "scheduleTimezone")]
+    pub schedule_timezone: String,
     pub schedules: Vec<FetchBackupResponseNetworkBlocksItemSchedulesItem>,
     #[serde(rename = "userRules")]
     pub user_rules: Vec<FetchBackupResponseNetworkBlocksItemUserRulesItem>,
@@ -235,15 +238,36 @@ pub struct FetchBackupResponseNetworkBlocksItemSchedulesItem {
     pub tuesday: bool,
     pub wednesday: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub enum FetchBackupResponseNetworkBlocksItemScheduleMode {
+    #[default]
+    #[serde(rename = "always")]
+    Always,
+    #[serde(rename = "scheduled")]
+    Scheduled,
+}
+impl FetchBackupResponseNetworkBlocksItemScheduleMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Scheduled => "scheduled",
+        }
+    }
+}
+impl ::std::fmt::Display for FetchBackupResponseNetworkBlocksItemScheduleMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+impl AsRef<str> for FetchBackupResponseNetworkBlocksItemScheduleMode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct FetchBackupResponseCustomSitesListsItem {
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "tri_state_serde::deserialize"
-    )]
-    pub description: Option<Option<String>>,
-    ///Constraint: minLength=1, maxLength=128
+pub struct FetchBackupResponseCustomSitePacksItem {
+    pub description: Option<String>,
+    pub icon: Option<String>,
     pub id: String,
     pub name: String,
     #[serde(
@@ -255,7 +279,7 @@ pub struct FetchBackupResponseCustomSitesListsItem {
     pub remote_id: Option<Option<String>>,
     #[serde(rename = "requiresPro", skip_serializing_if = "Option::is_none")]
     pub requires_pro: Option<bool>,
-    pub sources: Vec<FetchBackupResponseCustomSitesListsItemSourcesItem>,
+    pub sources: Vec<FetchBackupResponseCustomSitePacksItemSourcesItem>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         default,
@@ -264,7 +288,7 @@ pub struct FetchBackupResponseCustomSitesListsItem {
     pub version: Option<Option<String>>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct FetchBackupResponseCustomSitesListsItemSourcesItem {
+pub struct FetchBackupResponseCustomSitePacksItemSourcesItem {
     pub format: String,
     pub source: String,
     #[serde(rename = "sourceType")]
@@ -272,27 +296,30 @@ pub struct FetchBackupResponseCustomSitesListsItemSourcesItem {
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreateBackupRequest {
-    #[serde(rename = "customSitesLists")]
-    pub custom_sites_lists: Vec<CreateBackupRequestCustomSitesListsItem>,
-    #[serde(rename = "deactivatedResistanceModeScripts")]
-    pub deactivated_resistance_mode_scripts: Vec<String>,
+    #[serde(rename = "activatedResistanceScripts")]
+    pub activated_resistance_scripts: Vec<String>,
+    #[serde(rename = "customSitePacks")]
+    pub custom_site_packs: Vec<CreateBackupRequestCustomSitePacksItem>,
+    #[serde(rename = "deactivatedResistanceScripts")]
+    pub deactivated_resistance_scripts: Vec<String>,
     #[serde(rename = "networkBlocks")]
     pub network_blocks: Vec<CreateBackupRequestNetworkBlocksItem>,
     pub version: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreateBackupRequestNetworkBlocksItem {
-    #[serde(rename = "connectedSitesLists")]
-    pub connected_sites_lists: Vec<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "tri_state_serde::deserialize"
-    )]
-    pub icon: Option<Option<String>>,
+    #[serde(rename = "connectedSitePacks")]
+    pub connected_site_packs: Vec<String>,
+    pub enabled: bool,
+    pub icon: Option<String>,
     pub id: uuid::Uuid,
     pub name: String,
+    #[serde(rename = "safeSearch")]
     pub safe_search: bool,
+    #[serde(rename = "scheduleMode")]
+    pub schedule_mode: CreateBackupRequestNetworkBlocksItemScheduleMode,
+    #[serde(rename = "scheduleTimezone")]
+    pub schedule_timezone: String,
     pub schedules: Vec<CreateBackupRequestNetworkBlocksItemSchedulesItem>,
     #[serde(rename = "userRules")]
     pub user_rules: Vec<CreateBackupRequestNetworkBlocksItemUserRulesItem>,
@@ -343,15 +370,36 @@ pub struct CreateBackupRequestNetworkBlocksItemSchedulesItem {
     pub tuesday: bool,
     pub wednesday: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub enum CreateBackupRequestNetworkBlocksItemScheduleMode {
+    #[default]
+    #[serde(rename = "always")]
+    Always,
+    #[serde(rename = "scheduled")]
+    Scheduled,
+}
+impl CreateBackupRequestNetworkBlocksItemScheduleMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Scheduled => "scheduled",
+        }
+    }
+}
+impl ::std::fmt::Display for CreateBackupRequestNetworkBlocksItemScheduleMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+impl AsRef<str> for CreateBackupRequestNetworkBlocksItemScheduleMode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct CreateBackupRequestCustomSitesListsItem {
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "tri_state_serde::deserialize"
-    )]
-    pub description: Option<Option<String>>,
-    ///Constraint: minLength=1, maxLength=128
+pub struct CreateBackupRequestCustomSitePacksItem {
+    pub description: Option<String>,
+    pub icon: Option<String>,
     pub id: String,
     pub name: String,
     #[serde(
@@ -363,7 +411,7 @@ pub struct CreateBackupRequestCustomSitesListsItem {
     pub remote_id: Option<Option<String>>,
     #[serde(rename = "requiresPro", skip_serializing_if = "Option::is_none")]
     pub requires_pro: Option<bool>,
-    pub sources: Vec<CreateBackupRequestCustomSitesListsItemSourcesItem>,
+    pub sources: Vec<CreateBackupRequestCustomSitePacksItemSourcesItem>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         default,
@@ -372,7 +420,7 @@ pub struct CreateBackupRequestCustomSitesListsItem {
     pub version: Option<Option<String>>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct CreateBackupRequestCustomSitesListsItemSourcesItem {
+pub struct CreateBackupRequestCustomSitePacksItemSourcesItem {
     pub format: String,
     pub source: String,
     #[serde(rename = "sourceType")]

@@ -4,10 +4,12 @@ This document defines backup rules, limits, and schemas for Ace Engine user conf
 
 ## 1. Cloud Storage Restrictions
 
-- **Storage Limit**: Limit cloud backups to **1MB** per user. This limit supports extensive rule, configuration, and script lists without excessive storage.
+- **Storage Limit**: Limit cloud backups to **2 MiB** of serialized JSON per user. This limit supports extensive rule, configuration, and script lists without excessive storage.
 - **Pro Feature**: Cloud saving requires **Pro**. Free users cannot upload or download cloud backups. Local import and export might be available.
 
 ## 2. Security and Import Validation
+
+Cloud backups use authenticated HTTPS and server-side envelope encryption. No desktop backup password or key is required. The server can decrypt data; local JSON files are not encrypted.
 
 - **Minimal Validation**: During import, validate basic fields, such as UUIDs and time formats.
 - **Pro Feature Safety**: Permit imports that contain Pro features, such as premium Site Packs URLs, regardless of license status. **The engine validates Pro status at runtime**. If a Free user imports a Pro site pack, the engine ignores that pack during URL evaluation.

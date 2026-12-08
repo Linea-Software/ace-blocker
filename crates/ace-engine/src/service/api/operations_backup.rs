@@ -1,4 +1,7 @@
 use crate::core::SitePackId;
+use crate::manager::network::backup::EngineBackup;
+
+const MAX_BACKUP_BYTES: usize = 2 * 1024 * 1024;
 use crate::service::{
     api::{AppState, error::ApiError},
     clients::AceServerClient,
@@ -33,7 +36,7 @@ pub(super) async fn export_backup(
     Ok(backup)
 }
 
-/// The server never receives the account password or plaintext JSON.
+/// Cloud backups are encrypted at rest by the authenticated server.
 fn cloud_backup_url() -> String {
     format!("{}/api/v1/backups", AceServerClient::base_url())
 }
@@ -51,7 +54,7 @@ fn cloud_http_status(status: reqwest::StatusCode) -> ApiError {
         401 => ApiError::Unauthorized("Please reconnect your Ace Blocker account".into()),
         403 => ApiError::Forbidden("Cloud backup requires an active Pro subscription".into()),
         404 => ApiError::NotFound("No cloud backup found".into()),
-        413 => ApiError::BadRequest("Encrypted cloud backup is too large".into()),
+        413 => ApiError::BadRequest("Cloud backup is too large".into()),
         _ => ApiError::Internal(format!(
             "Cloud backup service returned HTTP {}",
             status.as_u16()
@@ -59,11 +62,11 @@ fn cloud_http_status(status: reqwest::StatusCode) -> ApiError {
     }
 }
 
-/// Download only the authenticated encrypted backup envelope.
+/// Download the backup over authenticated HTTPS, with a bounded body.
 async fn download_cloud_backup(
     api_key: &crate::core::ApiKey,
-) -> Result<Option<super::backup_encryption::EncryptedCloudBackup>, ApiError> {
-    let response = cloud_http_client()?
+) -> Result<Option<EngineBackup>, ApiError> {
+    let mut response = cloud_http_client()?
         .get(cloud_backup_url())
         .header("x-api-key", api_key.as_ref())
         .send()
@@ -81,26 +84,36 @@ async fn download_cloud_backup(
     {
         return Err(ApiError::BadRequest("Cloud backup is too large".into()));
     }
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| ApiError::Internal("Could not download cloud backup".into()))?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return Err(ApiError::BadRequest("Cloud backup is too large".into()));
+        .map_err(|_| ApiError::Internal("Could not download cloud backup".into()))?
+    {
+        if chunk.len() > MAX_BACKUP_BYTES.saturating_sub(bytes.len()) {
+            return Err(ApiError::BadRequest("Cloud backup is too large".into()));
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    let encrypted = serde_json::from_slice(&bytes)
-        .map_err(|_| ApiError::BadRequest("Invalid encrypted cloud backup envelope".into()))?;
-    Ok(Some(encrypted))
+    let backup = serde_json::from_slice(&bytes)
+        .map_err(|_| ApiError::BadRequest("Invalid cloud backup".into()))?;
+    Ok(Some(backup))
 }
 
-async fn upload_encrypted_backup(
+async fn upload_cloud_backup(
     api_key: &crate::core::ApiKey,
-    encrypted: &super::backup_encryption::EncryptedCloudBackup,
+    backup: &EngineBackup,
 ) -> Result<(), ApiError> {
+    let body = serde_json::to_vec(backup)
+        .map_err(|_| ApiError::Internal("Could not serialize backup".into()))?;
+    if body.len() > MAX_BACKUP_BYTES {
+        return Err(ApiError::BadRequest("Cloud backup is too large".into()));
+    }
     let response = cloud_http_client()?
         .post(cloud_backup_url())
         .header("x-api-key", api_key.as_ref())
-        .json(encrypted)
+        .header("content-type", "application/json")
+        .body(body)
         .send()
         .await
         .map_err(|_| ApiError::Internal("Could not connect to cloud backup service".into()))?;
@@ -110,10 +123,7 @@ async fn upload_encrypted_backup(
     Ok(())
 }
 
-pub(super) async fn export_backup_to_cloud(
-    state: AppState,
-    payload: super::backup_encryption::CloudBackupPasswordRequest,
-) -> Result<(), ApiError> {
+pub(super) async fn export_backup_to_cloud(state: AppState) -> Result<(), ApiError> {
     if !state.is_pro_account_entitled().await {
         return Err(ApiError::Forbidden("Cloud backup is a Pro feature".into()));
     }
@@ -123,27 +133,14 @@ pub(super) async fn export_backup_to_cloud(
         .await
         .map_err(ApiError::Internal)?
         .ok_or_else(|| ApiError::Unauthorized("Not logged in".into()))?;
-    let password = zeroize::Zeroizing::new(payload.password);
     let backup = {
         let mut manager = state.policy_write().await?;
         manager.export_backup()?
     };
-    // If there is a previous encrypted backup, its password must decrypt it
-    // before we allow an overwrite. A mistyped password cannot silently
-    // render a previously recoverable cloud backup inaccessible.
-    if let Some(existing) = download_cloud_backup(&api_key).await? {
-        super::backup_encryption::decrypt_backup(&existing, &password)?;
-    }
-    // Encrypt the *entire* EngineBackup, including timezone, enabled state,
-    // pack icons and both Resistance script override lists.
-    let encrypted = super::backup_encryption::encrypt_backup(&backup, &password)?;
-    upload_encrypted_backup(&api_key, &encrypted).await
+    upload_cloud_backup(&api_key, &backup).await
 }
 
-pub(super) async fn import_backup_from_cloud(
-    state: AppState,
-    payload: super::backup_encryption::CloudBackupPasswordRequest,
-) -> Result<(), ApiError> {
+pub(super) async fn import_backup_from_cloud(state: AppState) -> Result<(), ApiError> {
     if !state.is_pro_account_entitled().await {
         return Err(ApiError::Forbidden("Cloud restore is a Pro feature".into()));
     }
@@ -153,11 +150,9 @@ pub(super) async fn import_backup_from_cloud(
         .await
         .map_err(ApiError::Internal)?
         .ok_or_else(|| ApiError::Unauthorized("Not logged in".into()))?;
-    let password = zeroize::Zeroizing::new(payload.password);
-    let encrypted = download_cloud_backup(&api_key)
+    let backup = download_cloud_backup(&api_key)
         .await?
         .ok_or_else(|| ApiError::NotFound("No cloud backup found".into()))?;
-    let backup = super::backup_encryption::decrypt_backup(&encrypted, &password)?;
 
     let mut manager = state.policy_write().await?;
     manager.import_backup(backup).await?;

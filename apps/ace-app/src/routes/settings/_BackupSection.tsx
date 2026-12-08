@@ -33,10 +33,9 @@ export default function BackupSection() {
         isCloudRestoring: false,
         isImportConfirmOpen: false,
         lastSyncedDate: null as string | null,
-        isCloudPasswordDialogOpen: false,
+        isCloudConfirmDialogOpen: false,
         cloudOperation: null as "upload" | "restore" | null,
-        cloudPassword: "",
-        cloudPasswordError: null as string | null,
+        cloudError: null as string | null,
     };
     reactiveFields(state, [
         "isExporting",
@@ -45,10 +44,9 @@ export default function BackupSection() {
         "isCloudRestoring",
         "isImportConfirmOpen",
         "lastSyncedDate",
-        "isCloudPasswordDialogOpen",
+        "isCloudConfirmDialogOpen",
         "cloudOperation",
-        "cloudPassword",
-        "cloudPasswordError",
+        "cloudError",
     ]);
     async function handleExportLocal() {
         state.isExporting = true;
@@ -111,21 +109,19 @@ export default function BackupSection() {
         }
     }
 
-    function openCloudPasswordDialog(operation: "upload" | "restore") {
+    function openCloudConfirmDialog(operation: "upload" | "restore") {
         if (!userStore.isPro || state.isCloudSyncing || state.isCloudRestoring)
             return;
-        state.cloudPassword = "";
-        state.cloudPasswordError = null;
+        state.cloudError = null;
         state.cloudOperation = operation;
-        state.isCloudPasswordDialogOpen = true;
+        state.isCloudConfirmDialogOpen = true;
     }
 
-    function closeCloudPasswordDialog() {
+    function closeCloudConfirmDialog() {
         if (state.isCloudSyncing || state.isCloudRestoring) return;
-        state.cloudPassword = "";
-        state.cloudPasswordError = null;
+        state.cloudError = null;
         state.cloudOperation = null;
-        state.isCloudPasswordDialogOpen = false;
+        state.isCloudConfirmDialogOpen = false;
     }
 
     async function handleConfirmCloud(event: SubmitEvent) {
@@ -133,14 +129,13 @@ export default function BackupSection() {
         if (
             !userStore.isPro ||
             !state.cloudOperation ||
-            !state.cloudPassword ||
             state.isCloudSyncing ||
             state.isCloudRestoring
         )
             return;
 
         const operation = state.cloudOperation;
-        state.cloudPasswordError = null;
+        state.cloudError = null;
         if (operation === "upload") {
             state.isCloudSyncing = true;
         } else {
@@ -148,20 +143,13 @@ export default function BackupSection() {
         }
 
         try {
-            // Capture the password in the RPC argument, then immediately wipe the UI.
-            // No password is kept for retry or shared with another operation.
             const request =
                 operation === "upload"
-                    ? exportBackupToCloud({
-                          body: { password: state.cloudPassword },
-                      })
-                    : importBackupFromCloud({
-                          body: { password: state.cloudPassword },
-                      });
-            state.cloudPassword = "";
+                    ? exportBackupToCloud()
+                    : importBackupFromCloud();
             const { error } = await request;
             if (error) {
-                state.cloudPasswordError = cloudErrorMessage(
+                state.cloudError = cloudErrorMessage(
                     error,
                     operation === "upload"
                         ? m.cloud_backup_failed()
@@ -176,19 +164,17 @@ export default function BackupSection() {
                 } else {
                     toast.success(m.cloud_restore_success());
                 }
-                state.cloudPassword = "";
-                state.cloudPasswordError = null;
+                state.cloudError = null;
                 state.cloudOperation = null;
-                state.isCloudPasswordDialogOpen = false;
+                state.isCloudConfirmDialogOpen = false;
             }
         } catch {
-            // Do not log credential-bearing RPC error objects.
-            state.cloudPasswordError =
+            // Do not log backup RPC error objects.
+            state.cloudError =
                 operation === "upload"
                     ? m.cloud_backup_failed()
                     : m.cloud_restore_failed();
         } finally {
-            state.cloudPassword = "";
             state.isCloudSyncing = false;
             state.isCloudRestoring = false;
         }
@@ -203,33 +189,11 @@ export default function BackupSection() {
                 ? (error as Record<string, unknown>).code
                 : undefined;
 
-        // Only match known server messages; never display or log raw RPC errors.
-        const reason =
-            error && typeof error === "object"
-                ? (error as Record<string, unknown>).error
-                : undefined;
-        if (reason === "Incorrect password or corrupted cloud backup") {
-            return m.cloud_backup_decryption_failed();
-        }
         if (code === "unauthorized" || code === "capability_required") {
             return m.cloud_backup_not_signed_in();
         }
         if (code === "forbidden" || code === "pro_plan_required") {
             return m.cloud_backup_needs_pro();
-        }
-        if (
-            code === "invalid_password" ||
-            code === "incorrect_password" ||
-            code === "wrong_password" ||
-            code === "invalid_credentials"
-        ) {
-            return m.cloud_backup_password_incorrect();
-        }
-        if (
-            code === "decryption_failed" ||
-            code === "backup_decryption_failed"
-        ) {
-            return m.cloud_backup_decryption_failed();
         }
         return fallbackMessage;
     }
@@ -338,7 +302,7 @@ export default function BackupSection() {
                                     <button
                                         type="button"
                                         onClick={() =>
-                                            openCloudPasswordDialog("upload")
+                                            openCloudConfirmDialog("upload")
                                         }
                                         disabled={
                                             state.isCloudSyncing ||
@@ -366,7 +330,7 @@ export default function BackupSection() {
                                     <button
                                         type="button"
                                         onClick={() =>
-                                            openCloudPasswordDialog("restore")
+                                            openCloudConfirmDialog("restore")
                                         }
                                         disabled={
                                             state.isCloudSyncing ||
@@ -394,8 +358,7 @@ export default function BackupSection() {
                                 </>
                             ) : (
                                 <>
-                                    <UpgradeToProButton
-                                    />
+                                    <UpgradeToProButton />
                                 </>
                             )}
                         </div>
@@ -453,12 +416,11 @@ export default function BackupSection() {
             </AlertDialog.Root>
 
             <AlertDialog.Root
-                open={state.isCloudPasswordDialogOpen}
+                open={state.isCloudConfirmDialogOpen}
                 onOpenChange={(open: boolean) => {
-                    state.isCloudPasswordDialogOpen = open;
+                    state.isCloudConfirmDialogOpen = open;
                     if (!open) {
-                        state.cloudPassword = "";
-                        state.cloudPasswordError = null;
+                        state.cloudError = null;
                         state.cloudOperation = null;
                     }
                 }}
@@ -468,12 +430,6 @@ export default function BackupSection() {
                     onEscapeKeyDown={(event: KeyboardEvent) => {
                         if (state.isCloudSyncing || state.isCloudRestoring)
                             event.preventDefault();
-                    }}
-                    onOpenAutoFocus={(event: Event) => {
-                        event.preventDefault();
-                        document
-                            .getElementById("cloud-backup-password")
-                            ?.focus();
                     }}
                 >
                     <form
@@ -485,62 +441,21 @@ export default function BackupSection() {
                             <div class="flex flex-col gap-2 text-left">
                                 <AlertDialog.Title class="font-condensed text-xl font-semibold">
                                     {state.cloudOperation === "upload"
-                                        ? m.cloud_backup_password_upload_title()
-                                        : m.cloud_backup_password_restore_title()}
+                                        ? m.cloud_backup_confirm_upload_title()
+                                        : m.cloud_backup_confirm_restore_title()}
                                 </AlertDialog.Title>
                                 <AlertDialog.Description class="text-sm leading-relaxed">
                                     {state.cloudOperation === "upload"
-                                        ? m.cloud_backup_password_upload_description()
-                                        : m.cloud_backup_password_restore_description()}
+                                        ? m.cloud_backup_confirm_upload_description()
+                                        : m.cloud_backup_confirm_restore_description()}
                                 </AlertDialog.Description>
                             </div>
                         </AlertDialog.Header>
-                        <div class="cloud-password-field">
-                            <label for="cloud-backup-password">
-                                {m.cloud_backup_password_label()}
-                            </label>
-                            <input
-                                id="cloud-backup-password"
-                                type="password"
-                                autocomplete="off"
-                                autocapitalize="off"
-                                spellcheck={false}
-                                required
-                                value={state.cloudPassword}
-                                onInput={(event) => {
-                                    state.cloudPassword =
-                                        event.currentTarget.value;
-                                }}
-                                disabled={
-                                    state.isCloudSyncing ||
-                                    state.isCloudRestoring
-                                }
-                                aria-invalid={
-                                    state.cloudPasswordError !== null
-                                        ? "true"
-                                        : "false"
-                                }
-                                aria-describedby={
-                                    state.cloudPasswordError
-                                        ? "cloud-backup-password-hint cloud-backup-password-error"
-                                        : "cloud-backup-password-hint"
-                                }
-                            />
-                            <p id="cloud-backup-password-hint">
-                                {m.cloud_backup_password_hint()}
+                        {state.cloudError ? (
+                            <p class="text-destructive text-sm" role="alert">
+                                {state.cloudError}
                             </p>
-                            {state.cloudPasswordError ? (
-                                <>
-                                    <p
-                                        id="cloud-backup-password-error"
-                                        class="cloud-password-error"
-                                        role="alert"
-                                    >
-                                        {state.cloudPasswordError}
-                                    </p>
-                                </>
-                            ) : null}
-                        </div>
+                        ) : null}
                         <AlertDialog.Footer class="mt-1 gap-2 border-t border-border pt-4">
                             <AlertDialog.Cancel
                                 type="button"
@@ -548,15 +463,14 @@ export default function BackupSection() {
                                     state.isCloudSyncing ||
                                     state.isCloudRestoring
                                 }
-                                onClick={closeCloudPasswordDialog}
+                                onClick={closeCloudConfirmDialog}
                             >
                                 {m.cancel()}
                             </AlertDialog.Cancel>
                             <button
-                                class="cloud-password-submit"
+                                class="cloud-confirm-submit"
                                 type="submit"
                                 disabled={
-                                    !state.cloudPassword ||
                                     state.isCloudSyncing ||
                                     state.isCloudRestoring
                                 }

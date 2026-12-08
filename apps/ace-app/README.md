@@ -34,5 +34,5 @@ the engine and watchdog service lifecycle outside the frontend.
 
 The existing user-facing design must not change as part of the framework port.
 Preserve lock enforcement, device linking, offline behavior, Free/Pro permissions,
-trusted deadlines and cloud backup password handling. All unprivileged UI code is
+trusted deadlines and cloud backup confirmation. All unprivileged UI code is
 kept separate from the Rust engine's privileged enforcement boundary.

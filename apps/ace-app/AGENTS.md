@@ -92,13 +92,9 @@ token discovery or a new local HTTP port. Read
 `src-tauri/src/device_link.rs` and the adjacent website's
 `docs/DEVICE_LINKING.md` before changing this flow.
 
-**Cloud backup.** `_BackupSection.tsx` asks for the password on each cloud
-upload or restore. Treat it as ephemeral: do not persist or log it, clear it
-after submission/dismissal, and prevent double submissions. Engine-side Rust
-owns Argon2id/GCM encryption; the frontend never claims the website has
-zero-knowledge authentication. A changed account password cannot decrypt
-older backups without their original password. Preserve local import/export
-and Pro entitlement gates.
+**Cloud backup.** Explicitly confirm upload and restore. The backend encrypts
+at rest; there is no password prompt or desktop backup key. Preserve local
+import/export, lock safety, Pro gates and duplicate-submission protection.
 
 **Network Blocks.** The full-page editor has three steps,
 **Content → Schedule → Review**. Stage changes in
