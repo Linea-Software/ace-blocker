@@ -2,7 +2,13 @@ import { createEffect, onSettled, Show, type ParentProps } from "solid-js";
 import { useIsRouting, useLocation } from "@solidjs/router";
 import * as m from "$lib/paraglide/messages.js";
 import { Toaster, toast } from "solid-sonner";
-import { CircleCheck, Info, Loader2, OctagonX, TriangleAlert } from "@lucide/solid";
+import {
+    CircleCheck,
+    Info,
+    Loader2,
+    OctagonX,
+    TriangleAlert,
+} from "@lucide/solid";
 import { initializeAppLanguage } from "$lib/utils/app-language";
 import { initializeTheme, themeMode } from "$lib/utils/theme";
 import { engineStore } from "$lib/stores/engine";
@@ -20,7 +26,13 @@ function AppShell(props: ParentProps) {
     const isRouting = useIsRouting();
     const location = useLocation();
     const recovering = () => engineStore.connection !== "connected";
-    const localRoute = () => ["/help", "/getting-started", "/settings"].includes(location.pathname.replace(/\/$/, ""));
+    const localRoute = () =>
+        ["/help", "/getting-started", "/settings"].includes(
+            location.pathname.replace(/\/$/, ""),
+        );
+    const accountDeferred = () =>
+        userStore.accountLoadStatus === "deferred" &&
+        !userStore.accountInfoLoaded;
     const showRecovery = () => recovering() && !localRoute();
     let previousConnection = engineStore.connection;
     createEffect(
@@ -28,7 +40,10 @@ function AppShell(props: ParentProps) {
         (connection) => {
             if (connection === "connected") {
                 if (!userStore.accountInfoLoaded) void userStore.fetch();
-                if (previousConnection === "reconnecting" || previousConnection === "unavailable") {
+                if (
+                    previousConnection === "reconnecting" ||
+                    previousConnection === "unavailable"
+                ) {
                     toast.success(m.recovery_check_ok());
                 }
             }
@@ -41,7 +56,9 @@ function AppShell(props: ParentProps) {
     });
 
     const legalGateLoading = () =>
-        engineStore.isAlive && (!engineStore.isReady || !userStore.accountInfoLoaded);
+        engineStore.isAlive &&
+        !userStore.accountInfoLoaded &&
+        !accountDeferred();
     const showTosModal = () =>
         engineStore.isAlive &&
         userStore.accountInfoLoaded &&
@@ -109,6 +126,21 @@ function AppShell(props: ParentProps) {
                 <NavigationRail />
                 <div class="workspace-column">
                     <StatusStrip showRecovery={recovering() && localRoute()} />
+                    <Show when={accountDeferred()}>
+                        <div class="status-strip" role="status">
+                            <Info size={16} aria-hidden="true" />
+                            <span>{m.account_check_deferred()}</span>
+                            <button
+                                type="button"
+                                class="recovery-strip-link"
+                                onClick={() =>
+                                    void userStore.retryAccountInfo()
+                                }
+                            >
+                                {m.retry()}
+                            </button>
+                        </div>
+                    </Show>
                     <Show when={isRouting() && !showRecovery()}>
                         <div
                             class="workspace-navigation-progress"
@@ -123,7 +155,10 @@ function AppShell(props: ParentProps) {
                         class="workspace ace-scrollbar"
                         aria-busy={isRouting() ? "true" : "false"}
                     >
-                        <Show when={!showRecovery()} fallback={<RecoveryScreen />}>
+                        <Show
+                            when={!showRecovery()}
+                            fallback={<RecoveryScreen />}
+                        >
                             {props.children}
                         </Show>
                     </main>

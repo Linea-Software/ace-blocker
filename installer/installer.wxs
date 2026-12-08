@@ -2,7 +2,7 @@
 <!--
   Ace Blocker — WiX Toolset v4 Installer
   =======================================
-  Packages: ace-app.exe, ace-engine.exe, ace-redirect.exe,
+  Packages: ace-app.exe, ace-engine.exe,
             install-cert.exe, wintun.dll
 
   The obsolete ace-sentinel kernel driver (ace_sentinel.sys +
@@ -177,11 +177,6 @@
 
       <Component Id="C_AceApp" Guid="{B2C3D4E5-F6A7-4890-B1C2-D3E4F5A6B7C8}">
         <File Id="F_AceApp" Name="ace-app.exe" Source="artifacts\ace-app.exe" KeyPath="yes" />
-      </Component>
-
-      <!-- ace-redirect.exe — URL scheme handler -->
-      <Component Id="C_AceRedirect" Guid="{C3D4E5F6-A7B8-4901-C2D3-E4F5A6B7C8D9}">
-        <File Id="F_AceRedirect" Name="ace-redirect.exe" Source="artifacts\ace-redirect.exe" KeyPath="yes" />
       </Component>
 
       <!-- install-cert.exe — MITM root CA certificate installer -->

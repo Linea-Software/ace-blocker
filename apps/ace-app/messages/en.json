@@ -288,7 +288,7 @@
     "cloud_backup_needs_pro": "Cloud backup requires an Ace Blocker Pro account. Please sign in or upgrade.",
     "cloud_backup_not_signed_in": "Cloud backup requires signing in. Please link your account first.",
     "failed_to_sync": "Failed to synchronize settings with the engine.",
-    "account_info_load_failed": "The engine could not verify your account and legal acceptance. The application remains locked until verification succeeds. Please retry.",
+    "account_info_load_failed": "Could not read the local account state. Retry or continue as Free.",
     "network_blocks_load_failed_title": "Unable to load network blocks",
     "network_blocks_load_failed_description": "We couldn't load your blocks. This doesn't mean they've been removed. Try again.",
     "block_save_unconfirmed_title": "Couldn't confirm save",
@@ -827,5 +827,7 @@
     "desktop_auth_connected": "Account connected",
     "desktop_auth_disconnected": "Account not connected",
     "desktop_auth_disconnect": "Disconnect account",
-    "desktop_auth_disconnect_failed": "Could not disconnect the account."
+    "desktop_auth_disconnect_failed": "Could not disconnect the account.",
+    "account_continue_free": "Continue as Free",
+    "account_check_deferred": "Account check unavailable. Using Free until verification succeeds."
 }

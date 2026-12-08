@@ -289,7 +289,7 @@
     "cloud_backup_needs_pro": "Für Cloud-Backups brauchst du ein Ace Blocker Pro-Konto. Melde dich an oder wechsle zu Pro.",
     "cloud_backup_not_signed_in": "Für Cloud-Backups musst du angemeldet sein. Verknüpfe zuerst dein Konto.",
     "failed_to_sync": "Einstellungen konnten nicht mit der Engine synchronisiert werden.",
-    "account_info_load_failed": "Die Engine konnte weder dein Konto noch deine rechtliche Zustimmung bestätigen. Die App bleibt gesperrt, bis die Prüfung erfolgreich ist. Bitte versuche es erneut.",
+    "account_info_load_failed": "Lokaler Kontostatus nicht verfügbar. Erneut versuchen oder mit Free fortfahren.",
     "network_blocks_load_failed_title": "Netzwerksperren konnten nicht geladen werden",
     "network_blocks_load_failed_description": "Deine Netzwerksperren konnten nicht geladen werden. Das bedeutet nicht, dass sie gelöscht wurden. Versuche es erneut.",
     "site_pack_import_incomplete": "Der Import wurde vorzeitig beendet. Versuche es erneut oder prüfe die Verbindung zur Engine.",
@@ -808,5 +808,7 @@
     "desktop_auth_connected": "Konto verbunden",
     "desktop_auth_disconnected": "Konto nicht verbunden",
     "desktop_auth_disconnect": "Konto trennen",
-    "desktop_auth_disconnect_failed": "Konto konnte nicht getrennt werden."
+    "desktop_auth_disconnect_failed": "Konto konnte nicht getrennt werden.",
+    "account_continue_free": "Mit Free fortfahren",
+    "account_check_deferred": "Kontoprüfung nicht verfügbar. Free bis zur erfolgreichen Prüfung."
 }

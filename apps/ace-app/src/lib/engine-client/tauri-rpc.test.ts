@@ -60,17 +60,6 @@ describe("typed desktop engine RPC adapter", () => {
         });
     });
 
-    it("sends account credentials in a single typed IPC payload, not query metadata", async () => {
-        vi.mocked(invoke).mockResolvedValue(null);
-
-        await rpcRequest("setApiKey", { body: { apiKey: "abc" } });
-
-        expect(invoke).toHaveBeenCalledWith("engine_call", {
-            op: "setApiKey",
-            args: { payload: { apiKey: "abc" } },
-        });
-    });
-
     it("preserves the cooldown response's established UI error shape", async () => {
         vi.mocked(invoke).mockResolvedValue({
             status: 425,

@@ -48,6 +48,7 @@ pub struct AccountManager {
     /// hot path, content updater, API routes, periodic loop) never fire
     /// overlapping requests against the Ace server.
     verify_lock: Arc<tokio::sync::Mutex<()>>,
+    retry_after: Arc<AtomicI64>,
 }
 
 impl AccountManager {
@@ -79,6 +80,7 @@ impl AccountManager {
             cached_until: Arc::new(AtomicI64::new(cached_until)),
             clock_high_watermark: Arc::new(AtomicI64::new(clock_high_watermark)),
             verify_lock: Arc::new(tokio::sync::Mutex::new(())),
+            retry_after: Arc::new(AtomicI64::new(0)),
         })
     }
 
@@ -103,6 +105,11 @@ impl AccountManager {
     }
 
     async fn verify_pro_if_stale(&self, max_age: chrono::Duration) -> bool {
+        self.verify_pro_if_stale_from(max_age, Self::entitlement_server_origin())
+            .await
+    }
+
+    async fn verify_pro_if_stale_from(&self, max_age: chrono::Duration, base_url: &str) -> bool {
         // No API key → cannot be pro (fast path, no remote call, no lock).
         match self.get_api_key().await {
             Ok(Some(_)) => {}
@@ -120,6 +127,9 @@ impl AccountManager {
         // remote verification — never two overlapping requests.
         let _guard = self.verify_lock.lock().await;
 
+        if Utc::now().timestamp() < self.retry_after.load(Ordering::Acquire) {
+            return false;
+        }
         let last_pro_check = self.account.read().await.last_pro_check.clone();
         let last_check = last_pro_check.as_ref().and_then(|s| {
             DateTime::parse_from_rfc3339(s)
@@ -143,7 +153,7 @@ impl AccountManager {
         };
 
         info!("[ACCOUNT MANAGER] Pro status needs update");
-        match self.verify_pro_status_remote(&api_key).await {
+        match self.verify_pro_status_remote(&api_key, base_url).await {
             Ok(is_pro) => {
                 info!("[ACCOUNT MANAGER] Pro status updated: {}", is_pro);
                 is_pro
@@ -151,45 +161,44 @@ impl AccountManager {
             Err(error) => {
                 let error_msg = error.to_string();
                 warn!(
-                    "[ACCOUNT MANAGER] Failed to verify pro status: {}. Using cached status if available.",
+                    "[ACCOUNT MANAGER] Failed to verify pro status: {}. Switching to Free.",
                     error_msg
                 );
 
-                // If it's an unauthorized error, we should clear the API key
-                // and definitely stop checking for a while.
-                if error_msg.contains("401")
-                    || error_msg.contains("403")
-                    || error_msg.contains("Unauthorized")
+                // Do not let an old request downgrade a newly imported account.
+                let mut account = self.account.write().await;
+                if account.api_key.as_deref() != Some(api_key.as_ref()) {
+                    return self.get_cached_pro_status();
+                }
+                // Failed verification never grants Pro. Preserve the account
+                // credential and local legal acceptance on transient outages.
+                self.cached_pro.store(false, Ordering::Release);
+                self.cached_until.store(0, Ordering::Release);
+                if error_msg.contains("HTTP 401") || error_msg.contains("HTTP 403") {
+                    if let Ok(updated) = self.db.set_api_key(None) {
+                        *account = updated;
+                    }
+                    let _ = self.db.update_pro_status(false);
+                    return false;
+                }
+                let now = Utc::now();
+                self.retry_after
+                    .store(now.timestamp() + 30, Ordering::Release);
+                if let Ok(updated) = self
+                    .db
+                    .update_entitlement_token(None, None, now.to_rfc3339())
                 {
-                    warn!("[ACCOUNT MANAGER] API key is unauthorized. Clearing it.");
-                    let _ = self.set_api_key(None).await;
-                    let _ = self.update_is_pro_status(false);
-                    return false;
+                    *account = updated;
                 }
-
-                // A malformed signed entitlement is not a transient outage.
-                if error_msg.contains("invalid entitlement") {
-                    let _ = self
-                        .db
-                        .update_entitlement_token(None, None, Utc::now().to_rfc3339());
-                    self.cached_pro.store(false, Ordering::Release);
-                    self.cached_until.store(0, Ordering::Release);
-                    return false;
-                }
-
-                // Transient network/server errors must NOT clear the cached
-                // entitlement, but they also must not defer the retry a full
-                // day: rewrite `last_pro_check` to the past so the next
-                // `is_pro()` call retries after `PRO_VERIFY_RETRY_AFTER_HOURS`
-                // instead of hammering the server on every request.
+                let _ = self.db.update_pro_status(false);
+                // Keep the long proxy retry interval while allowing the
+                // explicit thirty-second refresh to restore Pro on recovery.
                 let retry_at =
                     Local::now() - chrono::Duration::hours(24 - PRO_VERIFY_RETRY_AFTER_HOURS);
                 if let Ok(updated) = self.db.update_account_pro_check_time(retry_at.to_rfc3339()) {
-                    *self.account.write().await = updated;
+                    *account = updated;
                 }
-
-                // Fallback to cached value in DB/settings
-                self.get_cached_pro_status()
+                false
             }
         }
     }
@@ -197,8 +206,8 @@ impl AccountManager {
     /// Explicit refresh after returning from checkout/login, or from the
     /// periodic account task. Unlike proxy hot-path checks (24h cache), this
     /// uses a thirty-second freshness window so upgrades become visible promptly.
-    /// Concurrent calls remain single-flight; transient errors retain the
-    /// last known entitlement.
+    /// Concurrent calls remain single-flight; failed verification uses Free
+    /// without discarding the account credential on transient errors.
     pub async fn refresh_pro_status(&self) -> bool {
         if cfg!(feature = "no-license") {
             return true;
@@ -256,6 +265,7 @@ impl AccountManager {
             .commit_verified_account(api_key.into_inner(), now.to_rfc3339(), token, public_key)
             .map_err(|error| error.to_string())?;
         *account = updated;
+        self.retry_after.store(0, Ordering::Release);
         self.cached_until.store(until, Ordering::Release);
         self.clock_high_watermark
             .fetch_max(now.timestamp(), Ordering::AcqRel);
@@ -321,9 +331,13 @@ impl AccountManager {
         Ok((reply.token, Some(reply.public_key), until))
     }
 
-    async fn verify_pro_status_remote(&self, api_key: &ApiKey) -> Result<bool, String> {
+    async fn verify_pro_status_remote(
+        &self,
+        api_key: &ApiKey,
+        base_url: &str,
+    ) -> Result<bool, String> {
         let (token, public_key, until) =
-            Self::fetch_verified_entitlement(api_key, Self::entitlement_server_origin()).await?;
+            Self::fetch_verified_entitlement(api_key, base_url).await?;
         let now = Utc::now();
         // A renewal must not overwrite a key that changed during the request.
         let mut account = self.account.write().await;
@@ -340,6 +354,7 @@ impl AccountManager {
             )
             .map_err(|error| error.to_string())?;
         *account = updated;
+        self.retry_after.store(0, Ordering::Release);
         self.cached_until.store(until, Ordering::Release);
         self.clock_high_watermark
             .fetch_max(now.timestamp(), Ordering::AcqRel);
@@ -373,6 +388,7 @@ impl AccountManager {
         *account = updated;
         self.cached_pro.store(false, Ordering::Release);
         self.cached_until.store(0, Ordering::Release);
+        self.retry_after.store(0, Ordering::Release);
         Ok(())
     }
 
@@ -386,6 +402,7 @@ impl AccountManager {
         *account = updated;
         self.cached_pro.store(false, Ordering::Release);
         self.cached_until.store(0, Ordering::Release);
+        self.retry_after.store(0, Ordering::Release);
         Ok(())
     }
 
@@ -585,7 +602,7 @@ mod license_import_tests {
     }
 
     #[tokio::test]
-    async fn signed_pro_lease_survives_restart_without_build_time_key() {
+    async fn signed_lease_recovers_after_outage_without_losing_account_or_terms() {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::{Signer, SigningKey};
         use sha2::{Digest, Sha256};
@@ -621,6 +638,31 @@ mod license_import_tests {
         let db = Arc::new(EngineDB::from(&dir.path().join("license.sqlite")).unwrap());
         let restarted = AccountManager::from(db).unwrap();
         assert!(restarted.get_cached_pro_status());
+        // An actual outage invalidates the previously valid lease, not the
+        // locally accepted terms or the account credential.
+        manager.accept_tos().await.unwrap();
+        let unavailable = mock_entitlement_server("503 Service Unavailable", "{}").await;
+        assert!(
+            !manager
+                .verify_pro_if_stale_from(chrono::Duration::seconds(-1), &unavailable)
+                .await
+        );
+        assert!(!manager.get_cached_pro_status());
+        assert!(manager.has_accepted_tos().await);
+        assert_eq!(manager.get_api_key().await.unwrap().unwrap().as_ref(), key);
+        let db = Arc::new(EngineDB::from(&dir.path().join("license.sqlite")).unwrap());
+        let restarted = AccountManager::from(db).unwrap();
+        assert!(!restarted.get_cached_pro_status());
+        assert!(restarted.has_accepted_tos().await);
+        // No real sleep or production network: release the test backoff.
+        manager.retry_after.store(0, Ordering::Release);
+        let recovered = mock_entitlement_server("200 OK", &response).await;
+        assert!(
+            manager
+                .verify_pro_if_stale_from(chrono::Duration::seconds(30), &recovered)
+                .await
+        );
+        assert!(manager.get_cached_pro_status());
     }
 
     #[tokio::test]
@@ -651,7 +693,7 @@ mod license_import_tests {
 /// `interval` the loop re-verifies Pro status **only while an API key is
 /// stored** (logged in) — no requests are made when logged out. The refresh
 /// itself is single-flight (see [`AccountManager::refresh_pro_status`]) and
-/// never clears cached entitlement on transient network/server errors.
+/// falls back to Free on transient network/server errors, retaining the account key.
 pub async fn run_periodic_account_refresh(account_manager: AccountManager) {
     // First pass immediately (SVC-15-style): refresh an authenticated
     // account when its last successful verification is older than thirty

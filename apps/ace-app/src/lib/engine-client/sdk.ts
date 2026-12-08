@@ -106,8 +106,6 @@ import type {
     ResyncSitePackData,
     ResyncSitePackResponse,
     ResyncSitePackResponses,
-    SetApiKeyData,
-    SetApiKeyResponses,
     SetDebugProPolicyData,
     SetDebugProPolicyResponses,
     SetLockData,
@@ -149,11 +147,6 @@ export const acceptTos = <ThrowOnError extends boolean = false>(
     options?: Options<AcceptTosData, ThrowOnError>,
 ): RequestResult<AcceptTosResponses, unknown, ThrowOnError> =>
     rpcRequest<AcceptTosResponses, unknown, ThrowOnError>("acceptTos", options);
-
-export const setApiKey = <ThrowOnError extends boolean = false>(
-    options: Options<SetApiKeyData, ThrowOnError>,
-): RequestResult<SetApiKeyResponses, unknown, ThrowOnError> =>
-    rpcRequest<SetApiKeyResponses, unknown, ThrowOnError>("setApiKey", options);
 
 export const getAccountInfo = <ThrowOnError extends boolean = false>(
     options?: Options<GetAccountInfoData, ThrowOnError>,

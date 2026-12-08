@@ -12,7 +12,7 @@
     Three-part MSI version (for example 0.3.0).
 
 .PARAMETER EngineArtifacts
-    Directory containing ace-engine.exe, ace-watchdog.exe, ace-redirect.exe,
+    Directory containing ace-engine.exe, ace-watchdog.exe,
     install-cert.exe, wintun.dll, and WINTUN-LICENSE.txt.
 
 .PARAMETER AppArtifacts
@@ -110,7 +110,6 @@ foreach (
     $name in @(
         "ace-engine.exe",
         "ace-watchdog.exe",
-        "ace-redirect.exe",
         "install-cert.exe",
         "wintun.dll",
         "WINTUN-LICENSE.txt"
@@ -136,7 +135,6 @@ if (-not $EngineImage.Contains("ACE_ENGINE_RELEASE_BUILD_V1=LICENSE_ENFORCED") -
 & (Join-Path $ScriptDir "verify-crt.ps1") -Paths @(
     (Join-Path $Artifacts "ace-engine.exe"),
     (Join-Path $Artifacts "ace-watchdog.exe"),
-    (Join-Path $Artifacts "ace-redirect.exe"),
     (Join-Path $Artifacts "install-cert.exe"),
     (Join-Path $Artifacts "ace-app.exe"),
     (Join-Path $Artifacts "wintun.dll")

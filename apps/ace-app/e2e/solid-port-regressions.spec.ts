@@ -225,18 +225,99 @@ test("failed device linking retains its destructive error styling", async ({
     ).toContainText(/link|account|code/i);
 });
 
-test("lazy navigation acknowledges the wait and keeps the previous route until ready", async ({ page }) => {
+test("lazy navigation acknowledges the wait and keeps the previous route until ready", async ({
+    page,
+}) => {
     await page.goto("/getting-started");
-    await expect(page.getByRole("heading", { level: 1, name: "Getting Started" })).toBeVisible();
-    await page.route(/\/src\/routes\/settings\/page\.tsx(?:\?|$)/, async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 900));
-        await route.continue();
-    });
+    await expect(
+        page.getByRole("heading", { level: 1, name: "Getting Started" }),
+    ).toBeVisible();
+    await page.route(
+        /\/src\/routes\/settings\/page\.tsx(?:\?|$)/,
+        async (route) => {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            await route.continue();
+        },
+    );
     const workspace = page.locator("#ace-workspace");
-    await page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
+    await page
+        .getByRole("navigation")
+        .getByRole("link", { name: "Settings" })
+        .click();
     await expect(workspace).toHaveAttribute("aria-busy", "true");
     await expect(page.locator(".workspace-navigation-progress")).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await expect(
+        page.getByRole("heading", { level: 1, name: "Settings" }),
+    ).toBeVisible();
     await expect(workspace).toHaveAttribute("aria-busy", "false");
     await expect(page.locator(".workspace-navigation-progress")).toHaveCount(0);
+});
+
+test("account checking can be dismissed into Free without accepting the terms", async ({
+    page,
+}) => {
+    await page.goto("/settings");
+    await expect(
+        page.getByRole("heading", { name: "Pro Status Active" }),
+    ).toBeVisible();
+    await page.evaluate(async () => {
+        const existing = performance
+            .getEntriesByType("resource")
+            .map((entry) => new URL(entry.name))
+            .filter((url) => url.pathname === "/src/lib/stores/user-store.ts")
+            .at(-1);
+        const { userStore } = await import(
+            /* @vite-ignore */ existing
+                ? existing.pathname + existing.search
+                : "/src/lib/stores/user-store.ts"
+        );
+        await userStore.fetch();
+        userStore.destroy();
+        const { engineStore } = await import("/src/lib/stores/engine.ts");
+        engineStore.isReady = true;
+        engineStore.isAlive = true;
+        userStore.accountInfoLoaded = false;
+        userStore.tosAccepted = false;
+        userStore.accountLoadStatus = "error";
+        userStore.isPro = true;
+    });
+    const checking = page.getByRole("dialog", {
+        name: /checking legal acceptance/i,
+    });
+    await expect(checking).toBeVisible();
+    await checking.getByRole("button", { name: "Continue as Free" }).click();
+    await expect(checking).not.toBeVisible();
+    await expect(page.locator(".app-shell")).not.toHaveAttribute("inert", "");
+    await expect(
+        page.getByText(
+            "Account check unavailable. Using Free until verification succeeds.",
+        ),
+    ).toBeVisible();
+    await page.evaluate(async () => {
+        const existing = performance
+            .getEntriesByType("resource")
+            .map((entry) => new URL(entry.name))
+            .filter((url) => url.pathname === "/src/lib/stores/user-store.ts")
+            .at(-1);
+        const { userStore } = await import(
+            /* @vite-ignore */ existing
+                ? existing.pathname + existing.search
+                : "/src/lib/stores/user-store.ts"
+        );
+        if (userStore.tosAccepted || userStore.isPro)
+            throw new Error("Fallback must not grant consent or Pro");
+        userStore.accountInfoLoaded = true;
+        userStore.accountLoadStatus = "ready";
+    });
+    await expect(
+        page.getByRole("dialog", {
+            name: /terms of service & privacy policy/i,
+        }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(
+        page.getByRole("dialog", {
+            name: /terms of service & privacy policy/i,
+        }),
+    ).toBeVisible();
 });

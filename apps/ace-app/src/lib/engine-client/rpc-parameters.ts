@@ -3,7 +3,6 @@ export const rpcParameters = {
     getAccountInfo: [],
     refreshAccount: [],
     acceptTos: [],
-    setApiKey: ["payload"],
     logout: [],
     exportBackup: [],
     exportBackupToCloud: [],

@@ -231,22 +231,14 @@ release builds ignore both.
 
 ---
 
-### API key delivery (`aceblocker://` protocol)
+### API key delivery
 
-The Ace Blocker website hands the desktop-app API key to the engine without
-forcing re-login. The key is delivered via:
-
-- `typed set_api_key RPC` with a **JSON body** `{ "apiKey": "..." }` (preferred),
-  or the legacy `?apiKey=` query parameter (still accepted for older clients).
-- The `aceblocker://account/api-key#apiKey=...` deep link: the OS invokes the
-  protocol handler (`ace-engine.exe` in debug, `ace-redirect.exe` in release),
-  which parses the URL **fragment** (`src/protocol.rs` →
-  `api_key_from_fragment`) and forwards the key as a JSON body to the running
-  engine service.
-
-Never log the raw API key.
-`handle_uri_scheme` and `ace-redirect` print only the path, not the full URI.
-`AccountManager::verify_pro_status_remote` logs only the key length.
+Only the native Tauri PKCE exchange imports account credentials through
+the authenticated typed remoc set_api_key RPC. No browser key URL or WebView
+account-import command. Never log the raw key. Failed remote entitlement
+verification switches to Free and invalidates the cached grant; transient
+errors preserve account credentials and local legal acceptance. Existing
+blocking protections remain enforced.
 
 ---
 

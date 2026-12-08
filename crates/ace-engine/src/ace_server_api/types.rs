@@ -431,11 +431,6 @@ pub struct CancelSubscriptionResponse {
     pub success: bool,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct CreateApiKeyResponse {
-    #[serde(rename = "apiKey")]
-    pub api_key: String,
-}
-#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreateBackupResponse {
     pub id: uuid::Uuid,
 }

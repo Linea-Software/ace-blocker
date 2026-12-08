@@ -20,21 +20,19 @@ REQUIRED_LINUX = frozenset(
     {
         "ace-engine",
         "ace-watchdog",
-        "ace-redirect",
         "install-cert",
         "ace-app",
         "install.sh",
         "browser-proxy-policy.py",
         "migrate-legacy-data.sh",
         "ace-blocker.desktop",
-        "ace-blocker-handler.desktop",
         "ace-blocker.png",
         "RELEASING.md",
         "bundled-packs/manifest.json",
     }
 )
 ELF_FILES = frozenset(
-    {"ace-engine", "ace-watchdog", "ace-redirect", "install-cert", "ace-app"}
+    {"ace-engine", "ace-watchdog", "install-cert", "ace-app"}
 )
 MSI_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 

@@ -73,6 +73,13 @@ fn read_engine_capability() -> Option<String> {
 // what the TypeScript SDK exports. Privileged service lifecycle belongs to the
 // independent installer/maintenance client, never to the desktop UI.
 fn authorize_webview_operation(op: &str) -> Result<(), RpcError> {
+    if op == "setApiKey" {
+        return Err(RpcError {
+            status: 403,
+            code: "desktop_operation_forbidden".into(),
+            error: "Account import is reserved for native browser authorization".into(),
+        });
+    }
     if op == "shutdown" {
         return Err(RpcError {
             status: 403,
@@ -170,6 +177,14 @@ mod tests {
         let error = authorize_webview_operation("shutdown").unwrap_err();
         assert_eq!(error.status, 403);
         assert_eq!(error.code, "desktop_operation_forbidden");
+    }
+
+    #[test]
+    fn webview_account_import_is_denied() {
+        assert_eq!(
+            authorize_webview_operation("setApiKey").unwrap_err().status,
+            403
+        );
     }
 
     #[test]

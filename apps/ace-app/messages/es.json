@@ -289,7 +289,7 @@
     "cloud_backup_needs_pro": "Para hacer copias de seguridad en la nube necesitas una cuenta Ace Blocker Pro. Inicia sesión o pásate a Pro.",
     "cloud_backup_not_signed_in": "Para hacer copias de seguridad en la nube debes iniciar sesión. Primero vincula tu cuenta.",
     "failed_to_sync": "No se pudo sincronizar la configuración con el motor.",
-    "account_info_load_failed": "El motor no pudo verificar tu cuenta ni la aceptación de los textos legales. La aplicación seguirá bloqueada hasta que se complete la verificación. Vuelve a intentarlo.",
+    "account_info_load_failed": "No se pudo leer el estado local de la cuenta. Reintenta o continúa con Free.",
     "network_blocks_load_failed_title": "No se pudieron cargar los bloqueos de red",
     "network_blocks_load_failed_description": "No hemos podido cargar tus bloqueos. Eso no significa que se hayan eliminado. Vuelve a intentarlo.",
     "site_pack_import_incomplete": "La importación terminó antes de completarse. Vuelve a intentarlo o comprueba la conexión con el motor.",
@@ -808,5 +808,7 @@
     "desktop_auth_connected": "Cuenta conectada",
     "desktop_auth_disconnected": "Cuenta no conectada",
     "desktop_auth_disconnect": "Desconectar cuenta",
-    "desktop_auth_disconnect_failed": "No se pudo desconectar la cuenta."
+    "desktop_auth_disconnect_failed": "No se pudo desconectar la cuenta.",
+    "account_continue_free": "Continuar con Free",
+    "account_check_deferred": "Verificación no disponible. Modo Free hasta verificar la cuenta."
 }

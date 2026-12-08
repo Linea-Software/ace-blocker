@@ -4,7 +4,7 @@
     "description": "",
     "type": "module",
     "scripts": {
-        "dev": "bun scripts/prepare-linux-auth.ts && vite dev",
+        "dev": "vite dev",
         "build": "vite build",
         "preview": "vite preview",
         "i18n:compile": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide --strategy localStorage cookie baseLocale",
@@ -17,7 +17,6 @@
         "test:unit": "vitest run",
         "test": "bun run test:e2e",
         "test:native": "wdio run wdio.conf.ts",
-        "auth:register-linux": "bash ../../installer/linux/register-dev-handler.sh",
         "check:port": "bun scripts/audit-solid-port.ts"
     },
     "license": "MIT",

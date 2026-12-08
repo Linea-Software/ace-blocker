@@ -20,9 +20,6 @@
             "identifier": "opener:allow-open-url",
             "allow": [
                 {
-                    "url": "aceblocker:*"
-                },
-                {
                     "url": "https://*"
                 }
             ]

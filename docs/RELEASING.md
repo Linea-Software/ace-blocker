@@ -44,7 +44,7 @@ It never publishes the release automatically.
   privileged custom actions.
 - **Linux x64:** `AceBlocker-<version>-linux-x64.tar.gz`, plus
   `release-candidate-linux.json`. The archive contains the Tauri executable,
-  engine, watchdog, URL callback helper, certificate tool, offline site packs,
+  engine, watchdog, certificate tool, offline site packs,
   and this document.
 - **Both:** `SHA256SUMS` covers the Windows MSI, branded Setup EXE, and Linux tarball.
 
@@ -96,15 +96,8 @@ launcher/icon under `/usr/local/share`. It creates a dedicated `ace-blocker`
 local group with group-readable (not world-readable) capability credentials in
 the root-owned `/usr/local/share/AceBlocker` directory, and enrolls the user
 identified by `SUDO_USER`. That user must log out and sign in again before the App can authenticate.
-If `SUDO_USER` is absent, explicitly add the intended desktop account to the group. The installer also installs the allowlisted
-`ace-redirect` desktop callback handler and attempts to make it the default
-`aceblocker://` handler for `SUDO_USER`. Verify in the _desktop user's_
-session with `xdg-mime query default x-scheme-handler/aceblocker` (expected:
-`ace-blocker-handler.desktop`). If the installer could not set the association,
-run `xdg-mime default ace-blocker-handler.desktop x-scheme-handler/aceblocker`
-as that user. Never test a live callback using an invented API key on a machine
-with real account data. Previously exposed credentials on older test
-installations require rotation during authorized maintenance.
+If `SUDO_USER` is absent, explicitly add the intended desktop account to the group. Desktop account authorization uses the native, temporary PKCE loopback callback.
+No OS URL scheme registration is needed.
 It **refuses existing installations**:
 never overwrite live or locked engine/watchdog binaries. Upgrades/removal
 must use authenticated engine shutdown and watchdog maintenance.
@@ -184,9 +177,7 @@ Generate the server key pair using the website utility
 Rotation is handled by the next authenticated entitlement response; no desktop
 rebuild or release variable is necessary.
 
-Pro leases expire after at most 24 hours, with another 72 hours allowed for
-intermittent offline use. Previously active blocking protections remain enabled
-when a subscription expires; new Pro operations need valid entitlements.
+Pro leases have a bounded validity period. A failed remote entitlement refresh invalidates the cached lease and switches to Free while retaining the account credential and local legal acceptance. A subsequent successful verification restores Pro. Previously active blocking protections remain enabled; new Pro operations need valid entitlements.
 
 DodoPayments stays in **test_mode** for release builds.
 Changing the billing environment requires an explicit product decision.

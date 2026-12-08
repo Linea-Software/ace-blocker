@@ -85,7 +85,6 @@ try {
         $name in @(
             "ace-engine.exe",
             "ace-watchdog.exe",
-            "ace-redirect.exe",
             "install-cert.exe"
         )
     ) {

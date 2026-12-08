@@ -20,73 +20,14 @@ The integration uses `wdio.conf.ts`, `src/main.tsx`,
 QA suite is opt-in with `ACE_NATIVE_VISUAL_QA=1` because it changes the selected
 locale and writes screenshots outside the repository.
 
-## Linux browser login callback during development
+## Native browser login during development
 
-The public website returns users to ACE through an `aceblocker://account/api-key` URL.
-The Linux release installer registers its handler under `/opt/ace-blocker`.
-During development, `bun run tauri dev` builds the debug receiver.
-It also registers the receiver automatically for the **desktop user**.
-If registration fails, Vite stops and shows an error.
-This prevents a silent failure of the browser login callback.
-The registration process does not request root privileges.
-
-To register the checkout callback again, run these commands as the **desktop user**.
-Do not run them as root.
-
-```sh
-# From the ace-blocker repository root:
-cargo build --locked -p ace-engine --bin ace-redirect
-cd apps/ace-app
-bun run auth:register-linux
-xdg-mime query default x-scheme-handler/aceblocker
-# Expected: ace-blocker-dev-handler.desktop
-```
-
-The helper registers a user-scoped `.desktop` entry.
-This entry starts the debug `ace-redirect` binary.
-The helper uses an **unquoted, safe absolute path**.
-This lets GIO and the `xdg-open` fallback on Niri/Wayland find the receiver.
-The helper does not overwrite a working production handler.
-It does not start or stop services.
-It does not edit the engine database.
-
-Use this command to test callback dispatch without an API key or account change:
-
-```sh
-xdg-open 'aceblocker://account/invalid-test-route'
-```
-
-The expected result is exit status 0 and a message that the route is _not in the forward allowlist_.
-This result means that the launcher was found and the engine callback receiver rejected an unsafe URL.
-Do **not** test with an invented `apiKey`.
-A key on the allowed endpoint can change the real account.
-
-### Authorization for the callback receiver
-
-The unprivileged callback receiver must read the installation capability from
-`/usr/local/share/AceBlocker/capability.token`.
-
-If the helper reports that this file is not readable, use the restricted
-`ace-blocker` group ownership and membership model from the release installer.
-Get administrator approval before you change protected permissions.
-Do **not** make the capability token readable by all users.
-
-Use these commands only for the intended group setup on a disposable development host:
-
-```sh
-sudo groupadd --system --force ace-blocker
-sudo chgrp ace-blocker /usr/local/share/AceBlocker /usr/local/share/AceBlocker/capability.token
-sudo chmod 2750 /usr/local/share/AceBlocker
-sudo chmod 0640 /usr/local/share/AceBlocker/capability.token
-sudo usermod -aG ace-blocker "$USER"
-# Log out of your desktop session and back in, then verify:
-test -r /usr/local/share/AceBlocker/capability.token && echo 'ACE callback access OK'
-```
-
-Only an administrator may approve changes to protected installation permissions.
-The registration helper only reports permission problems.
-A callback also needs a running Engine and its existing capability checks.
-Successful registration does not prove that a complete login works.
+Start the local website on localhost:5173 and the desktop normally. Connect
+from Settings → License. Tauri opens the browser and receives a temporary
+loopback callback. No custom URI registration or helper binary is required.
+Use isolated test accounts for real authorization. The native process still
+requires read access to the engine capability through the installation's
+restricted group/ACLs; never make the token world-readable.
 
 ## Keep debug and release separate
 

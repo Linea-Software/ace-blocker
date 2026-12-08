@@ -136,9 +136,7 @@ or clearing a fully selected category; it still allows adding restrictions.
 Script updates live in Settings, not in Resistance. Do not restore a global
 intensity level or silently reset saved choices.
 
-**First run.** The Terms of Service gate is non-dismissible until engine
-account state and acceptance are confirmed. The workspace must remain inert
-while the gate is active. The five-step `OnboardingWizard` follows ToS;
+**First run.** A confirmed unaccepted Terms of Service gate is non-dismissible. Checking local acceptance is independent of remote Pro verification, and may be dismissed into Free without recording consent. Retry local state automatically; show the actual acceptance gate once an unaccepted state is confirmed. The workspace remains inert while the consent gate is active. The five-step `OnboardingWizard` follows ToS;
 its actual changes go through engine RPC, not localStorage. Both the wizard
 and `TutorialTour` can be replayed. UI-only completion flags use
 `ace:onboarding:v1`. During the wizard, hold keyboard focus within the

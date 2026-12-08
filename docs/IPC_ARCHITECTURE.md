@@ -23,10 +23,9 @@ The Tauri frontend runs without elevated privileges in the user session.
   framing or bytes-to-JSON decoder.
 - The Tauri UI opens public Pro and sign-in URLs in the desktop user's browser.
   The privileged Engine does not launch browsers for the UI.
-  The installed Linux `ace-blocker-handler.desktop` dispatches only the
-  `aceblocker://` callback to `ace-redirect`, which reads the same canonical
-  Linux capability path as Tauri and the Engine and accepts only the allowlisted
-  account API-key callback. Uninstall/upgrade uses `ace-engine --request-shutdown`,
+  Native Tauri receives the temporary PKCE loopback callback, exchanges it
+  with the site and forwards the key via authenticated remoc. WebView code
+  cannot invoke account import. Uninstall/upgrade uses `ace-engine --request-shutdown`,
   which invokes the same policy-enforcing RPC and fails closed when the engine refuses.
   The engine fences policy writes as soon as authenticated maintenance is committed.
   The client acknowledges receipt of the successful RPC reply through a remote

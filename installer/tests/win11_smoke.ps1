@@ -78,7 +78,6 @@ if ($exeDir) {
             "ace-engine.exe",
             "ace-watchdog.exe",
             "ace-app.exe",
-            "ace-redirect.exe",
             "install-cert.exe",
             "wintun.dll"
         )

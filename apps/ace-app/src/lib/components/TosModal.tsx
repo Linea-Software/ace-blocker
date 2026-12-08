@@ -29,6 +29,7 @@ export default function TosModal(props: {
             if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
+                if (props.loading) userStore.deferAccountCheck();
             }
             if (e.key === "Tab" && dialog) {
                 const focusables = Array.from(
@@ -158,6 +159,13 @@ export default function TosModal(props: {
                                     </button>
                                 </div>
                             </Show>
+                            <button
+                                type="button"
+                                class={link + " mt-3"}
+                                onClick={() => userStore.deferAccountCheck()}
+                            >
+                                {m.account_continue_free()}
+                            </button>
                         </div>
                     }
                 >

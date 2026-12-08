@@ -289,7 +289,7 @@
     "cloud_backup_needs_pro": "Per il backup nel cloud serve un account Ace Blocker Pro. Accedi o passa a Pro.",
     "cloud_backup_not_signed_in": "Per il backup nel cloud devi accedere. Collega prima il tuo account.",
     "failed_to_sync": "Impossibile sincronizzare le impostazioni con il motore.",
-    "account_info_load_failed": "Il motore non è riuscito a verificare l'account e l'accettazione dei termini. L'app resta bloccata finché la verifica non riesce. Riprova.",
+    "account_info_load_failed": "Impossibile leggere lo stato locale dell’account. Riprova o continua con Free.",
     "network_blocks_load_failed_title": "Impossibile caricare i blocchi di rete",
     "network_blocks_load_failed_description": "Non siamo riusciti a caricare i tuoi blocchi. Non significa che siano stati rimossi. Riprova.",
     "site_pack_import_incomplete": "L'importazione si è interrotta prima del termine. Riprova o verifica la connessione con il motore.",
@@ -812,5 +812,7 @@
     "desktop_auth_connected": "Account collegato",
     "desktop_auth_disconnected": "Account non collegato",
     "desktop_auth_disconnect": "Disconnetti account",
-    "desktop_auth_disconnect_failed": "Impossibile disconnettere l’account."
+    "desktop_auth_disconnect_failed": "Impossibile disconnettere l’account.",
+    "account_continue_free": "Continua con Free",
+    "account_check_deferred": "Verifica account non disponibile. Modalità Free fino alla verifica."
 }

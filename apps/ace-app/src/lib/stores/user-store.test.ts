@@ -14,7 +14,11 @@ vi.mock("$engine-client", () => ({
 
 const accountResponse = (isPro: boolean, isConnected = isPro) =>
     ({
-        data: { isConnected, isPro, tosAccepted: true } satisfies AccountInfoResponse,
+        data: {
+            isConnected,
+            isPro,
+            tosAccepted: true,
+        } satisfies AccountInfoResponse,
     }) as Awaited<ReturnType<typeof getAccountInfo>>;
 
 describe("Pro activation content refresh", () => {
@@ -38,13 +42,68 @@ describe("Pro activation content refresh", () => {
         vi.useRealTimers();
     });
 
+    it("does not block a local account read behind a pending remote refresh", async () => {
+        let finish!: (value: ReturnType<typeof accountResponse>) => void;
+        vi.mocked(refreshAccount).mockReturnValueOnce(
+            new Promise((resolve) => {
+                finish = resolve;
+            }),
+        );
+        const remote = store.refreshAfterLoginOrEntitlementChange();
+        vi.mocked(getAccountInfo).mockResolvedValueOnce(
+            accountResponse(false, true),
+        );
+        await store.fetch();
+        expect(store.accountInfoLoaded).toBe(true);
+        expect(store.tosAccepted).toBe(true);
+        finish(accountResponse(false, true));
+        await remote;
+    });
+
+    it("uses Free on a remote failure and keeps the account and accepted terms", async () => {
+        vi.mocked(refreshAccount).mockResolvedValueOnce(accountResponse(true));
+        await store.refreshAfterLoginOrEntitlementChange();
+        vi.mocked(refreshAccount).mockRejectedValueOnce(
+            new TypeError("offline"),
+        );
+        await store.refreshAfterLoginOrEntitlementChange();
+        expect(store.isPro).toBe(false);
+        expect(store.isConnected).toBe(true);
+        expect(store.tosAccepted).toBe(true);
+        vi.mocked(refreshAccount).mockResolvedValueOnce(accountResponse(true));
+        await store.refreshAfterLoginOrEntitlementChange();
+        expect(store.isPro).toBe(true);
+    });
+
+    it("can defer an unavailable legal read without marking terms accepted", async () => {
+        store.accountInfoLoaded = false;
+        store.tosAccepted = false;
+        store.accountLoadStatus = "loading";
+        vi.mocked(getAccountInfo).mockReturnValueOnce(new Promise(() => {}));
+        const pending = store.fetch();
+        store.deferAccountCheck();
+        expect(store.accountLoadStatus).toBe("deferred");
+        expect(store.isPro).toBe(false);
+        expect(store.tosAccepted).toBe(false);
+        await vi.advanceTimersByTimeAsync(3001);
+        await pending;
+        expect(store.accountLoadStatus).toBe("deferred");
+        await store.fetch();
+        expect(store.accountInfoLoaded).toBe(true);
+        expect(store.accountLoadStatus).toBe("ready");
+    });
+
     it("distinguishes a connected Free account from a disconnected one", async () => {
-        vi.mocked(refreshAccount).mockResolvedValue(accountResponse(false, true));
+        vi.mocked(refreshAccount).mockResolvedValue(
+            accountResponse(false, true),
+        );
         await store.refreshAfterLoginOrEntitlementChange();
         expect(store.isConnected).toBe(true);
         expect(store.isPro).toBe(false);
         expect(triggerContentUpdate).not.toHaveBeenCalled();
-        vi.mocked(refreshAccount).mockResolvedValue(accountResponse(false, false));
+        vi.mocked(refreshAccount).mockResolvedValue(
+            accountResponse(false, false),
+        );
         await store.refreshAfterLoginOrEntitlementChange();
         expect(store.isConnected).toBe(false);
     });

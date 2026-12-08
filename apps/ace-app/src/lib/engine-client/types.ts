@@ -346,10 +346,6 @@ export type ScriptInfo = {
     name: string;
 };
 
-export type SetApiKeyRequest = {
-    apiKey: string;
-};
-
 export type SetEnabledRequest = {
     enabled: boolean;
 };
@@ -526,19 +522,6 @@ export type AcceptTosData = {
 export type AcceptTosResponses = {
     /**
      * Terms of Service accepted
-     */
-    200: unknown;
-};
-
-export type SetApiKeyData = {
-    body: SetApiKeyRequest;
-    path?: never;
-    query?: never;
-};
-
-export type SetApiKeyResponses = {
-    /**
-     * Set API key and fetch account details
      */
     200: unknown;
 };

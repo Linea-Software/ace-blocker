@@ -19,13 +19,13 @@ if [[ -e "$install_dir/ace-engine" ]] \
   exit 1
 fi
 
-for binary in ace-engine ace-watchdog ace-app ace-redirect install-cert; do
+for binary in ace-engine ace-watchdog ace-app install-cert; do
   if [[ ! -f "$package_dir/$binary" ]]; then
     echo "Missing release binary: $binary" >&2
     exit 1
   fi
 done
-for asset in ace-blocker.desktop ace-blocker-handler.desktop ace-blocker.png; do
+for asset in ace-blocker.desktop ace-blocker.png; do
   if [[ ! -f "$package_dir/$asset" ]]; then
     echo "Missing release asset: $asset" >&2
     exit 1
@@ -50,7 +50,7 @@ if ! command -v ldd > /dev/null 2>&1; then
   echo "ldd is required to check Linux binary compatibility." >&2
   exit 1
 fi
-for binary in ace-engine ace-watchdog ace-app ace-redirect install-cert; do
+for binary in ace-engine ace-watchdog ace-app install-cert; do
   if ! dependencies="$(LC_ALL=C ldd "$package_dir/$binary" 2>&1)"; then
     echo "Cannot load the shared libraries for $binary:" >&2
     echo "$dependencies" >&2
@@ -102,7 +102,7 @@ else
 fi
 
 install -d -m 0755 "$install_dir"
-for binary in ace-engine ace-watchdog ace-app ace-redirect install-cert; do
+for binary in ace-engine ace-watchdog ace-app install-cert; do
   install -m 0755 "$package_dir/$binary" "$install_dir/$binary"
 done
 # Available for explicit administrator opt-in after installation only.
@@ -110,7 +110,6 @@ done
 install -o root -g root -m 0755 "$package_dir/browser-proxy-policy.py" "$install_dir/browser-proxy-policy.py"
 cp -R "$package_dir/bundled-packs" "$install_dir/"
 install -D -m 0644 "$package_dir/ace-blocker.desktop" /usr/local/share/applications/ace-blocker.desktop
-install -D -m 0644 "$package_dir/ace-blocker-handler.desktop" /usr/local/share/applications/ace-blocker-handler.desktop
 install -D -m 0644 "$package_dir/ace-blocker.png" /usr/local/share/icons/hicolor/128x128/apps/ace-blocker.png
 
 "$install_dir/ace-engine" --install
@@ -122,32 +121,6 @@ systemctl is-active --quiet ace-watchdog.service
 systemctl is-active --quiet ace-engine.service
 if command -v update-desktop-database > /dev/null 2>&1; then
   update-desktop-database /usr/local/share/applications
-fi
-
-# The engine runs as a system service and cannot register a desktop URL handler
-# for the interactive user's session. The browser callback must start the
-# tightly allowlisted ace-redirect binary, never the privileged engine service.
-if [[ -n "$desktop_user" && "$desktop_user" != root ]] \
-  && command -v xdg-mime > /dev/null 2>&1 \
-  && command -v runuser > /dev/null 2>&1; then
-  desktop_home="$(getent passwd "$desktop_user" | cut -d: -f6)"
-  # A fresh user may not have logged in yet. Create their config directory
-  # with their own privileges and verify the association: xdg-mime can report
-  # success even when writing mimeapps.list failed.
-  if [[ -z "$desktop_home" ]] || ! runuser -u "$desktop_user" -- \
-    env HOME="$desktop_home" XDG_CONFIG_HOME="$desktop_home/.config" sh -c '
-      mkdir -p -- "$XDG_CONFIG_HOME" &&
-      xdg-mime default ace-blocker-handler.desktop x-scheme-handler/aceblocker &&
-      [ "$(xdg-mime query default x-scheme-handler/aceblocker)" = ace-blocker-handler.desktop ]
-    '; then
-    echo "Warning: Could not set the desktop user's Ace account URL handler." >&2
-    echo "As $desktop_user run: xdg-mime default ace-blocker-handler.desktop x-scheme-handler/aceblocker" >&2
-  else
-    echo "Ace account callback registered for $desktop_user."
-  fi
-else
-  echo "For browser login callbacks, the desktop user must run:" >&2
-  echo "  xdg-mime default ace-blocker-handler.desktop x-scheme-handler/aceblocker" >&2
 fi
 
 echo "Browser proxy protection is available but not enabled by default."

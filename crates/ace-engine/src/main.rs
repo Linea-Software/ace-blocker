@@ -1,9 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::env;
-#[cfg(debug_assertions)]
-use std::time::Duration;
-use sysuri::{UriScheme, register};
 
 #[tokio::main]
 async fn main() {
@@ -12,7 +9,10 @@ async fn main() {
     // Read-only build provenance for packaging. Keep the marker in the
     // executable itself so a prebuilt test input cannot be mistaken for a
     // normal release. Do not initialize engine state here.
-    if _args.get(1).is_some_and(|arg| arg == "--check-release-build") {
+    if _args
+        .get(1)
+        .is_some_and(|arg| arg == "--check-release-build")
+    {
         #[cfg(all(not(debug_assertions), not(feature = "no-license")))]
         {
             eprintln!("ACE_ENGINE_RELEASE_BUILD_V1=LICENSE_ENFORCED");
@@ -113,19 +113,7 @@ async fn main() {
 async fn run() -> eyre::Result<()> {
     color_eyre::install()?;
 
-    // Check for URI Scheme handling (Client Mode)
-    // In release mode, this is handled by the ace-redirect binary
-    #[cfg(debug_assertions)]
-    {
-        let args: Vec<String> = env::args().collect();
-        if args.len() > 1 && args[1].starts_with("aceblocker://") {
-            handle_uri_scheme(&args[1]).await;
-            return Ok(());
-        }
-    }
-
-    // Single Instance Guard (Full Mode Only)
-    // Only apply when running in full server mode, not for URI scheme handling
+    // Single instance guard for the engine.
     #[cfg(not(debug_assertions))]
     let _instance_guard = {
         use single_instance::SingleInstance;
@@ -137,11 +125,6 @@ async fn run() -> eyre::Result<()> {
         instance
     };
 
-    // Register URL scheme on startup (Server Mode)
-    if let Err(error) = setup_url_scheme() {
-        eprintln!("Failed to register URL scheme: {}", error);
-    }
-
     ace_engine::run().await?;
 
     // Clean-stop report for the SCM: the service no longer accepts STOP, so
@@ -151,76 +134,6 @@ async fn run() -> eyre::Result<()> {
     ace_engine::platform::report_service_stopped();
 
     Ok(())
-}
-
-fn setup_url_scheme() -> eyre::Result<()> {
-    #[allow(unused_mut)]
-    let mut exe = env::current_exe()?;
-
-    #[cfg(not(debug_assertions))]
-    {
-        exe.pop();
-        #[cfg(target_os = "windows")]
-        exe.push("ace-redirect.exe");
-        #[cfg(not(target_os = "windows"))]
-        exe.push("ace-redirect");
-    }
-
-    let scheme = UriScheme::new("aceblocker", "AceBlocker Protocol", exe);
-
-    register(&scheme)?;
-
-    Ok(())
-}
-
-/// Debug-only protocol handler (release uses `ace-redirect.exe`).
-#[cfg(debug_assertions)]
-async fn handle_uri_scheme(uri: &str) {
-    // SECURITY: same allowlist as ace-redirect (see src/protocol.rs). Debug
-    // builds do not enforce the capability token, so the allowlist is even
-    // more important here: only `/account/api-key` may be forwarded.
-    let forward = match ace_engine::protocol::resolve_forward_target(uri) {
-        Ok(forward) => forward,
-        Err(error) => {
-            eprintln!("Rejected aceblocker:// forward: {error}");
-            eprintln!(
-                "Only these routes may be forwarded: {}",
-                ace_engine::protocol::ALLOWED_FORWARD_PATHS.join(", ")
-            );
-            std::thread::sleep(Duration::from_secs(5));
-            std::process::exit(1);
-        }
-    };
-
-    if forward.path != "/account/api-key" {
-        eprintln!("Unsupported deep-link operation");
-        std::process::exit(1);
-    }
-    let fragment = uri.split_once('#').map(|(_, fragment)| fragment);
-    let api_key = ace_engine::protocol::api_key_from_fragment(fragment).or_else(|| {
-        forward.query.as_deref().and_then(|raw| {
-            url::form_urlencoded::parse(raw.as_bytes())
-                .find(|(name, _)| name == "apiKey")
-                .map(|(_, key)| key.into_owned())
-        })
-    });
-    let Some(api_key) = api_key else {
-        eprintln!("Missing account API key in deep link");
-        std::process::exit(1);
-    };
-    match ace_engine::service::api::bridge::call(
-        "setApiKey",
-        serde_json::json!({ "payload": { "apiKey": api_key } }),
-        Some(ace_engine::settings::Settings::load_or_create_capability_token()),
-    )
-    .await
-    {
-        Ok(_) => println!("Account key accepted"),
-        Err(error) => {
-            eprintln!("Engine rejected callback: {}", error.error);
-            std::process::exit(1);
-        }
-    }
 }
 
 /// Write a line to the install log so GUI-subsystem binaries have visible output.

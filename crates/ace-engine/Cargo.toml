@@ -9,16 +9,12 @@ default = []
 # Opt-in local development build. Never enable in production releases.
 no-license = []
 # Developer-only tool binaries (not shipped): build/lint them with
-# `--features dev-tools`. `ace-redirect` and `install-cert` are product
-# binaries and are always built (the installer packages them).
+# `--features dev-tools`. `install-cert` is a product
+# binary and are always built (the installer packages them).
 dev-tools = ["dep:crates_llms_txt", "dep:openapi-to-rust", "dep:flate2"]
 # Experimental kernel anti-tampering integration. Keep disabled in normal
 # release builds until Ace Guard is ready to ship.
 experimental-ace-guard = []
-
-[[bin]]
-name = "ace-redirect"
-path = "src/bin/ace_redirect.rs"
 
 [[bin]]
 name = "clear-cache"
@@ -117,7 +113,6 @@ strum_macros = "~0.28"
 url = "~2.5"
 mitm-proxy = { path = "../mitm-proxy", features = ["http3"] }
 ace-tun = { path = "../ace-tun" }
-sysuri = "~0.4"
 thiserror = "~2.0"
 tokio = { version = "~1.54", features = ["full"] }
 tracing = "~0.1"

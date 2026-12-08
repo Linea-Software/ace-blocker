@@ -10,9 +10,8 @@ import {
 const USER_FETCH_INTERVAL_MS = 30_000;
 /**
  * How long the store waits before refreshing again after a transient failure
- * (engine restarting, network blip). Entitlement is never cleared on such
- * errors: the last known-good value stays visible until a later refresh
- * succeeds or the engine explicitly reports logged-out state.
+ * (engine restarting, network blip). Use Free until the local or remote
+ * account check succeeds; preserve the saved credential and consent.
  */
 const TRANSIENT_FAILURE_BACKOFF_MS = 10_000;
 
@@ -25,25 +24,23 @@ const TRANSIENT_FAILURE_BACKOFF_MS = 10_000;
  *
  * - an immediate fetch on construction and a bounded periodic fetch while the
  *   app is open (logged-out requests are cheap local engine reads);
- * - a forced remote re-verification (`POST /account/refresh`) when the app
+ * - a forced remote re-verification (typed refreshAccount RPC) when the app
  *   regains focus / becomes visible again — this is the trigger that surfaces
  *   a subscription upgrade/downgrade completed in the browser;
  * - `refreshAfterLoginOrEntitlementChange()` for callers that know an
- *   entitlement-changing action just happened (login deep link, checkout
+ *   entitlement-changing action just happened (browser authorization, checkout
  *   return, engine (re)connect);
- * - transient errors keep the last known-good entitlement (never flip Pro →
- *   Free on a network error); only a successful refresh or an explicit
- *   logged-out account state changes it.
+ * - failed entitlement checks use Free while preserving the local account and
+ *   legal acceptance; a subsequent successful refresh can restore Pro.
  *
- * Overlapping refreshes are coalesced: concurrent triggers share one in-flight
- * request instead of stampeding the engine.
+ * Remote refreshes are coalesced independently from local legal reads.
  */
 class UserStore {
     isConnected: boolean = false;
     isPro: boolean = false;
-    tosAccepted: boolean = true; // ignored until accountInfoLoaded
+    tosAccepted: boolean = false; // ignored until accountInfoLoaded
     accountInfoLoaded: boolean = false;
-    accountLoadStatus: "loading" | "error" | "ready" = "loading";
+    accountLoadStatus: "loading" | "error" | "deferred" | "ready" = "loading";
     // Increments when the engine has refreshed Pro content and persisted the
     // latest site-pack catalogue; views can reload without restarting ACE.
     proContentRevision = 0;
@@ -52,6 +49,8 @@ class UserStore {
     private nextProContentAttempt = 0;
     private intervalId: ReturnType<typeof setInterval> | null = null;
     private inFlight: Promise<void> | null = null;
+    private localInFlight: Promise<void> | null = null;
+    private remoteRevision = 0;
     private refreshOnVisible: (() => void) | null = null;
 
     constructor() {
@@ -68,10 +67,11 @@ class UserStore {
 
     async init() {
         await this.fetch();
-        this.intervalId = setInterval(
-            () => this.fetch(),
-            USER_FETCH_INTERVAL_MS,
-        );
+        this.intervalId = setInterval(() => {
+            void this.fetch();
+            if (this.isConnected && this.accountInfoLoaded)
+                void this.refreshAfterLoginOrEntitlementChange();
+        }, USER_FETCH_INTERVAL_MS);
         // Refresh when the window regains focus or becomes visible — the most
         // common moment a subscription/entitlement change completes (the user
         // returns from the checkout/login page). Coalesced, so a burst of
@@ -111,29 +111,23 @@ class UserStore {
     /**
      * Force a remote entitlement re-verification then mirror the result.
      * Safe to call after login / logout / subscription changes / focus
-     * regain: the engine skips the request entirely when logged out, keeps
-     * the cached entitlement on transient errors, and only downgrades when
-     * the server actually reports the account as free/unauthorized.
+     * regain: the engine skips remote requests when logged out and falls back
+     * to Free on verification failure without forgetting the account.
      */
     async refreshAfterLoginOrEntitlementChange(): Promise<void> {
         await this.withCoalescing(async () => {
             try {
                 const { data, error } = await refreshAccount({});
-                if (error) {
-                    // Keep the last known-good entitlement; the periodic
-                    // fetch will retry.
+                this.remoteRevision++;
+                if (error || !data) {
+                    this.applyFreeFallback();
                     return;
                 }
-                if (data) {
-                    this.applyAccountInfo(data);
-                }
-            } catch (error) {
-                if (error instanceof TypeError) {
-                    // Network error during engine startup/shutdown — keep
-                    // cached state and let the poll retry later.
-                    return;
-                }
-                console.error("Failed to refresh account info:", error);
+                // A remote check must not overwrite independently read legal acceptance.
+                this.applyEntitlement(data);
+            } catch {
+                this.remoteRevision++;
+                this.applyFreeFallback();
             }
         });
     }
@@ -154,48 +148,72 @@ class UserStore {
     }
 
     async fetch() {
-        // Coalesce: the periodic poll and an external trigger (sidebar
-        // logout, engine reconnect) must never overlap.
-        await this.withCoalescing(async () => {
+        // Local legal acceptance must never share the remote refresh promise.
+        if (this.localInFlight) return this.localInFlight;
+        const revision = this.remoteRevision;
+        const read = async () => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
             try {
-                const { data, error } = await getAccountInfo({});
-                if (error) {
-                    // Engine reachable but reported an error: keep the last
-                    // known entitlement rather than flipping to Free. This is
-                    // a read of the engine's *cached* state, so an engine
-                    // restart mid-poll must not downgrade the UI.
+                const result = await Promise.race([
+                    getAccountInfo({}),
+                    new Promise<never>((_, reject) => {
+                        timer = setTimeout(
+                            () =>
+                                reject(
+                                    new Error("Local account read timed out"),
+                                ),
+                            3000,
+                        );
+                    }),
+                ]);
+                if (result.error || !result.data) {
                     this.accountReadFailed();
                     return;
                 }
-                if (data) {
-                    this.applyAccountInfo(data);
-                } else {
-                    this.accountReadFailed();
-                }
-            } catch (error) {
-                if (error instanceof TypeError) {
-                    // Network error during engine startup/shutdown. Keep the
-                    // legal gate closed until a later fetch confirms the
-                    // persisted account state.
-                    this.accountReadFailed();
-                    return;
-                }
-                console.error("Failed to fetch userStore info:", error);
+                this.tosAccepted = result.data.tosAccepted;
+                this.accountInfoLoaded = true;
+                this.accountLoadStatus = "ready";
+                if (revision === this.remoteRevision)
+                    this.applyEntitlement(result.data);
+            } catch {
                 this.accountReadFailed();
+            } finally {
+                if (timer !== undefined) clearTimeout(timer);
             }
+        };
+        this.localInFlight = read().finally(() => {
+            this.localInFlight = null;
         });
+        return this.localInFlight;
+    }
+
+    /** Dismiss the checking screen without inventing legal acceptance. */
+    deferAccountCheck() {
+        if (this.accountInfoLoaded) return;
+        this.applyFreeFallback();
+        this.accountLoadStatus = "deferred";
+        this.scheduleTransientRetry();
+    }
+
+    private applyFreeFallback() {
+        this.isPro = false;
+        this.proContentReady = false;
+        this.nextProContentAttempt = 0;
     }
 
     private transientRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
     async retryAccountInfo(): Promise<void> {
         if (this.accountInfoLoaded) return;
-        this.accountLoadStatus = "loading";
+        if (this.accountLoadStatus !== "deferred")
+            this.accountLoadStatus = "loading";
         await this.fetch();
     }
 
     private accountReadFailed() {
-        if (!this.accountInfoLoaded) this.accountLoadStatus = "error";
+        if (!this.accountInfoLoaded && this.accountLoadStatus !== "deferred")
+            this.accountLoadStatus = "error";
+        this.applyFreeFallback();
         this.scheduleTransientRetry();
     }
 
@@ -207,12 +225,11 @@ class UserStore {
         }, TRANSIENT_FAILURE_BACKOFF_MS);
     }
 
-    private applyAccountInfo(data: AccountInfoResponse) {
+    private applyEntitlement(data: AccountInfoResponse) {
         this.isConnected = data.isConnected;
+        if (!this.accountInfoLoaded && this.accountLoadStatus === "deferred")
+            return;
         this.isPro = data.isPro;
-        this.tosAccepted = data.tosAccepted ?? false;
-        this.accountInfoLoaded = true;
-        this.accountLoadStatus = "ready";
 
         if (data.isPro && (typeof window === "undefined" || isTauri())) {
             // Browser preview has synthetic Pro status and no engine content to sync.

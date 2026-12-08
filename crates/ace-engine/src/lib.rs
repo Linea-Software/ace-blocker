@@ -5,7 +5,6 @@ pub mod db;
 pub mod lock_check;
 pub mod manager;
 pub mod platform;
-pub mod protocol;
 #[cfg(target_os = "linux")]
 mod resource_limits;
 pub mod schema_main_db;

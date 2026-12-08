@@ -17,7 +17,7 @@ const matches = [
 ];
 // These operations exist in the engine for privileged maintenance, but are
 // deliberately unavailable from the ordinary desktop WebView.
-const webviewForbidden = new Set(["shutdown"]);
+const webviewForbidden = new Set(["shutdown", "setApiKey"]);
 const operations = new Map<string, Set<string>>();
 for (const [index, match] of matches.entries()) {
     const op = match[1];
@@ -39,6 +39,7 @@ describe("Rust/Tauri/TypeScript operation contract", () => {
     it("lists exactly the Rust bridge's operation names", () => {
         expect(operations.has("shutdown")).toBe(true);
         expect(Object.keys(rpcParameters)).not.toContain("shutdown");
+        expect(Object.keys(rpcParameters)).not.toContain("setApiKey");
         expect(
             [...operations.keys()]
                 .filter((op) => !webviewForbidden.has(op))
