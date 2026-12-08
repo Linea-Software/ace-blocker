@@ -95,7 +95,7 @@ const snapshots: NetworkBlockSnapshot[] = blocks.map((block) => ({
 const dashboard: DashboardSnapshotResponse = {
     blockedAttempts: 248, blocks: snapshots, resistanceModeSettings: resistance,
 };
-const account: AccountInfoResponse = { isPro: true, tosAccepted: true };
+const account: AccountInfoResponse = { isConnected: true, isPro: true, tosAccepted: true };
 
 /**
  * Read-only RPC simulator. Returns undefined for unsupported operations.

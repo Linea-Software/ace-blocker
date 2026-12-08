@@ -1,4 +1,4 @@
-mod device_link;
+mod desktop_auth;
 mod diagnostics;
 mod list_preview;
 use ace_engine::service::api::bridge;
@@ -119,7 +119,7 @@ async fn engine_stream(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
-        .manage(device_link::DeviceLinkState::default())
+        .manage(desktop_auth::DesktopAuthState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(
@@ -154,9 +154,8 @@ pub fn run() {
             diagnostics::diagnostics_preview,
             diagnostics::diagnostics_submit,
             list_preview::preview_custom_list,
-            device_link::device_link_start,
-            device_link::device_link_poll,
-            device_link::device_link_cancel
+            desktop_auth::desktop_auth_start,
+            desktop_auth::desktop_auth_cancel
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

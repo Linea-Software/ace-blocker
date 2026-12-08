@@ -947,7 +947,7 @@ for (const isPro of [false, true]) {
                         if (cmd === "system_locale") return "en-US";
                         if (cmd === "engine_call") {
                             if (args?.op === "getAllSitePacks") return { sitePacks };
-                            if (args?.op === "getAccountInfo" || args?.op === "refreshAccount") return { isPro: pro, tosAccepted: true };
+                            if (args?.op === "getAccountInfo" || args?.op === "refreshAccount") return { isConnected: pro, isPro: pro, tosAccepted: true };
                             if (args?.op === "ping" || args?.op === "triggerContentUpdate") return null;
                         }
                         throw new Error("Unsupported fixture operation");

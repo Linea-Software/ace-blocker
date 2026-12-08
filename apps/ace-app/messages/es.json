@@ -796,5 +796,17 @@
     "settings_resistance_scripts_updating": "Actualizando…",
     "settings_resistance_scripts_pro_required": "Se necesita Pro para actualizar los scripts de Resistance.",
     "settings_resistance_scripts_engine_offline": "La protección debe estar disponible para actualizar los scripts de Resistencia.",
-    "settings_resistance_scripts_status_unavailable": "No se pudo consultar el estado actual de los scripts."
+    "settings_resistance_scripts_status_unavailable": "No se pudo consultar el estado actual de los scripts.",
+    "device_link_start": "Conectar cuenta",
+    "device_link_waiting": "Esperando al navegador…",
+    "device_link_instructions": "Inicia sesión y autoriza Ace Blocker en el navegador. No necesitas un código.",
+    "device_link_success": "Cuenta conectada. Verificando la licencia.",
+    "device_link_expired": "La conexión ha caducado. Inténtalo de nuevo.",
+    "device_link_failed": "No se pudo conectar la cuenta. Inténtalo de nuevo.",
+    "device_link_cancel": "Cancelar",
+    "device_link_title": "Conecta tu cuenta",
+    "desktop_auth_connected": "Cuenta conectada",
+    "desktop_auth_disconnected": "Cuenta no conectada",
+    "desktop_auth_disconnect": "Desconectar cuenta",
+    "desktop_auth_disconnect_failed": "No se pudo desconectar la cuenta."
 }

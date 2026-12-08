@@ -322,7 +322,6 @@
     "cloud_backup_confirm_restore_title": "Restore cloud backup",
     "cloud_backup_confirm_upload_description": "Your settings will be encrypted on our server. This replaces your previous cloud backup.",
     "cloud_backup_confirm_restore_description": "Restore the settings saved in your account. This replaces your current settings, subject to active locks.",
-
     "settings_license_description": "Plan status and feature access.",
     "settings_license_upgrade_description": "Unlock Resistance Mode and all Pro features.",
     "lock_confirm_title": "Lock your focus settings?",
@@ -818,13 +817,15 @@
     "settings_resistance_scripts_engine_offline": "Protection must be available to update Resistance scripts.",
     "settings_resistance_scripts_status_unavailable": "Could not read the current script status.",
     "device_link_start": "Connect account",
-    "device_link_waiting": "Waiting for approval in your browser…",
-    "device_link_code": "Confirmation code",
-    "device_link_instructions": "Enter this code on the secure Ace Blocker website, then approve the device.",
+    "device_link_waiting": "Waiting for your browser…",
+    "device_link_instructions": "Sign in and authorize Ace Blocker in your browser. No code is needed.",
     "device_link_success": "Account connected. License verification is updating.",
-    "device_link_expired": "The code expired or was already used. Please start again.",
+    "device_link_expired": "The connection expired. Please start again.",
     "device_link_failed": "Could not connect the account. Try again.",
-    "device_link_cancel": "Cancel linking",
-    "device_link_title": "Connect your desktop securely",
-    "device_link_open_browser_failed": "Could not open the authorization page. Open this address in your browser: {url}"
+    "device_link_cancel": "Cancel",
+    "device_link_title": "Connect your account",
+    "desktop_auth_connected": "Account connected",
+    "desktop_auth_disconnected": "Account not connected",
+    "desktop_auth_disconnect": "Disconnect account",
+    "desktop_auth_disconnect_failed": "Could not disconnect the account."
 }

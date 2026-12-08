@@ -28,7 +28,9 @@ This root layout replaces old paths that refer to sibling repositories or an eng
   Do not let the UI stop the engine.
 - Local control uses typed remoc RPC over Windows Named Pipes or a Unix socket on Linux.
   The Tauri backend owns the IPC connection and capability credential.
-  Do not add a local REST listener, API port, or HTTP fallback.
+  Do not add a local REST listener, API port, or HTTP fallback for engine control.
+  The only exception is a one-shot, loopback-only browser authorization callback
+  in the unprivileged Tauri process; it never exposes engine operations.
 - The installer owns the production service lifecycle and security settings.
   Do not replace this process with ordinary Tauri bundling.
 - Keep product update discovery and staging separate from content updates and TrustedClock.

@@ -545,7 +545,7 @@ test("Official Site Pack icons and Free/Pro coverage are visible in both selecti
             __TAURI_INTERNALS__: {
                 invoke: async (cmd: string, args: { op?: string }) => {
                     if (cmd === "system_locale") return "en-US";
-                    if (cmd === "engine_call" && ["getAccountInfo", "refreshAccount"].includes(args.op ?? "")) return { isPro: false, tosAccepted: true };
+                    if (cmd === "engine_call" && ["getAccountInfo", "refreshAccount"].includes(args.op ?? "")) return { isConnected: false, isPro: false, tosAccepted: true };
                     if (cmd === "engine_call" && args.op === "ping") return null;
                     throw new Error("Unsupported fixture operation");
                 },

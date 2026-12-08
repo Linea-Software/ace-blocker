@@ -9,9 +9,13 @@ dependencies = [
  "ace-domain-blocklist",
  "ace-engine",
  "app_dirs2",
+ "base64 0.23.1",
+ "httparse",
+ "rand 0.10.3",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sys-locale",
  "tauri",
  "tauri-build",
@@ -22,6 +26,7 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-wdio",
  "tauri-plugin-wdio-webdriver",
+ "tokio",
 ]
 
 [[package]]

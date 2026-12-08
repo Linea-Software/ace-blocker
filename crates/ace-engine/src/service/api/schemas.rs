@@ -387,6 +387,7 @@ pub struct ApiDocError {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfoResponse {
+    pub is_connected: bool,
     pub is_pro: bool,
     pub tos_accepted: bool,
 }

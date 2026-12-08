@@ -39,6 +39,7 @@ const TRANSIENT_FAILURE_BACKOFF_MS = 10_000;
  * request instead of stampeding the engine.
  */
 class UserStore {
+    isConnected: boolean = false;
     isPro: boolean = false;
     tosAccepted: boolean = true; // ignored until accountInfoLoaded
     accountInfoLoaded: boolean = false;
@@ -55,6 +56,7 @@ class UserStore {
 
     constructor() {
         reactiveFields(this, [
+            "isConnected",
             "isPro",
             "tosAccepted",
             "accountInfoLoaded",
@@ -206,6 +208,7 @@ class UserStore {
     }
 
     private applyAccountInfo(data: AccountInfoResponse) {
+        this.isConnected = data.isConnected;
         this.isPro = data.isPro;
         this.tosAccepted = data.tosAccepted ?? false;
         this.accountInfoLoaded = true;

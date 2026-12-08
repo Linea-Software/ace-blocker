@@ -12,7 +12,9 @@ pub(super) async fn get_account_info(state: AppState) -> AccountInfoResponse {
     // the rest of the desktop UI behind the legal-loading dialog.
     let is_pro = state.cached_pro_account_entitled().await;
     let tos_accepted = state.account_manager.has_accepted_tos().await;
+    let is_connected = matches!(state.account_manager.get_api_key().await, Ok(Some(_)));
     AccountInfoResponse {
+        is_connected,
         is_pro,
         tos_accepted,
     }
@@ -27,7 +29,9 @@ pub(super) async fn get_account_info(state: AppState) -> AccountInfoResponse {
 pub(super) async fn refresh_account(state: AppState) -> AccountInfoResponse {
     let is_pro = state.refresh_pro_account_entitled().await;
     let tos_accepted = state.account_manager.has_accepted_tos().await;
+    let is_connected = matches!(state.account_manager.get_api_key().await, Ok(Some(_)));
     AccountInfoResponse {
+        is_connected,
         is_pro,
         tos_accepted,
     }

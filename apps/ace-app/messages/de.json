@@ -796,5 +796,17 @@
     "settings_resistance_scripts_updating": "Wird aktualisiert…",
     "settings_resistance_scripts_pro_required": "Zum Aktualisieren der Resistance-Skripte ist Pro erforderlich.",
     "settings_resistance_scripts_engine_offline": "Der Schutz muss verfügbar sein, um Widerstandsskripte zu aktualisieren.",
-    "settings_resistance_scripts_status_unavailable": "Der aktuelle Skriptstatus konnte nicht abgerufen werden."
+    "settings_resistance_scripts_status_unavailable": "Der aktuelle Skriptstatus konnte nicht abgerufen werden.",
+    "device_link_start": "Konto verbinden",
+    "device_link_waiting": "Warte auf den Browser…",
+    "device_link_instructions": "Melde dich im Browser an und autorisiere Ace Blocker. Kein Code erforderlich.",
+    "device_link_success": "Konto verbunden. Lizenz wird überprüft.",
+    "device_link_expired": "Die Verbindung ist abgelaufen. Versuche es erneut.",
+    "device_link_failed": "Konto konnte nicht verbunden werden. Versuche es erneut.",
+    "device_link_cancel": "Abbrechen",
+    "device_link_title": "Konto verbinden",
+    "desktop_auth_connected": "Konto verbunden",
+    "desktop_auth_disconnected": "Konto nicht verbunden",
+    "desktop_auth_disconnect": "Konto trennen",
+    "desktop_auth_disconnect_failed": "Konto konnte nicht getrennt werden."
 }

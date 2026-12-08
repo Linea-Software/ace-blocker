@@ -12,9 +12,9 @@ vi.mock("$engine-client", () => ({
     triggerContentUpdate: vi.fn(),
 }));
 
-const accountResponse = (isPro: boolean) =>
+const accountResponse = (isPro: boolean, isConnected = isPro) =>
     ({
-        data: { isPro, tosAccepted: true } satisfies AccountInfoResponse,
+        data: { isConnected, isPro, tosAccepted: true } satisfies AccountInfoResponse,
     }) as Awaited<ReturnType<typeof getAccountInfo>>;
 
 describe("Pro activation content refresh", () => {
@@ -36,6 +36,17 @@ describe("Pro activation content refresh", () => {
     afterEach(() => {
         store?.destroy();
         vi.useRealTimers();
+    });
+
+    it("distinguishes a connected Free account from a disconnected one", async () => {
+        vi.mocked(refreshAccount).mockResolvedValue(accountResponse(false, true));
+        await store.refreshAfterLoginOrEntitlementChange();
+        expect(store.isConnected).toBe(true);
+        expect(store.isPro).toBe(false);
+        expect(triggerContentUpdate).not.toHaveBeenCalled();
+        vi.mocked(refreshAccount).mockResolvedValue(accountResponse(false, false));
+        await store.refreshAfterLoginOrEntitlementChange();
+        expect(store.isConnected).toBe(false);
     });
 
     it("only asks the engine to sync when Pro is confirmed, once per entitlement", async () => {

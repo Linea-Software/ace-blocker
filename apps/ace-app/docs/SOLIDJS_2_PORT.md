@@ -66,8 +66,9 @@ Do not introduce server functions for engine control.
 ## Invariants to preserve
 
 - The ToS gate blocks interaction until the engine verifies account state.
-- Account links use `device_link_start`; never expose raw device secrets in
-  the WebView.
+- Account links use native `desktop_auth_start` with PKCE and a temporary
+  loopback callback. Never expose the verifier, API key or engine capability
+  to JavaScript.
 - Cloud backup operations require confirmation and capability-protected RPC;
   the server encrypts at rest without a separate backup password.
 - Network Block drafts are staged until a single atomic `saveNetworkBlock`

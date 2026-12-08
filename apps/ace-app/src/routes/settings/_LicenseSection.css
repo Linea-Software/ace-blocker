@@ -135,14 +135,6 @@
     line-height: 1.5;
     background: var(--card);
 }
-:is(.ace-settings-license) .device-link-code {
-    margin: 12px 0;
-    font:
-        600 20px/1.4 "IBM Plex Mono",
-        monospace;
-    letter-spacing: 0.04em;
-    overflow-wrap: anywhere;
-}
 :is(.ace-settings-license) .device-link-error {
     color: var(--destructive);
 }

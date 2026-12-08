@@ -83,14 +83,15 @@ entitlements, capabilities, and lock enforcement. Never expose the device
 secret or API key to JavaScript. Never add UI-accessible engine shutdown, stop,
 restart, unlock-bypass or LocalSystem maintenance operations.
 
-**Account linking.** Settings `_LicenseSection.tsx` invokes the native
-`device_link_start`, `device_link_poll`, and `device_link_cancel` commands.
-The UI receives a human-readable code, state and retry delay only. Rust
-retains the secret and redeemed key. Open the verified HTTPS confirmation URL
-in the system browser; do not reintroduce web prompts, redirect-following
-token discovery or a new local HTTP port. Read
-`src-tauri/src/device_link.rs` and the adjacent website's
-`docs/DEVICE_LINKING.md` before changing this flow.
+**Account linking.** Settings `_LicenseSection.tsx` invokes native
+`desktop_auth_start` and `desktop_auth_cancel`. Rust opens the system browser
+and binds a temporary listener to 127.0.0.1 on an OS-assigned port for the
+single authorization callback. This is the only permitted local HTTP
+listener in Tauri; never expose engine operations or use it for IPC.
+PKCE S256, random state, exact callback, single use and expiration are
+mandatory. The verifier and API key stay in Rust; the WebView receives only
+the completion status. See `src-tauri/src/desktop_auth.rs` and the website's
+`docs/DESKTOP_AUTH.md`.
 
 **Cloud backup.** Explicitly confirm upload and restore. The backend encrypts
 at rest; there is no password prompt or desktop backup key. Preserve local

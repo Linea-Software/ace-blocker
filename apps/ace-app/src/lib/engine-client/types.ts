@@ -1,6 +1,7 @@
 // Data transfer types for the typed Tauri/remoc engine client.
 
 export type AccountInfoResponse = {
+    isConnected: boolean;
     isPro: boolean;
     tosAccepted: boolean;
 };

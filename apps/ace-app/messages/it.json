@@ -324,7 +324,6 @@
     "cloud_backup_confirm_restore_title": "Ripristina backup dal cloud",
     "cloud_backup_confirm_upload_description": "Le impostazioni saranno cifrate sul nostro server. Questa operazione sostituirà il backup precedente.",
     "cloud_backup_confirm_restore_description": "Ripristina le impostazioni salvate nell’account. Questa operazione sostituirà le impostazioni attuali, rispettando i blocchi attivi.",
-
     "settings_license_description": "Stato del piano e accesso alle funzioni.",
     "settings_license_upgrade_description": "Sblocca la modalità Resistenza e tutte le funzioni Pro.",
     "lock_confirm_title": "Proteggere le impostazioni di Resistenza?",
@@ -801,5 +800,17 @@
     "settings_resistance_scripts_updating": "Aggiornamento…",
     "settings_resistance_scripts_pro_required": "Per aggiornare gli script di Resistance serve Pro.",
     "settings_resistance_scripts_engine_offline": "La protezione deve essere disponibile per aggiornare gli script di Resistenza.",
-    "settings_resistance_scripts_status_unavailable": "Impossibile leggere lo stato attuale degli script."
+    "settings_resistance_scripts_status_unavailable": "Impossibile leggere lo stato attuale degli script.",
+    "device_link_start": "Collega account",
+    "device_link_waiting": "In attesa del browser…",
+    "device_link_instructions": "Accedi e autorizza Ace Blocker nel browser. Non serve alcun codice.",
+    "device_link_success": "Account collegato. Verifica della licenza in corso.",
+    "device_link_expired": "La richiesta è scaduta. Riprova.",
+    "device_link_failed": "Impossibile collegare l’account. Riprova.",
+    "device_link_cancel": "Annulla",
+    "device_link_title": "Collega il tuo account",
+    "desktop_auth_connected": "Account collegato",
+    "desktop_auth_disconnected": "Account non collegato",
+    "desktop_auth_disconnect": "Disconnetti account",
+    "desktop_auth_disconnect_failed": "Impossibile disconnettere l’account."
 }
