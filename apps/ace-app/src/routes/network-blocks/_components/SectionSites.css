@@ -69,6 +69,14 @@
 }
 #sites .category-choice:focus-visible { outline-color: var(--foreground); }
 
+/* Keep the complete Pro coverage label amber, with readable contrast in light mode. */
+#sites .category-choice-pro[data-testid="category-tier-comparison"] {
+    color: #c58a00;
+}
+.dark #sites .category-choice-pro[data-testid="category-tier-comparison"] {
+    color: #ffd43b;
+}
+
 #sites .category-choice-pro svg {
     box-sizing: content-box;
     flex-shrink: 0;
@@ -77,7 +85,7 @@
     color: var(--ace-ink);
     background: var(--ace-pro);
 }
-#sites .category-choice-pro:not(:has(svg))::before {
+#sites .category-choice-pro:not([data-testid="category-tier-comparison"]):not(:has(svg))::before {
     content: "";
     width: 7px;
     height: 7px;

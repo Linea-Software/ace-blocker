@@ -249,7 +249,6 @@ export default function SectionSites(props: SectionSitesProps) {
                     <span>{count(current())} {m.domains_lowercase()}</span>
                     <Show when={extended() && !current().requiresPro}>
                         <span class="category-choice-pro" data-testid="category-tier-comparison">
-                            <Show when={isFreeUser()}><LockKeyhole size={12} aria-hidden="true" /></Show>
                             {m.catalog_count_with_pro({ count: count(extended()!) })}
                         </span>
                     </Show>
