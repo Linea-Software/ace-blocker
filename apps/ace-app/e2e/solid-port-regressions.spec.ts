@@ -285,6 +285,26 @@ test("account checking can be dismissed into Free without accepting the terms", 
         name: /checking legal acceptance/i,
     });
     await expect(checking).toBeVisible();
+    const retry = checking.getByRole("button", { name: "Retry" });
+    const continueFree = checking.getByRole("button", {
+        name: "Continue as Free",
+    });
+    const retryBox = await retry.boundingBox();
+    const continueBox = await continueFree.boundingBox();
+    expect(retryBox).not.toBeNull();
+    expect(continueBox).not.toBeNull();
+    expect(
+        Math.abs(
+            retryBox!.y +
+                retryBox!.height / 2 -
+                continueBox!.y -
+                continueBox!.height / 2,
+        ),
+    ).toBeLessThan(2);
+    expect(continueBox!.x).toBeGreaterThan(retryBox!.x + retryBox!.width);
+    await checking.screenshot({
+        path: "test-results/legal-checking-after.png",
+    });
     await checking.getByRole("button", { name: "Continue as Free" }).click();
     await expect(checking).not.toBeVisible();
     await expect(page.locator(".app-shell")).not.toHaveAttribute("inert", "");

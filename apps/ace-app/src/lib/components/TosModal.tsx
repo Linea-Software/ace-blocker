@@ -146,8 +146,12 @@ export default function TosModal(props: {
                                 when={props.loadFailed}
                                 fallback={m.legal_gate_checking_body()}
                             >
-                                <div role="alert" class="space-y-3">
-                                    <p>{m.account_info_load_failed()}</p>
+                                <p role="alert">
+                                    {m.account_info_load_failed()}
+                                </p>
+                            </Show>
+                            <div class="mt-4 flex flex-wrap items-center justify-end gap-3">
+                                <Show when={props.loadFailed}>
                                     <button
                                         type="button"
                                         class={link}
@@ -157,15 +161,17 @@ export default function TosModal(props: {
                                     >
                                         {m.retry()}
                                     </button>
-                                </div>
-                            </Show>
-                            <button
-                                type="button"
-                                class={link + " mt-3"}
-                                onClick={() => userStore.deferAccountCheck()}
-                            >
-                                {m.account_continue_free()}
-                            </button>
+                                </Show>
+                                <button
+                                    type="button"
+                                    class="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90"
+                                    onClick={() =>
+                                        userStore.deferAccountCheck()
+                                    }
+                                >
+                                    {m.account_continue_free()}
+                                </button>
+                            </div>
                         </div>
                     }
                 >
