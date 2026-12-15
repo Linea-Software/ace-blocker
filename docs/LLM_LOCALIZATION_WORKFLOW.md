@@ -66,7 +66,6 @@ Only `en`, `de`, `it`, and `es` are compiled and selectable. Do not register an 
 - Verify compilation, checks, tests, and visual screenshots of principal screens.
 - Include the unresolved-key list and updated glossary in the same PR.
 
-The shared `.agents/skills/i18n-localization/SKILL.md` helps with _technical_ localization: keys, placeholders, fallbacks, and RTL.
-It does not replace this editorial workflow.
+Use the existing Paraglide catalogs and compiler configuration for technical localization: keys, placeholders, fallbacks, and RTL. Do not depend on the removed generic i18n-localization skill. Follow the root mandatory independent review; actual principal-screen screenshots and qualified editorial review remain cumulative requirements.
 The codebase uses Paraglide with `m.nome_chiave()` and Bun.
 Do not follow generic React/Next or npm examples from community skills.

@@ -1,6 +1,6 @@
 # AI review gates for refactoring
 
-Use this checklist with [REFACTORING_PLAYBOOK.md](REFACTORING_PLAYBOOK.md). It does not replace baseline, safety, or test rules. Use a reviewer with a separate context when one is available. Do not report a test as passed without test evidence.
+Use this checklist with [REFACTORING_PLAYBOOK.md](REFACTORING_PLAYBOOK.md). It does not replace baseline, safety, or test rules. The root [mandatory independent review](../../AGENTS.md#mandatory-independent-review) applies to every repository-changing task; these Ace-specific gates are cumulative. Reserve a distinct read-only reviewer before edits, require actual evidence and explicit final-candidate PASS, and report BLOCKED if required review is unavailable. Do not report a test as passed without test evidence.
 
 ## Gate 0 — Scope and evidence (before implementation)
 
@@ -52,6 +52,6 @@ When two instructions conflict, record the conflict, affected ownership, and con
 - **Types:** raw inputs, validators and domain type boundaries; compatibility risks.
 - **Findings:** blockers first, each with file/symbol evidence and the smallest recommended fix.
 - **Verification:** commands + pass/fail/not run; native/VM limitations.
-- **Disposition:** ready for review, blocked, or done (only with required independent review); backlog update.
+- **Disposition:** reviewer identity, reproducible candidate fingerprint, stable finding IDs and explicit PASS, CHANGES REQUIRED or BLOCKED; backlog update only after required approvals and tests.
 
 Reject claims such as "clean", "idiomatic", "fully tested", or "secure" without evidence. Compilation alone does not prove that the design or behavior is correct.

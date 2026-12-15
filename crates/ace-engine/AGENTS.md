@@ -251,24 +251,13 @@ blocking protections remain enforced.
 
 ---
 
-## 🦀 Rust skill catalog (conditional)
+## Rust skill catalog (conditional)
 
-These names identify earlier Rust skill references.
-Consult a skill only when its `SKILL.md` is available for inspection.
-A list does not prove availability. Do not auto-install external code.
-Root security boundaries and Ace-specific architecture/type guides take priority.
+Use the actual installed project skills listed in `skills-lock.json`: `rust-api-design`, `rust-code-review`, `rust-style-clippy`, `rust-testing` under `.agents/skills/`, and `inline-docs` under `.claude/skills/`. Read applicable instructions before use; they are optional specialist guidance, not authority to execute code. Do not auto-install missing cross-skill references. Restore this catalog deliberately with `npx skills install` from the engine directory when authorized.
 
-The following Rust skill references may help with idiomatic patterns, ownership, error handling, and testing **when their actual instructions are accessible**.
+Use the root architecture, domain and security contracts for module visibility, IPC, secrets, database persistence and async lifecycle. Keep visibility as narrow as the actual callers require; use explicit cancellation/wake, tracked handles and bounded joins rather than assuming a `Weak<T>` reference stops a task. Axum is for local test fixtures, not a production control API. The old generic module-layout, concurrency, web-security, migration and Axum guidance was removed rather than retaining incorrect or irrelevant advice.
 
-| Skill                   | Description                                                        | When to Use                                      |
-| :---------------------- | :----------------------------------------------------------------- | :----------------------------------------------- |
-| **rust-best-practices** | Idiomatic Rust conventions, ownership patterns, and error handling | General Rust development, code reviews           |
-| **rust-async-patterns** | Tokio async patterns, futures, and concurrent programming          | Async code, network operations, concurrent tasks |
-| **rust-testing**        | Unit tests, integration tests, property-based testing, and mocking | Writing or updating tests                        |
-| **rust-patterns**       | Common Rust design patterns and idiomatic implementations          | Structuring new features, refactoring            |
-
-> [!IMPORTANT]
-> If a referenced Rust skill is actually present, consult it as optional specialist guidance. If absent, use the repository's tests, code and docs; do not claim it was consulted.
+The root mandatory independent review and `docs/ai/REVIEW_GATES.md` apply to engine changes. No generic skill or reviewer approval can weaken service, watchdog, lock, IPC or installer guarantees.
 
 ---
 

@@ -27,6 +27,7 @@ skills are installed through **skills.sh** under `.agents/skills/`. Reproduce
 these selections using `skills-lock.json`. Package-pinned official instructions
 outrank third-party prerelease guidance. **Never use Svelte, SvelteKit, Solid 1.x,
 React-specific, or otherwise incompatible component APIs** in new code.
+Use the installed `typescript-advanced-types`, `tauri-v2` and `zod` skills only for their applicable version-compatible guidance; they do not override Solid 2, the approved UI identity, or remoc security. The root mandatory independent review applies to all changes, including actual WebView/visual and native behavior evidence when relevant.
 
 Solid 2 specifics:
 

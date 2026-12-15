@@ -67,7 +67,7 @@ Before code edits:
 
 ### 4. Independent review
 
-Use a **separate reviewer or fresh AI context** where possible. Review the actual diff against the baseline. Do not rely only on the implementer's report.
+Use a **distinct read-only reviewer subagent** as required by the root [mandatory independent review](../../AGENTS.md#mandatory-independent-review). Review the actual diff and integrated-candidate fingerprint against the baseline. Do not rely only on the implementer's report. For substantial architecture changes obtain independent design critique before editing; final diff review remains required.
 
 Complete **two separate design reviews** before the general correctness review:
 
@@ -83,7 +83,7 @@ Follow the fuller checklist in [REVIEW_GATES.md](REVIEW_GATES.md). Review for:
 - insufficient test coverage or misleading test results;
 - unexpected changes outside the approved scope.
 
-The reviewer must report **specific findings with file references**. Separate blockers from optional changes. State when evidence is missing. The implementer must fix relevant findings. The reviewer must then check the updated diff.
+The reviewer must report **specific findings with file references**. Separate blockers from optional changes. State when evidence is missing. The implementer must fix relevant findings. The reviewer must then check the updated diff and issue an explicit final-candidate PASS; unavailable review or unresolved material findings block completion.
 
 ### 5. Verify and finish
 
