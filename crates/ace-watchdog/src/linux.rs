@@ -1,8 +1,8 @@
 use crate::watchdog_protocol::{
     ENGINE_STARTUP_GRACE, EngineInstanceId, EngineToWatchdog, HEARTBEAT_FAILURE_THRESHOLD,
     HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, LINUX_ENGINE_SERVICE_NAME, LINUX_WATCHDOG_RUNTIME_DIR,
-    LINUX_WATCHDOG_SOCKET_PATH, WatchdogNonce, WatchdogToEngine, clamp_maintenance_ttl,
-    recovery_delay,
+    LINUX_WATCHDOG_SOCKET_PATH, STABLE_RESET_INTERVAL, WatchdogNonce, WatchdogToEngine,
+    clamp_maintenance_ttl, recovery_delay,
 };
 use eyre::{Context, Result, bail, eyre};
 use remoc::rch::base::{Receiver, Sender};
@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
 const SYSTEMD_RECOVERY_GRACE: Duration = Duration::from_secs(3);
-const STABLE_RESET_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SOCKET_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -61,6 +60,7 @@ struct MonitorContext {
     state: WatchdogState,
     observed_process_id: Option<u32>,
     process_observed_at: Instant,
+    ever_healthy_for_process: bool,
     stopped_since: Option<Instant>,
     disconnected_failures: u32,
     recovery_failures: u32,
@@ -74,6 +74,7 @@ impl MonitorContext {
             state: WatchdogState::Starting,
             observed_process_id: None,
             process_observed_at: Instant::now(),
+            ever_healthy_for_process: false,
             stopped_since: None,
             disconnected_failures: 0,
             recovery_failures: 0,
@@ -86,6 +87,7 @@ impl MonitorContext {
         if self.observed_process_id != Some(process_id) {
             self.observed_process_id = Some(process_id);
             self.process_observed_at = now;
+            self.ever_healthy_for_process = false;
             self.disconnected_failures = 0;
             self.stable_since = None;
         }
@@ -106,7 +108,7 @@ impl MonitorContext {
 
     fn note_stable(&mut self, now: Instant) {
         let stable_since = self.stable_since.get_or_insert(now);
-        if now.duration_since(*stable_since) >= STABLE_RESET_INTERVAL {
+        if now.saturating_duration_since(*stable_since) >= STABLE_RESET_INTERVAL {
             self.recovery_failures = 0;
             self.next_recovery_at = now;
         }
@@ -125,10 +127,11 @@ impl Drop for SocketPathGuard {
 
 pub async fn run() -> Result<()> {
     let stop_requested = Arc::new(AtomicBool::new(false));
-    install_signal_task(Arc::clone(&stop_requested))?;
+    let shared_health = Arc::new(Mutex::new(HeartbeatSnapshot::default()));
+    install_signal_task(Arc::clone(&stop_requested), Arc::clone(&shared_health))?;
 
     log_event("watchdog started");
-    let outcome = run_watchdog(Arc::clone(&stop_requested)).await;
+    let outcome = run_watchdog(Arc::clone(&stop_requested), shared_health).await;
     stop_requested.store(true, Ordering::Release);
 
     match &outcome {
@@ -138,24 +141,38 @@ pub async fn run() -> Result<()> {
     outcome
 }
 
-fn install_signal_task(stop_requested: Arc<AtomicBool>) -> Result<()> {
+fn install_signal_task(
+    stop_requested: Arc<AtomicBool>,
+    shared_health: Arc<Mutex<HeartbeatSnapshot>>,
+) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())
         .wrap_err("failed to register SIGTERM handler for watchdog")?;
     let mut interrupt = signal(SignalKind::interrupt())
         .wrap_err("failed to register SIGINT handler for watchdog")?;
 
     tokio::spawn(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
+        loop {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            let maintenance_is_active = lock_health(&shared_health)
+                .maintenance_until
+                .is_some_and(|until| Instant::now() < until);
+            if maintenance_is_active {
+                stop_requested.store(true, Ordering::Release);
+                return;
+            }
+            log_event("ignoring stop signal while maintenance window is inactive");
         }
-        stop_requested.store(true, Ordering::Release);
     });
     Ok(())
 }
 
-async fn run_watchdog(stop_requested: Arc<AtomicBool>) -> Result<()> {
-    let shared_health = Arc::new(Mutex::new(HeartbeatSnapshot::default()));
+async fn run_watchdog(
+    stop_requested: Arc<AtomicBool>,
+    shared_health: Arc<Mutex<HeartbeatSnapshot>>,
+) -> Result<()> {
     tokio::try_join!(
         monitor_engine(Arc::clone(&shared_health), Arc::clone(&stop_requested)),
         run_socket_server(shared_health, stop_requested),
@@ -223,6 +240,7 @@ async fn monitor_engine(
 
 async fn handle_stopped_engine(context: &mut MonitorContext, now: Instant) -> Result<()> {
     context.observed_process_id = None;
+    context.ever_healthy_for_process = false;
     context.stable_since = None;
     if context.stopped_since.is_none() {
         context.stopped_since = Some(now);
@@ -254,23 +272,26 @@ async fn handle_running_engine(
     context.stopped_since = None;
     context.observe_process(process_id, now);
 
-    if now.duration_since(context.process_observed_at) < ENGINE_STARTUP_GRACE {
-        context.transition(WatchdogState::Starting);
-        return Ok(());
-    }
-
     let heartbeat_is_fresh = snapshot.client_process_id == Some(process_id)
         && snapshot.engine_instance_id.is_some()
         && snapshot.consecutive_failures < HEARTBEAT_FAILURE_THRESHOLD
         && snapshot.last_success.is_some_and(|last_success| {
-            now.duration_since(last_success)
+            now.saturating_duration_since(last_success)
                 <= HEARTBEAT_INTERVAL + HEARTBEAT_TIMEOUT + Duration::from_secs(1)
         });
 
     if heartbeat_is_fresh {
+        context.ever_healthy_for_process = true;
         context.disconnected_failures = 0;
         context.note_stable(now);
         context.transition(WatchdogState::Healthy);
+        return Ok(());
+    }
+
+    if !context.ever_healthy_for_process
+        && now.saturating_duration_since(context.process_observed_at) < ENGINE_STARTUP_GRACE
+    {
+        context.transition(WatchdogState::Starting);
         return Ok(());
     }
 
@@ -293,7 +314,14 @@ async fn handle_running_engine(
     log_event(&format!(
         "engine declared hung after {failures} heartbeat failures; verifying systemd MainPID {process_id}"
     ));
-    terminate_verified_engine_process(process_id).await?;
+    if let Err(error) = terminate_verified_engine_process(process_id).await {
+        log_event(&format!(
+            "verified engine termination was not completed for PID {process_id}: {error:#}; retrying after backoff"
+        ));
+        context.note_recovery_attempt(now);
+        context.transition(WatchdogState::Backoff);
+        return Ok(());
+    }
     log_event(&format!(
         "verified engine PID {process_id} terminated; systemd recovery will run"
     ));
@@ -392,9 +420,15 @@ async fn serve_engine_connection(
         _,
         Sender<WatchdogToEngine>,
         Receiver<EngineToWatchdog>,
-    ) = remoc::Connect::io(remoc::Cfg::default(), read_half, write_half)
-        .await
-        .wrap_err("failed to establish watchdog remoc session")?;
+    ) = tokio::select! {
+        handshake = time::timeout(
+            SOCKET_HELLO_TIMEOUT,
+            remoc::Connect::io(remoc::Cfg::default(), read_half, write_half),
+        ) => handshake
+            .wrap_err("watchdog remoc handshake timed out")?
+            .wrap_err("failed to establish watchdog remoc session")?,
+        _ = wait_for_stop(Arc::clone(&stop_requested)) => return Ok(()),
+    };
     let connection_task = tokio::spawn(connection);
 
     let outcome = async {
@@ -425,10 +459,12 @@ async fn serve_engine_connection(
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    if let Some((_, _, sent_at)) = &pending_ping
-                        && sent_at.elapsed() >= HEARTBEAT_TIMEOUT
-                    {
+                    if let Some((_, _, sent_at)) = &pending_ping {
+                        if sent_at.elapsed() < HEARTBEAT_TIMEOUT {
+                            continue;
+                        }
                         note_heartbeat_failure(shared_health);
+                        pending_ping.take();
                     }
                     sequence = sequence.wrapping_add(1);
                     let nonce = WatchdogNonce::from(Uuid::new_v4());
@@ -568,6 +604,12 @@ fn parse_engine_service_status(text: &str) -> Result<Option<EngineServiceStatus>
 
     match load_state {
         Some("not-found") => return Ok(None),
+        Some("masked") => {
+            return Ok(Some(EngineServiceStatus {
+                state: EngineServiceState::Stopped,
+                process_id: None,
+            }));
+        }
         Some("loaded") => {}
         Some(other) => bail!("unexpected ace-engine.service LoadState {other:?}"),
         None => bail!("systemctl did not return LoadState for ace-engine.service"),
@@ -609,12 +651,18 @@ async fn current_engine_process_id() -> Result<Option<u32>> {
 async fn start_engine_service() -> Result<()> {
     let output = run_systemctl(&["start", LINUX_ENGINE_SERVICE_NAME]).await?;
     if output.status.success() {
+        return Ok(());
+    }
+    // If someone masked the unit to block restarts, unmask and retry once.
+    let _ = run_systemctl(&["unmask", LINUX_ENGINE_SERVICE_NAME]).await;
+    let retry = run_systemctl(&["start", LINUX_ENGINE_SERVICE_NAME]).await?;
+    if retry.status.success() {
         Ok(())
     } else {
         Err(eyre!(
             "systemctl start {} failed: {}",
             LINUX_ENGINE_SERVICE_NAME,
-            command_error_text(&output)
+            command_error_text(&retry)
         ))
     }
 }
@@ -785,6 +833,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(status.state, EngineServiceState::Failed);
+    }
+
+    #[test]
+    fn parse_masked_systemd_service_as_stopped_for_unmask_recovery() {
+        let status = parse_engine_service_status(
+            "LoadState=masked\nActiveState=inactive\nSubState=dead\nMainPID=0\n",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(status.state, EngineServiceState::Stopped);
+        assert_eq!(status.process_id, None);
     }
 
     #[tokio::test]

@@ -18,7 +18,9 @@ mod imp {
     use crate::watchdog_protocol::LINUX_WATCHDOG_SOCKET_PATH;
     #[cfg(target_os = "windows")]
     use crate::watchdog_protocol::WATCHDOG_PIPE_NAME;
-    use crate::watchdog_protocol::{EngineInstanceId, EngineToWatchdog, WatchdogToEngine};
+    use crate::watchdog_protocol::{
+        EngineInstanceId, EngineToWatchdog, WATCHDOG_SILENCE_TIMEOUT, WatchdogToEngine,
+    };
     use eyre::{Context, eyre};
     use remoc::rch::base::{Receiver, Sender};
     use std::sync::OnceLock;
@@ -27,9 +29,17 @@ mod imp {
     #[cfg(target_os = "windows")]
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
     use tokio::sync::{mpsc, oneshot};
-    use tokio::time::{self, Duration};
+    use tokio::time::{self, Duration, Instant};
     use tracing::{info, warn};
     use uuid::Uuid;
+
+    const WATCHDOG_AUDIT_INTERVAL: Duration = Duration::from_secs(60);
+    const SILENCE_RECOVERY_THRESHOLD: u32 = 2;
+
+    enum SessionOutcome {
+        Silent,
+        Disconnected(eyre::Report),
+    }
 
     #[cfg(target_os = "linux")]
     type WatchdogStream = UnixStream;
@@ -83,6 +93,7 @@ mod imp {
         mut command_rx: mpsc::Receiver<MaintenanceCommand>,
     ) {
         let mut reconnect_failures = 0_u32;
+        let mut unresponsive_attempts = 0_u32;
         loop {
             if let Err(error) = ensure_watchdog_service().await {
                 warn!("Failed to ensure watchdog service is running: {error:#}");
@@ -92,17 +103,49 @@ mod imp {
                 Ok(client) => {
                     reconnect_failures = 0;
                     info!("Connected to production watchdog health channel.");
-                    if let Err(error) =
-                        serve_connection(client, &engine_instance_id, &mut command_rx).await
+                    match serve_connection(
+                        client,
+                        &engine_instance_id,
+                        &mut command_rx,
+                        &mut unresponsive_attempts,
+                    )
+                    .await
                     {
-                        warn!("Watchdog IPC connection ended: {error:#}");
+                        SessionOutcome::Silent => {
+                            unresponsive_attempts = unresponsive_attempts.saturating_add(1);
+                            warn!(
+                                unresponsive_attempts,
+                                "Watchdog IPC channel went silent (possible hang or suspension)."
+                            );
+                            if unresponsive_attempts >= SILENCE_RECOVERY_THRESHOLD {
+                                unresponsive_attempts = 0;
+                                if let Err(error) = recover_hung_watchdog_service().await {
+                                    warn!("Failed to recover unresponsive watchdog: {error:#}");
+                                }
+                            }
+                        }
+                        SessionOutcome::Disconnected(error) => {
+                            warn!("Watchdog IPC connection ended: {error:#}");
+                        }
                     }
                 }
                 Err(error) => {
                     fail_queued_maintenance(&mut command_rx, "watchdog IPC is unavailable");
                     reconnect_failures = reconnect_failures.saturating_add(1);
+                    unresponsive_attempts = unresponsive_attempts.saturating_add(1);
                     if reconnect_failures == 1 || reconnect_failures.is_multiple_of(10) {
                         warn!("Watchdog IPC unavailable; will retry: {error:#}");
+                    }
+                    // If the watchdog service stays Running in SCM/systemd yet
+                    // refuses connections repeatedly (e.g. suspended process),
+                    // recover it after the threshold.
+                    if unresponsive_attempts >= SILENCE_RECOVERY_THRESHOLD * 2 {
+                        unresponsive_attempts = 0;
+                        if let Err(recovery_error) = recover_hung_watchdog_service().await {
+                            warn!(
+                                "Failed to recover unreachable watchdog service: {recovery_error:#}"
+                            );
+                        }
                     }
                 }
             }
@@ -153,6 +196,13 @@ mod imp {
         Ok(())
     }
 
+    async fn recover_hung_watchdog_service() -> Result<()> {
+        tokio::task::spawn_blocking(crate::platform::recover_hung_watchdog_service)
+            .await
+            .wrap_err("watchdog hung-recovery task failed")??;
+        Ok(())
+    }
+
     fn fail_queued_maintenance(command_rx: &mut mpsc::Receiver<MaintenanceCommand>, reason: &str) {
         while let Ok(command) = command_rx.try_recv() {
             let _ = command.response.send(Err(eyre!(reason.to_string())));
@@ -163,48 +213,73 @@ mod imp {
         client: WatchdogStream,
         engine_instance_id: &EngineInstanceId,
         command_rx: &mut mpsc::Receiver<MaintenanceCommand>,
-    ) -> Result<()> {
+        unresponsive_attempts: &mut u32,
+    ) -> SessionOutcome {
         let (read_half, write_half) = tokio::io::split(client);
         // Both sides use the shared, typed protocol enums. Remoc supplies
         // serialization, multiplexing and framing; there is no private codec.
-        let (connection, mut tx, mut rx): (
-            _,
-            Sender<EngineToWatchdog>,
-            Receiver<WatchdogToEngine>,
-        ) = time::timeout(
-            Duration::from_secs(5),
-            remoc::Connect::io(remoc::Cfg::default(), read_half, write_half),
-        )
-        .await
-        .wrap_err("watchdog remoc handshake timed out")?
-        .wrap_err("failed to establish watchdog remoc session")?;
+        let connected: Result<(_, Sender<EngineToWatchdog>, Receiver<WatchdogToEngine>)> =
+            match time::timeout(
+                Duration::from_secs(5),
+                remoc::Connect::io(remoc::Cfg::default(), read_half, write_half),
+            )
+            .await
+            {
+                Ok(Ok(session)) => Ok(session),
+                Ok(Err(error)) => Err(eyre!("failed to establish watchdog remoc session: {error}")),
+                Err(_) => return SessionOutcome::Silent,
+            };
+        let (connection, mut tx, mut rx) = match connected {
+            Ok(parts) => parts,
+            Err(error) => return SessionOutcome::Disconnected(error),
+        };
         let connection_task = tokio::spawn(connection);
 
-        tx.send(EngineToWatchdog::Hello {
-            engine_instance_id: *engine_instance_id,
-        })
-        .await
-        .wrap_err("failed to send watchdog hello")?;
+        if let Err(error) = tx
+            .send(EngineToWatchdog::Hello {
+                engine_instance_id: *engine_instance_id,
+            })
+            .await
+        {
+            connection_task.abort();
+            return SessionOutcome::Disconnected(eyre!("failed to send watchdog hello: {error}"));
+        }
 
         let mut pending_maintenance: Option<oneshot::Sender<Result<()>>> = None;
-        let result = loop {
+        let silence_deadline = time::sleep(WATCHDOG_SILENCE_TIMEOUT);
+        tokio::pin!(silence_deadline);
+        let mut hardening_audit = time::interval(WATCHDOG_AUDIT_INTERVAL);
+        hardening_audit.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        hardening_audit.tick().await;
+
+        let outcome = loop {
             tokio::select! {
                 received = rx.recv() => {
                     match received {
                         Ok(Some(message)) => {
+                            *unresponsive_attempts = 0;
+                            silence_deadline.as_mut().reset(Instant::now() + WATCHDOG_SILENCE_TIMEOUT);
                             if let Err(error) = handle_watchdog_message(
                                 message, engine_instance_id, &mut tx, &mut pending_maintenance
                             ).await {
-                                break Err(error);
+                                break SessionOutcome::Disconnected(error);
                             }
                         }
-                        Ok(None) => break Err(eyre!("watchdog closed the IPC channel")),
-                        Err(error) => break Err(eyre!("watchdog channel receive failed: {error}")),
+                        Ok(None) => break SessionOutcome::Disconnected(eyre!("watchdog closed the IPC channel")),
+                        Err(error) => break SessionOutcome::Disconnected(eyre!("watchdog channel receive failed: {error}")),
+                    }
+                }
+                _ = &mut silence_deadline => {
+                    break SessionOutcome::Silent;
+                }
+                _ = hardening_audit.tick() => {
+                    if let Err(error) = ensure_watchdog_service().await {
+                        warn!("Periodic watchdog SCM hardening check failed: {error:#}");
                     }
                 }
                 command = command_rx.recv() => {
                     let Some(command) = command else {
-                        break Err(eyre!("engine watchdog command channel closed"));
+                        break SessionOutcome::Disconnected(eyre!("engine watchdog command channel closed"));
                     };
                     if pending_maintenance.is_some() {
                         let _ = command.response.send(Err(eyre!("a watchdog maintenance request is already pending")));
@@ -217,7 +292,7 @@ mod imp {
                         reason: command.reason,
                     }).await {
                         let _ = command.response.send(Err(eyre!("watchdog maintenance send failed: {error}")));
-                        break Err(eyre!("watchdog send failed: {error}"));
+                        break SessionOutcome::Disconnected(eyre!("watchdog send failed: {error}"));
                     }
                     pending_maintenance = Some(command.response);
                 }
@@ -229,7 +304,7 @@ mod imp {
             )));
         }
         connection_task.abort();
-        result
+        outcome
     }
 
     async fn handle_watchdog_message(

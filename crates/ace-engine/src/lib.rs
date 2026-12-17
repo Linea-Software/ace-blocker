@@ -157,8 +157,19 @@ pub async fn run() -> Result<()> {
 
     // Wait for all services to complete.
     let shutdown_requested = shutdown_rx.clone();
+    let service_mode = crate::platform::in_service_mode();
+    let console_interrupt = async {
+        if service_mode {
+            std::future::pending::<()>().await;
+        } else {
+            let _ = signal::ctrl_c().await;
+        }
+    };
     tokio::select! {
         _ = proxy_handle => {
+            if !*shutdown_requested.borrow() {
+                eyre::bail!("Proxy service exited unexpectedly");
+            }
             tracing::info!("Proxy service task finished.");
         },
         result = api_handle => {
@@ -174,10 +185,10 @@ pub async fn run() -> Result<()> {
         _ = account_refresh_handle => {
             tracing::info!("Account refresh task finished.");
         },
-        _ = signal::ctrl_c() => {
+        _ = console_interrupt => {
             tracing::info!("Received Ctrl+C (SIGINT). Shutting down services.");
         },
-        Ok(_) = shutdown_rx.wait_for(|v| *v) => {
+        Ok(_) = shutdown_rx.wait_for(|flag| *flag) => {
             tracing::info!("Shutdown requested via API. Shutting down services.");
         },
     }

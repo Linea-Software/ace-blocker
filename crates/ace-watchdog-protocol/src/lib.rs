@@ -45,6 +45,31 @@ pub const ENGINE_SERVICE_NAME: &str = "AceEngine";
 pub const WATCHDOG_SERVICE_NAME: &str = "AceEngineWatchdog";
 pub const WATCHDOG_PIPE_NAME: &str = r"\\.\pipe\AceBlocker\WatchdogV1";
 
+/// Protected Windows service DACL shared by the MSI installer and runtime
+/// mutual self-healing:
+/// - `SY` (LocalSystem): `GA` (full control for SCM, MSI deferred actions, and
+///   mutual engine/watchdog self-healing).
+/// - `BA` (Administrators): query config/status, enumerate dependents,
+///   interrogate, start, and read DACL (`sdshow`) — deliberately NO `DC`
+///   (change config), `WP` (stop), `SD` (delete), `WD` (write DACL), or `WO`.
+/// - `BU` (Users): read/query status only.
+pub const SERVICE_SECURITY_SDDL: &str = "D:P(A;;GA;;;SY)(A;;CCLCSWRPLORC;;;BA)(A;;CCLCSWLO;;;BU)";
+
+/// Protected Windows process DACL applied at startup by LocalSystem services:
+/// - `SY` (LocalSystem): `GA` (keeps hang recovery between engine and watchdog
+///   working).
+/// - `BA` (Administrators): `SYNCHRONIZE | READ_CONTROL |
+///   PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION`
+///   (`0x00121400`) — allows monitoring PID/memory while denying
+///   `PROCESS_TERMINATE`, `PROCESS_SUSPEND_RESUME`, `PROCESS_VM_WRITE`,
+///   `WRITE_DAC`, and `WRITE_OWNER`.
+pub const PROCESS_SECURITY_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x00121400;;;BA)";
+
+/// Standard SCM restart delay applied by the installer and mutual self-healing.
+pub const SERVICE_RESTART_DELAY: Duration = Duration::from_secs(2);
+/// SCM failure-counter reset period (1 day).
+pub const SERVICE_FAILURE_RESET_PERIOD: Duration = Duration::from_secs(86_400);
+
 pub const LINUX_ENGINE_SERVICE_NAME: &str = "ace-engine.service";
 pub const LINUX_WATCHDOG_SERVICE_NAME: &str = "ace-watchdog.service";
 pub const LINUX_WATCHDOG_RUNTIME_DIR: &str = "/run/ace-blocker";
@@ -67,6 +92,13 @@ pub const HEARTBEAT_FAILURE_THRESHOLD: u32 = 3;
 pub const ENGINE_STARTUP_GRACE: Duration = Duration::from_secs(60);
 #[cfg(not(windows))]
 pub const ENGINE_STARTUP_GRACE: Duration = Duration::from_secs(20);
+/// Continuous healthy uptime required before resetting recovery backoff.
+/// Short enough that manual process kills always recover within ~2s instead of
+/// escalating into a 60s gap, while still throttling genuine startup crash loops.
+pub const STABLE_RESET_INTERVAL: Duration = Duration::from_secs(30);
+/// Maximum silence tolerated by the engine on an open watchdog IPC session
+/// before treating the watchdog as hung or suspended.
+pub const WATCHDOG_SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_MAINTENANCE_TTL: Duration = Duration::from_secs(180);
 pub const MIN_MAINTENANCE_TTL: Duration = Duration::from_secs(120);
 pub const MAX_MAINTENANCE_TTL: Duration = Duration::from_secs(300);
@@ -228,5 +260,25 @@ mod tests {
         let encoded = serde_json::to_string(&message).unwrap();
         let decoded: EngineToWatchdog = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, message);
+    }
+
+    #[test]
+    fn service_sddl_restricts_administrators_and_users() {
+        assert!(SERVICE_SECURITY_SDDL.contains("(A;;GA;;;SY)"));
+        assert!(SERVICE_SECURITY_SDDL.contains("(A;;CCLCSWRPLORC;;;BA)"));
+        assert!(SERVICE_SECURITY_SDDL.contains("(A;;CCLCSWLO;;;BU)"));
+        assert!(!SERVICE_SECURITY_SDDL.contains("GA;;;BA"));
+        assert!(!SERVICE_SECURITY_SDDL.contains("DC"));
+        assert!(!SERVICE_SECURITY_SDDL.contains("WP"));
+        assert!(!SERVICE_SECURITY_SDDL.contains("SD"));
+        assert!(!SERVICE_SECURITY_SDDL.contains("WD"));
+        assert!(!SERVICE_SECURITY_SDDL.contains("WO"));
+    }
+
+    #[test]
+    fn process_sddl_keeps_system_full_control_and_read_only_admin_query() {
+        assert!(PROCESS_SECURITY_SDDL.contains("(A;;GA;;;SY)"));
+        assert!(PROCESS_SECURITY_SDDL.contains("(A;;0x00121400;;;BA)"));
+        assert!(!PROCESS_SECURITY_SDDL.contains("GA;;;BA"));
     }
 }

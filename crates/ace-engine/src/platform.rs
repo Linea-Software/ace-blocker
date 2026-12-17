@@ -9,6 +9,10 @@ use std::path::Path;
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use ace_watchdog_protocol::{
+        PROCESS_SECURITY_SDDL, SERVICE_FAILURE_RESET_PERIOD, SERVICE_RESTART_DELAY,
+        SERVICE_SECURITY_SDDL, WATCHDOG_SERVICE_NAME,
+    };
     use eyre::{Context, Result};
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStrExt;
@@ -17,14 +21,24 @@ mod imp {
     use std::time::Duration;
     use tracing::{info, warn};
 
+    use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_KERNEL_OBJECT, SE_SERVICE,
+        SetNamedSecurityInfoW, SetSecurityInfo,
+    };
+    use windows::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
         FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW,
     };
     use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+        WaitForSingleObject,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{BOOL, PCWSTR};
 
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -244,6 +258,10 @@ mod imp {
         let outcome = (|| -> eyre::Result<()> {
             set_in_service_mode();
 
+            if let Err(error) = harden_current_process_dacl() {
+                warn!("Process DACL hardening failed: {:#}", error);
+            }
+
             #[cfg(feature = "experimental-ace-guard")]
             if let Err(error) =
                 crate::ace_guard::register_self(crate::ace_guard::AceGuardRole::Engine)
@@ -334,17 +352,185 @@ mod imp {
         }
     }
 
-    /// Ensure the production watchdog remains under SCM supervision. The
-    /// engine calls this only when its watchdog IPC connection is absent; it
-    /// never launches a SYSTEM process directly.
-    pub fn ensure_watchdog_service_running() -> Result<()> {
-        const WATCHDOG_SERVICE_NAME: &str = "AceEngineWatchdog";
+    fn harden_current_process_dacl() -> Result<()> {
+        let sddl_wide: Vec<u16> = PROCESS_SECURITY_SDDL
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `sddl_wide` is NUL-terminated; `descriptor` is freed with LocalFree below.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl_wide.as_ptr()),
+                1,
+                &mut descriptor,
+                None,
+            )?;
+        }
+        let result = (|| -> Result<()> {
+            let mut present = BOOL(0);
+            let mut defaulted = BOOL(0);
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            // SAFETY: `descriptor` was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+            unsafe {
+                GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)?;
+            }
+            if !present.as_bool() || dacl.is_null() {
+                eyre::bail!("refusing absent or null process DACL");
+            }
+            // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle and `dacl` lives until LocalFree.
+            let status = unsafe {
+                SetSecurityInfo(
+                    GetCurrentProcess(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    Some(dacl.cast_const()),
+                    None,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Err(std::io::Error::from_raw_os_error(status.0 as i32).into());
+            }
+            Ok(())
+        })();
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        }
+        result
+    }
 
-        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-            .wrap_err("failed to connect to service control manager")?;
+    fn apply_service_dacl(service_name: &str) -> Result<()> {
+        let name_wide: Vec<u16> = service_name.encode_utf16().chain(Some(0)).collect();
+        let sddl_wide: Vec<u16> = SERVICE_SECURITY_SDDL
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `sddl_wide` is NUL-terminated; `descriptor` is freed with LocalFree below.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl_wide.as_ptr()),
+                1,
+                &mut descriptor,
+                None,
+            )?;
+        }
+        let result = (|| -> Result<()> {
+            let mut present = BOOL(0);
+            let mut defaulted = BOOL(0);
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            // SAFETY: `descriptor` was allocated above.
+            unsafe {
+                GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)?;
+            }
+            if !present.as_bool() || dacl.is_null() {
+                eyre::bail!("refusing absent or null service DACL");
+            }
+            // SAFETY: `name_wide` is NUL-terminated and `dacl` remains valid until LocalFree.
+            let status = unsafe {
+                SetNamedSecurityInfoW(
+                    PCWSTR(name_wide.as_ptr()),
+                    SE_SERVICE,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    Some(dacl.cast_const()),
+                    None,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Err(std::io::Error::from_raw_os_error(status.0 as i32).into());
+            }
+            Ok(())
+        })();
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        }
+        result
+    }
+
+    fn repair_watchdog_service_hardening(manager: &ServiceManager) -> Result<()> {
         let service = match manager.open_service(
             WATCHDOG_SERVICE_NAME,
-            ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+            ServiceAccess::QUERY_CONFIG
+                | ServiceAccess::CHANGE_CONFIG
+                | ServiceAccess::START
+                | ServiceAccess::QUERY_STATUS,
+        ) {
+            Ok(service) => service,
+            Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(error).wrap_err("failed to open watchdog service for hardening repair");
+            }
+        };
+
+        let config = service
+            .query_config()
+            .wrap_err("failed to query watchdog service config")?;
+        if config.start_type != ServiceStartType::AutoStart {
+            let service_info = ServiceInfo {
+                name: OsString::from(WATCHDOG_SERVICE_NAME),
+                display_name: config.display_name,
+                service_type: config.service_type,
+                start_type: ServiceStartType::AutoStart,
+                error_control: config.error_control,
+                executable_path: config.executable_path,
+                launch_arguments: Vec::new(),
+                dependencies: config.dependencies,
+                account_name: config.account_name,
+                account_password: None,
+            };
+            service
+                .change_config(&service_info)
+                .wrap_err("failed to restore watchdog StartType to AutoStart")?;
+            info!("Repaired AceEngineWatchdog StartType back to AutoStart.");
+        }
+
+        let restart_action = ServiceAction {
+            action_type: ServiceActionType::Restart,
+            delay: SERVICE_RESTART_DELAY,
+        };
+        service
+            .update_failure_actions(ServiceFailureActions {
+                reset_period: ServiceFailureResetPeriod::After(SERVICE_FAILURE_RESET_PERIOD),
+                reboot_msg: None,
+                command: None,
+                actions: Some(vec![
+                    restart_action.clone(),
+                    restart_action.clone(),
+                    restart_action,
+                ]),
+            })
+            .wrap_err("failed to restore watchdog SCM failure actions")?;
+        service
+            .set_failure_actions_on_non_crash_failures(true)
+            .wrap_err("failed to restore watchdog non-crash failure flag")?;
+
+        apply_service_dacl(WATCHDOG_SERVICE_NAME)
+            .wrap_err("failed to restore watchdog service DACL")?;
+        Ok(())
+    }
+
+    /// Ensure the production watchdog remains under SCM supervision and keeps
+    /// its hardened configuration. The engine never launches a SYSTEM process
+    /// directly.
+    pub fn ensure_watchdog_service_running() -> Result<()> {
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .wrap_err("failed to connect to service control manager")?;
+
+        if in_service_mode()
+            && let Err(error) = repair_watchdog_service_hardening(&manager)
+        {
+            warn!("Failed to repair watchdog service hardening: {:#}", error);
+        }
+
+        let service = match manager.open_service(
+            WATCHDOG_SERVICE_NAME,
+            ServiceAccess::START | ServiceAccess::QUERY_STATUS | ServiceAccess::PAUSE_CONTINUE,
         ) {
             Ok(service) => service,
             Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
@@ -360,6 +546,13 @@ mod imp {
             .wrap_err("failed to query watchdog service status")?;
         match status.current_state {
             ServiceState::Running | ServiceState::StartPending => Ok(()),
+            ServiceState::Paused => {
+                service
+                    .resume()
+                    .wrap_err("failed to resume paused watchdog service")?;
+                info!("Resumed paused watchdog service through the SCM.");
+                Ok(())
+            }
             ServiceState::Stopped => match service.start(&[] as &[&std::ffi::OsStr]) {
                 Ok(()) => {
                     info!("Watchdog restarted by engine through the SCM.");
@@ -381,6 +574,87 @@ mod imp {
             },
             _ => Ok(()),
         }
+    }
+
+    /// Recover a watchdog service that SCM still reports as running/paused
+    /// while its IPC session stays silent (for example, suspended or wedged).
+    pub fn recover_hung_watchdog_service() -> Result<()> {
+        if !in_service_mode() {
+            return Ok(());
+        }
+
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .wrap_err("failed to connect to service control manager")?;
+
+        if let Err(error) = repair_watchdog_service_hardening(&manager) {
+            warn!(
+                "Failed to repair watchdog hardening before hung recovery: {:#}",
+                error
+            );
+        }
+
+        let service = match manager.open_service(
+            WATCHDOG_SERVICE_NAME,
+            ServiceAccess::START | ServiceAccess::QUERY_STATUS | ServiceAccess::PAUSE_CONTINUE,
+        ) {
+            Ok(service) => service,
+            Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
+                return Ok(());
+            }
+            Err(error) => return Err(error).wrap_err("failed to open watchdog service"),
+        };
+
+        let status = service
+            .query_status()
+            .wrap_err("failed to query watchdog service status")?;
+        match status.current_state {
+            ServiceState::Stopped => {
+                let _ = service.start(&[] as &[&std::ffi::OsStr]);
+                Ok(())
+            }
+            ServiceState::Paused => {
+                if service.resume().is_ok() {
+                    info!("Resumed paused watchdog service during hung recovery.");
+                    return Ok(());
+                }
+                if let Some(watchdog_pid) = status.process_id {
+                    terminate_watchdog_pid(watchdog_pid)?;
+                }
+                Ok(())
+            }
+            ServiceState::Running => {
+                let Some(watchdog_pid) = status.process_id else {
+                    return Ok(());
+                };
+                terminate_watchdog_pid(watchdog_pid)?;
+                info!(
+                    pid = watchdog_pid,
+                    "Terminated unresponsive watchdog service so SCM restarts it."
+                );
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn terminate_watchdog_pid(watchdog_pid: u32) -> Result<()> {
+        let process = unsafe {
+            // SAFETY: OpenProcess validates the PID reported by SCM and requests
+            // only PROCESS_TERMINATE.
+            OpenProcess(PROCESS_TERMINATE, false, watchdog_pid)
+        }
+        .wrap_err("failed to open unresponsive watchdog process")?;
+        let terminate_result = unsafe {
+            // SAFETY: `process` is the valid handle opened above.
+            TerminateProcess(process, 1)
+        };
+        let close_result = unsafe {
+            // SAFETY: `process` is closed immediately after TerminateProcess.
+            CloseHandle(process)
+        };
+        terminate_result.wrap_err("TerminateProcess(AceEngineWatchdog) failed")?;
+        close_result.wrap_err("CloseHandle(AceEngineWatchdog) failed")?;
+        Ok(())
     }
 
     // -------------------------------------------------------------------
@@ -919,10 +1193,23 @@ WantedBy=multi-user.target\n",
             );
         }
 
-        if String::from_utf8_lossy(&load_state.stdout).trim() == "not-found" {
+        let state_text = String::from_utf8_lossy(&load_state.stdout);
+        let state_trimmed = state_text.trim();
+        if state_trimmed == "not-found" {
             // Console/dev installations can legitimately omit the production
             // watchdog unit, matching the Windows missing-service behavior.
             return Ok(());
+        }
+        if state_trimmed == "masked" {
+            let unmask = systemctl(&["unmask", LINUX_WATCHDOG_SERVICE_NAME])?;
+            if !unmask.status.success() {
+                bail!(
+                    "failed to unmask {}: {}",
+                    LINUX_WATCHDOG_SERVICE_NAME,
+                    stderr_text(&unmask)
+                );
+            }
+            info!("Unmasked watchdog systemd unit.");
         }
 
         let active = systemctl(&["is-active", "--quiet", LINUX_WATCHDOG_SERVICE_NAME])?;
@@ -940,6 +1227,54 @@ WantedBy=multi-user.target\n",
         }
 
         info!("Watchdog restarted by engine through systemd.");
+        Ok(())
+    }
+
+    pub fn recover_hung_watchdog_service() -> Result<()> {
+        if !in_service_mode() {
+            return Ok(());
+        }
+
+        let load_state = systemctl(&[
+            "show",
+            "--property=LoadState",
+            "--value",
+            LINUX_WATCHDOG_SERVICE_NAME,
+        ])?;
+        if !load_state.status.success() {
+            bail!(
+                "failed to query {} load state: {}",
+                LINUX_WATCHDOG_SERVICE_NAME,
+                stderr_text(&load_state)
+            );
+        }
+
+        let state_text = String::from_utf8_lossy(&load_state.stdout);
+        let state_trimmed = state_text.trim();
+        if state_trimmed == "not-found" {
+            return Ok(());
+        }
+        if state_trimmed == "masked" {
+            let unmask = systemctl(&["unmask", LINUX_WATCHDOG_SERVICE_NAME])?;
+            if !unmask.status.success() {
+                bail!(
+                    "failed to unmask {}: {}",
+                    LINUX_WATCHDOG_SERVICE_NAME,
+                    stderr_text(&unmask)
+                );
+            }
+        }
+
+        let restart = systemctl(&["restart", LINUX_WATCHDOG_SERVICE_NAME])?;
+        if !restart.status.success() {
+            bail!(
+                "failed to restart unresponsive {}: {}",
+                LINUX_WATCHDOG_SERVICE_NAME,
+                stderr_text(&restart)
+            );
+        }
+
+        info!("Restarted unresponsive watchdog service through systemd.");
         Ok(())
     }
 
@@ -1003,17 +1338,28 @@ WantedBy=multi-user.target\n",
 #[cfg(target_os = "windows")]
 pub use imp::{
     GUARDIAN_ARG, ensure_watchdog_service_running, hide_important_files, in_service_mode,
-    install_service, report_service_stopped, restore_file_hide, run_guardian,
-    secure_certificate_directory, secure_service_data, secure_windows_capability_file,
-    set_file_hide, spawn_watchdog, try_run_as_service, uninstall_service,
+    install_service, recover_hung_watchdog_service, report_service_stopped, restore_file_hide,
+    run_guardian, secure_certificate_directory, secure_service_data,
+    secure_windows_capability_file, set_file_hide, spawn_watchdog, try_run_as_service,
+    uninstall_service,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux_imp::{
-    ensure_watchdog_service_running, in_service_mode, install_service, uninstall_service,
+    ensure_watchdog_service_running, in_service_mode, install_service,
+    recover_hung_watchdog_service, uninstall_service,
 };
 
 // Non-Windows stubs.
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn ensure_watchdog_service_running() -> Result<()> {
+    Ok(())
+}
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn recover_hung_watchdog_service() -> Result<()> {
+    Ok(())
+}
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn install_service() -> Result<()> {

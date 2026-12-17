@@ -110,7 +110,10 @@
           Account="NT AUTHORITY\SYSTEM"
           Interactive="no"
           Vital="yes">
-          <PermissionEx Sddl="D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCSWLO;;;BU)" />
+          <!-- Only LocalSystem gets full control (GA). Administrators can
+               inspect and start the service (CCLCSWRPLORC) but cannot disable,
+               stop, reconfigure, or delete it directly via SCM. -->
+          <PermissionEx Sddl="D:P(A;;GA;;;SY)(A;;CCLCSWRPLORC;;;BA)(A;;CCLCSWLO;;;BU)" />
           <ServiceConfig
             OnInstall="yes"
             OnReinstall="yes"
@@ -153,7 +156,7 @@
           Account="NT AUTHORITY\SYSTEM"
           Interactive="no"
           Vital="yes">
-          <PermissionEx Sddl="D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCSWLO;;;BU)" />
+          <PermissionEx Sddl="D:P(A;;GA;;;SY)(A;;CCLCSWRPLORC;;;BA)(A;;CCLCSWLO;;;BU)" />
           <ServiceConfig
             OnInstall="yes"
             OnReinstall="yes"
