@@ -71,6 +71,9 @@ use inspect::NoopInspector;
 use state::ProxyState;
 use upstream::Upstream;
 
+#[cfg(feature = "http3")]
+type Http3SniPolicy = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// A configured, ready-to-run proxy.
 ///
 /// Build one with [`MitmProxy::new`], attach inspectors, then [`run`](MitmProxy::run).
@@ -79,7 +82,7 @@ pub struct MitmProxy {
     inspectors: Inspectors,
     intercept_decider: Arc<dyn InterceptDecider>,
     #[cfg(feature = "http3")]
-    http3_sni_policy: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    http3_sni_policy: Option<Http3SniPolicy>,
 }
 
 impl MitmProxy {

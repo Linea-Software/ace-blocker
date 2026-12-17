@@ -7,15 +7,21 @@ const CSP_HEADER_NAME: &str = "content-security-policy";
 /// Generates a cryptographically secure nonce for CSP.
 /// The nonce is a base64-encoded random string of 32 bytes.
 pub fn generate_nonce() -> String {
-    let mut rng = rand::rng();
-    let bytes: Vec<u8> = (0..32).map(|_| rng.random::<u8>()).collect();
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
+    value
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
 fn add_source_token(value: &str, token: &str) -> String {
     let mut sources: Vec<&str> = value
         .split_whitespace()
-        .filter(|source| *source != "'none'")
+        .filter(|source| !source.eq_ignore_ascii_case("'none'"))
         .collect();
 
     if !sources.contains(&token) {
@@ -31,18 +37,18 @@ fn source_list_allows_unsafe_inline(value: &str) -> bool {
         .any(|source| source.eq_ignore_ascii_case("'unsafe-inline'"))
 }
 
-fn source_list_has_nonce_or_hash(value: &str) -> bool {
+fn source_list_disables_unsafe_inline(value: &str) -> bool {
     value.split_whitespace().any(|source| {
-        let source = source.to_ascii_lowercase();
-        source.starts_with("'nonce-")
-            || source.starts_with("'sha256-")
-            || source.starts_with("'sha384-")
-            || source.starts_with("'sha512-")
+        source.eq_ignore_ascii_case("'strict-dynamic'")
+            || starts_with_ignore_ascii_case(source, "'nonce-")
+            || starts_with_ignore_ascii_case(source, "'sha256-")
+            || starts_with_ignore_ascii_case(source, "'sha384-")
+            || starts_with_ignore_ascii_case(source, "'sha512-")
     })
 }
 
 fn unsafe_inline_must_be_preserved(value: &str) -> bool {
-    source_list_allows_unsafe_inline(value) && !source_list_has_nonce_or_hash(value)
+    source_list_allows_unsafe_inline(value) && !source_list_disables_unsafe_inline(value)
 }
 
 fn sandbox_directive_blocks_scripts(directive: &str) -> bool {
@@ -84,35 +90,34 @@ pub fn modify_csp_with_nonce(csp: &str, nonce: &str) -> String {
             continue;
         }
 
-        if let Some((name, value)) = directive.split_once(char::is_whitespace) {
-            let name = name.trim().to_lowercase();
-            let value = value.trim().to_string();
+        let (raw_name, raw_value) = match directive.split_once(char::is_whitespace) {
+            Some((name, value)) => (name.trim(), value.trim()),
+            None => (directive, ""),
+        };
+        let name = raw_name.to_ascii_lowercase();
+        let value = raw_value.to_string();
 
-            match name.as_str() {
-                "script-src" => {
-                    has_script_src = true;
-                    if unsafe_inline_must_be_preserved(&value) {
-                        directives.push((name, value));
-                    } else {
-                        directives.push((name, add_source_token(&value, &nonce_value)));
-                    }
-                }
-                "script-src-elem" => {
-                    if unsafe_inline_must_be_preserved(&value) {
-                        directives.push((name, value));
-                    } else {
-                        directives.push((name, add_source_token(&value, &nonce_value)));
-                    }
-                }
-                "default-src" => {
-                    default_src_value = Some(value.clone());
+        match name.as_str() {
+            "script-src" => {
+                has_script_src = true;
+                if unsafe_inline_must_be_preserved(&value) {
                     directives.push((name, value));
+                } else {
+                    directives.push((name, add_source_token(&value, &nonce_value)));
                 }
-                _ => directives.push((name, value)),
             }
-        } else {
-            let name = directive.to_lowercase();
-            directives.push((name, String::new()));
+            "script-src-elem" => {
+                if unsafe_inline_must_be_preserved(&value) {
+                    directives.push((name, value));
+                } else {
+                    directives.push((name, add_source_token(&value, &nonce_value)));
+                }
+            }
+            "default-src" => {
+                default_src_value = Some(value.clone());
+                directives.push((name, value));
+            }
+            _ => directives.push((name, value)),
         }
     }
 
@@ -163,7 +168,7 @@ pub fn csp_headers_block_script_injection(headers: &HeaderMap) -> bool {
         .any(|value| value.to_str().is_ok_and(csp_value_blocks_script_injection))
 }
 
-fn modify_csp_header_value_with_nonce(csp_header: &str, nonce: &str) -> String {
+pub(super) fn modify_csp_header_value_with_nonce(csp_header: &str, nonce: &str) -> String {
     csp_header
         .split(',')
         .map(|policy| modify_csp_with_nonce(policy.trim(), nonce))
@@ -359,5 +364,22 @@ mod tests {
         assert!(values[1].contains("script-src-elem https://cdn.example 'nonce-abc123'"));
         assert!(values[1].contains("sandbox"));
         assert!(!values[1].contains("sandbox allow-scripts"));
+    }
+
+    #[test]
+    fn test_modify_csp_handles_uppercase_none_empty_script_src_and_strict_dynamic() {
+        assert_eq!(
+            modify_csp_with_nonce("script-src 'NONE'", "abc123"),
+            "script-src 'nonce-abc123'"
+        );
+        assert_eq!(
+            modify_csp_with_nonce("script-src; img-src 'self'", "abc123"),
+            "script-src 'nonce-abc123'; img-src 'self'"
+        );
+        let strict = modify_csp_with_nonce(
+            "script-src 'self' 'unsafe-inline' 'strict-dynamic'",
+            "abc123",
+        );
+        assert!(strict.contains("'nonce-abc123'"));
     }
 }

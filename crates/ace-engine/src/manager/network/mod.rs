@@ -150,6 +150,15 @@ impl NetworkManager {
         self.db.clone()
     }
 
+    #[cfg(test)]
+    pub fn insert_safe_search_enforcement(
+        &mut self,
+        host: String,
+        enforcement: SafeSearchEnforcement,
+    ) {
+        self.safe_search_enforcements.insert(host, enforcement);
+    }
+
     pub fn get_account_manager(&self) -> &AccountManager {
         &self.account_manager
     }
@@ -254,11 +263,16 @@ impl NetworkManager {
             if !block.is_active(&now) {
                 continue;
             }
-            blocked |= block.blocks_connect_host(&host);
+            if !blocked {
+                blocked = block.blocks_connect_host(&host);
+            }
             if !inspect_request {
                 inspect_request = block.requires_request_inspection_for_host(&host);
             }
             safe_search_active |= block.is_safe_search_enabled();
+            if blocked && inspect_request && safe_search_active {
+                break;
+            }
         }
 
         let needs_safe_search =
@@ -303,8 +317,8 @@ impl NetworkManager {
             return None;
         }
 
-        let host = uri.host()?;
-        self.safe_search_enforcements.get(host).cloned()
+        let host = uri.host()?.trim_end_matches('.').to_ascii_lowercase();
+        self.safe_search_enforcements.get(&host).cloned()
     }
 
     fn load_site_packs(

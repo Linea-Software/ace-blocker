@@ -1,18 +1,46 @@
 //! Helpers shared by the HTTP/1.x+2 and HTTP/3 request pipelines.
 
-use http::header::{CONNECTION, HOST, HeaderMap, HeaderName, HeaderValue, UPGRADE};
+use std::net::{IpAddr, Ipv6Addr};
+
+use http::header::{
+    CONNECTION, HOST, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION,
+    TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
+};
 use http::uri::{Authority, Scheme};
 use http::{Request, Uri, Version};
 
 use crate::error::Result;
 
-/// Render `host[:port]`, omitting the port when it is the scheme default.
+const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
+const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
+const ALT_SVC: HeaderName = HeaderName::from_static("alt-svc");
+
+/// Strip brackets from an IPv6 authority literal (`[::1]` -> `::1`), leaving
+/// hostnames and IPv4 addresses unchanged.
+pub fn strip_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Normalize a host or IP literal for cache keys and certificate issuance:
+/// strip IPv6 brackets, drop trailing DNS root dots, and ASCII-lowercase.
+pub fn normalize_host(host: &str) -> String {
+    strip_brackets(host)
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// Render `host[:port]`, omitting the port when it is the scheme default and
+/// bracketing bare IPv6 literals so the result is always a valid HTTP authority.
 pub fn authority_display(host: &str, port: u16, secure: bool) -> String {
     let default = if secure { 443 } else { 80 };
-    if port == default {
-        host.to_string()
-    } else {
-        format!("{host}:{port}")
+    let needs_brackets = !host.starts_with('[') && host.parse::<Ipv6Addr>().is_ok();
+    match (needs_brackets, port == default) {
+        (true, true) => format!("[{host}]"),
+        (true, false) => format!("[{host}]:{port}"),
+        (false, true) => host.to_string(),
+        (false, false) => format!("{host}:{port}"),
     }
 }
 
@@ -68,13 +96,11 @@ pub fn ensure_host_header<B>(req: &mut Request<B>, host: &str, port: u16, secure
 
 /// True when `host` is a literal IPv4 or IPv6 address.
 pub fn is_ip_literal(host: &str) -> bool {
-    host.trim_matches(['[', ']'])
-        .parse::<std::net::IpAddr>()
-        .is_ok()
+    strip_brackets(host).parse::<IpAddr>().is_ok()
 }
 
 /// Strip a `:port` suffix from a `host[:port]` string (e.g. a `Host` header
-/// value), leaving bracketed IPv6 literals intact.
+/// value), leaving bracketed and bare IPv6 literals intact.
 pub fn strip_port(host_port: &str) -> &str {
     if let Some(rest) = host_port.strip_prefix('[') {
         return match rest.find(']') {
@@ -82,13 +108,25 @@ pub fn strip_port(host_port: &str) -> &str {
             None => host_port,
         };
     }
+    if host_port.parse::<Ipv6Addr>().is_ok() {
+        return host_port;
+    }
     match host_port.rfind(':') {
-        Some(idx) => &host_port[..idx],
-        None => host_port,
+        Some(idx)
+            if host_port[idx + 1..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit()) =>
+        {
+            &host_port[..idx]
+        }
+        _ => host_port,
     }
 }
 
 fn connection_header_names(headers: &HeaderMap) -> Vec<HeaderName> {
+    if !headers.contains_key(CONNECTION) {
+        return Vec::new();
+    }
     headers
         .get_all(CONNECTION)
         .iter()
@@ -103,23 +141,23 @@ pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
     for name in connection_header_names(headers) {
         headers.remove(name);
     }
-    const HOP: &[&str] = &[
-        "connection",
-        "proxy-connection",
-        "keep-alive",
-        "transfer-encoding",
-        "te",
-        "trailer",
-        "upgrade",
-        "proxy-authenticate",
-        "proxy-authorization",
+    static HOP: [HeaderName; 10] = [
+        CONNECTION,
+        PROXY_CONNECTION,
+        KEEP_ALIVE,
+        TRANSFER_ENCODING,
+        TE,
+        TRAILER,
+        UPGRADE,
+        PROXY_AUTHENTICATE,
+        PROXY_AUTHORIZATION,
         // `alt-svc` would tell clients to retry over QUIC/H3 on a path that is
         // not available through the proxy (UDP is dropped upstream, forcing a
         // TCP fallback), so it must not be forwarded.
-        "alt-svc",
+        ALT_SVC,
     ];
-    for name in HOP {
-        headers.remove(*name);
+    for name in &HOP {
+        headers.remove(name);
     }
 }
 
@@ -132,18 +170,18 @@ pub fn strip_hop_by_hop_for_upgrade(headers: &mut HeaderMap) {
         }
     }
 
-    const HOP: &[&str] = &[
-        "proxy-connection",
-        "keep-alive",
-        "transfer-encoding",
-        "te",
-        "trailer",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "alt-svc",
+    static HOP: [HeaderName; 8] = [
+        PROXY_CONNECTION,
+        KEEP_ALIVE,
+        TRANSFER_ENCODING,
+        TE,
+        TRAILER,
+        PROXY_AUTHENTICATE,
+        PROXY_AUTHORIZATION,
+        ALT_SVC,
     ];
-    for name in HOP {
-        headers.remove(*name);
+    for name in &HOP {
+        headers.remove(name);
     }
 
     if headers.contains_key(UPGRADE) {
@@ -282,6 +320,14 @@ mod tests {
     fn strip_port_keeps_bracketed_ipv6() {
         assert_eq!(strip_port("[::1]:8080"), "[::1]");
         assert_eq!(strip_port("[::1]"), "[::1]");
+        assert_eq!(strip_port("2001:db8::1"), "2001:db8::1");
+    }
+
+    #[test]
+    fn authority_brackets_bare_ipv6() {
+        assert_eq!(authority_display("::1", 443, true), "[::1]");
+        assert_eq!(authority_display("::1", 8443, true), "[::1]:8443");
+        assert_eq!(authority_display("[::1]", 8443, true), "[::1]:8443");
     }
 
     // ---- ensure_host_header ----

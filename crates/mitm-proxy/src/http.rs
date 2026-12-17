@@ -39,6 +39,7 @@ use crate::inspect::{
     ResponseBodyMode,
 };
 use crate::state::SharedState;
+use crate::upstream;
 use crate::util::{
     absolute_uri, authority_display, ensure_host_header, is_ip_literal, snapshot_request_head,
     strip_hop_by_hop, strip_hop_by_hop_for_upgrade, strip_port,
@@ -53,6 +54,8 @@ type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 // leaving enough headroom for header-heavy applications such as ChatGPT.
 const CLIENT_HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
 const MAX_BUFFERED_REQUEST_BODY: usize = 16 * 1024 * 1024;
+const MAX_BUFFERED_RESPONSE_BODY: usize = 32 * 1024 * 1024;
+const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TUNNEL_POLICY_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Keep the policy future independently polled from connection I/O. Waiting
@@ -515,9 +518,9 @@ where
     ));
     let acceptor = TlsAcceptor::from(Arc::new(server_tls));
     debug!(client = %peer, authority = %policy_authority, "starting client TLS handshake");
-    let tls = acceptor
-        .accept(io)
+    let tls = tokio::time::timeout(CLIENT_HANDSHAKE_TIMEOUT, acceptor.accept(io))
         .await
+        .map_err(|_| ProxyError::ClientHandshake("client TLS handshake timed out".into()))?
         .map_err(|error| ProxyError::ClientHandshake(error.to_string()))?;
 
     // ALPN tells us which HTTP version the client negotiated inside the tunnel.
@@ -561,6 +564,7 @@ where
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http2()
+        .adaptive_window(true)
         .max_header_list_size(CLIENT_HTTP2_MAX_HEADER_LIST_SIZE)
         .enable_connect_protocol();
 
@@ -589,23 +593,13 @@ async fn opaque_tunnel<I>(
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    // HTTP Authority::host() retains the brackets around IPv6 literals.
-    // Passing "[::1]" as a hostname to getaddrinfo fails even when ::1 is
-    // reachable; connect to the parsed socket address instead.
-    let upstream_connection = if let Some(ipv6) = host
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-        .and_then(|value| value.parse::<std::net::Ipv6Addr>().ok())
-    {
-        TcpStream::connect(SocketAddr::new(ipv6.into(), port)).await
-    } else {
-        TcpStream::connect((host, port)).await
-    };
-    let mut upstream = upstream_connection.map_err(|source| ProxyError::Upstream {
-        authority: authority.to_string(),
-        source: eyre::eyre!(source),
-    })?;
-    upstream.set_nodelay(true).ok();
+    let mut upstream =
+        upstream::connect_tcp_with_timeout(host, port, upstream::UPSTREAM_CONNECT_TIMEOUT)
+            .await
+            .map_err(|source| ProxyError::Upstream {
+                authority: authority.to_string(),
+                source: eyre::eyre!(source),
+            })?;
 
     let mut client = io;
     let relay = tokio::io::copy_bidirectional(&mut client, &mut upstream);
@@ -705,6 +699,7 @@ async fn relay(
     };
 
     let (mut parts, body) = req.into_parts();
+    let original_abs_uri = abs_uri.clone();
     parts.uri = abs_uri;
     let mut request_head = Request::from_parts(parts, Bytes::new());
 
@@ -727,6 +722,12 @@ async fn relay(
 
     let (head_snapshot, upstream_resp) = match body_mode {
         RequestBodyMode::Stream => {
+            let (target_secure, target_host, target_port) =
+                if destination.is_some() || req_head.uri == original_abs_uri {
+                    (secure, upstream_host.clone(), port)
+                } else {
+                    effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
+                };
             let head_snapshot = snapshot_request_head(&req_head);
             let mut ureq = Request::from_parts(req_head, body);
             if is_upgrade {
@@ -734,26 +735,26 @@ async fn relay(
             } else {
                 strip_hop_by_hop(ureq.headers_mut());
             }
-            ensure_host_header(&mut ureq, &upstream_host, port, secure);
+            ensure_host_header(&mut ureq, &target_host, target_port, target_secure);
 
             let sent = match destination {
                 Some(address) => {
                     state
                         .upstream
-                        .send_plaintext_to(&upstream_host, address, ureq)
+                        .send_plaintext_to(&target_host, address, ureq)
                         .await
                 }
                 None => {
                     state
                         .upstream
-                        .send(secure, &upstream_host, port, ureq)
+                        .send(target_secure, &target_host, target_port, ureq)
                         .await
                 }
             };
             let upstream_resp = match sent {
                 Ok(resp) => resp,
                 Err(error) => {
-                    warn!("upstream {upstream_host}:{port} failed: {error:#}");
+                    warn!("upstream {target_host}:{target_port} failed: {error:#}");
                     return simple(StatusCode::BAD_GATEWAY, "upstream request failed");
                 }
             };
@@ -790,6 +791,12 @@ async fn relay(
             }
 
             let (req_head, req_body) = buffered.into_parts();
+            let (target_secure, target_host, target_port) =
+                if destination.is_some() || req_head.uri == original_abs_uri {
+                    (secure, upstream_host.clone(), port)
+                } else {
+                    effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
+                };
             let head_snapshot = snapshot_request_head(&req_head);
             let mut ureq = Request::from_parts(req_head, Full::new(req_body));
             if is_upgrade {
@@ -797,26 +804,26 @@ async fn relay(
             } else {
                 strip_hop_by_hop(ureq.headers_mut());
             }
-            ensure_host_header(&mut ureq, &upstream_host, port, secure);
+            ensure_host_header(&mut ureq, &target_host, target_port, target_secure);
 
             let sent = match destination {
                 Some(address) => {
                     state
                         .upstream
-                        .send_plaintext_to(&upstream_host, address, ureq)
+                        .send_plaintext_to(&target_host, address, ureq)
                         .await
                 }
                 None => {
                     state
                         .upstream
-                        .send(secure, &upstream_host, port, ureq)
+                        .send(target_secure, &target_host, target_port, ureq)
                         .await
                 }
             };
             let upstream_resp = match sent {
                 Ok(resp) => resp,
                 Err(error) => {
-                    warn!("upstream {upstream_host}:{port} failed: {error:#}");
+                    warn!("upstream {target_host}:{target_port} failed: {error:#}");
                     return simple(StatusCode::BAD_GATEWAY, "upstream request failed");
                 }
             };
@@ -830,6 +837,29 @@ async fn relay(
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+fn effective_upstream_target(
+    uri: &http::Uri,
+    default_secure: bool,
+    default_host: &str,
+    default_port: u16,
+) -> (bool, String, u16) {
+    let secure = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => false,
+        _ => default_secure,
+    };
+    let host = uri
+        .host()
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_host.to_owned());
+    let port = if uri.authority().is_some() {
+        uri.port_u16().unwrap_or(if secure { 443 } else { 80 })
+    } else {
+        default_port
+    };
+    (secure, host, port)
+}
 
 fn is_http1_upgrade_request<B>(req: &Request<B>) -> bool {
     if req.version() != http::Version::HTTP_11 || !req.headers().contains_key(http::header::UPGRADE)
@@ -857,6 +887,7 @@ async fn relay_extended_connect(
     let client_upgrade = hyper::upgrade::on(&mut req);
     let (mut parts, _) = req.into_parts();
     let extended_protocol = parts.extensions.get::<hyper::ext::Protocol>().cloned();
+    let original_abs_uri = abs_uri.clone();
     parts.uri = abs_uri;
 
     // Inspect the handshake before accepting an upgraded stream.
@@ -864,31 +895,52 @@ async fn relay_extended_connect(
     match state
         .inspectors
         .request
-        .inspect_request(&meta, &mut buffered_head)
+        .inspect_request_head(&meta, &mut buffered_head)
         .await
     {
         RequestAction::Continue => {}
         RequestAction::Respond(resp) => return into_full(resp),
+    }
+    if state
+        .inspectors
+        .request
+        .request_body_mode(&meta, &buffered_head)
+        == RequestBodyMode::Buffer
+    {
+        match state
+            .inspectors
+            .request
+            .inspect_request(&meta, &mut buffered_head)
+            .await
+        {
+            RequestAction::Continue => {}
+            RequestAction::Respond(resp) => return into_full(resp),
+        }
     }
 
     let (mut req_head, _) = buffered_head.into_parts();
     if let Some(protocol) = extended_protocol {
         req_head.extensions.insert(protocol);
     }
+    let (target_secure, target_host, target_port) = if req_head.uri == original_abs_uri {
+        (secure, upstream_host, port)
+    } else {
+        effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
+    };
     let head_snapshot = snapshot_request_head(&req_head);
 
     let mut ureq = Request::from_parts(req_head, Full::new(Bytes::new()));
     strip_hop_by_hop(ureq.headers_mut());
-    ensure_host_header(&mut ureq, &upstream_host, port, secure);
+    ensure_host_header(&mut ureq, &target_host, target_port, target_secure);
 
     let upstream_resp = match state
         .upstream
-        .send(secure, &upstream_host, port, ureq)
+        .send(target_secure, &target_host, target_port, ureq)
         .await
     {
         Ok(resp) => resp,
         Err(error) => {
-            warn!("extended CONNECT upstream {upstream_host}:{port} failed: {error:#}");
+            warn!("extended CONNECT upstream {target_host}:{target_port} failed: {error:#}");
             return simple(StatusCode::BAD_GATEWAY, "upstream extended CONNECT failed");
         }
     };
@@ -981,9 +1033,26 @@ async fn finish_upstream_response(
             Response::from_parts(parts, streaming_body(body))
         }
         ResponseBodyMode::Buffer => {
-            let body = match body.collect().await {
+            let body = match Limited::new(body, MAX_BUFFERED_RESPONSE_BODY)
+                .collect()
+                .await
+            {
                 Ok(body) => body.to_bytes(),
                 Err(error) => {
+                    if error
+                        .downcast_ref::<http_body_util::LengthLimitError>()
+                        .is_some()
+                    {
+                        warn!(
+                            authority = %meta.authority,
+                            limit = MAX_BUFFERED_RESPONSE_BODY,
+                            "buffered upstream response exceeded safety limit"
+                        );
+                        return simple(
+                            StatusCode::BAD_GATEWAY,
+                            "upstream response body too large to buffer",
+                        );
+                    }
                     warn!("reading upstream response body failed: {error}");
                     return simple(StatusCode::BAD_GATEWAY, "reading upstream response failed");
                 }

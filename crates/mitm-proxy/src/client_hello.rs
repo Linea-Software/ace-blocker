@@ -31,6 +31,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for PrefixedIo<S> {
             let length = remaining.len().min(buf.remaining());
             buf.put_slice(&remaining[..length]);
             self.cursor += length;
+            if self.cursor >= self.prefix.len() {
+                // Release the peek buffer as soon as it has been drained so
+                // long-lived tunnels do not retain up to 64 KiB of dead memory.
+                self.prefix = Vec::new();
+                self.cursor = 0;
+            }
             Poll::Ready(Ok(()))
         } else {
             Pin::new(&mut self.inner).poll_read(context, buf)
@@ -63,7 +69,7 @@ pub(super) async fn recover_sni<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: S,
 ) -> io::Result<(PrefixedIo<S>, String)> {
     let mut acceptor = Acceptor::default();
-    let mut prefix = Vec::new();
+    let mut prefix = Vec::with_capacity(2048);
     let server_name = tokio::time::timeout(CLIENT_HELLO_TIMEOUT, async {
         loop {
             if prefix.len() >= MAX_CLIENT_HELLO_BYTES {

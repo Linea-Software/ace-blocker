@@ -4,7 +4,7 @@
 use dom_query::Document;
 use tracing::info;
 
-use crate::service::proxy::csp::modify_csp_with_nonce;
+use crate::service::proxy::csp::modify_csp_header_value_with_nonce;
 
 // Remove injected script tags after execution so their payload is not left
 // in the DOM. The microtask runs after the current script body finishes.
@@ -33,7 +33,7 @@ fn modify_meta_csp_with_nonce(doc: &Document, nonce: &str) {
         let Some(content) = meta_tag.attr("content") else {
             continue;
         };
-        let modified = modify_csp_with_nonce(content.as_ref(), nonce);
+        let modified = modify_csp_header_value_with_nonce(content.as_ref(), nonce);
         meta_tag.set_attr("content", &modified);
     }
 }
@@ -72,9 +72,10 @@ pub fn inject_scripts_with_nonce(
     let doc = Document::from(html_content);
     modify_meta_csp_with_nonce(&doc, nonce);
 
+    let head = doc.select("head");
     for script in scripts {
         let wrapped_script = injected_script_tag(nonce, "script", script);
-        doc.select("head").append_html(wrapped_script);
+        head.append_html(wrapped_script);
     }
 
     doc.html().to_string()

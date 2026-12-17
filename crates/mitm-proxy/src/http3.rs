@@ -20,18 +20,21 @@ use std::sync::Arc;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::{Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use tracing::{debug, info, warn};
 
 use crate::error::Result;
-use crate::inspect::{ConnMeta, Protocol, RequestAction, ResponseBodyMode};
+use crate::inspect::{ConnMeta, Protocol, RequestAction, RequestBodyMode, ResponseBodyMode};
 use crate::state::SharedState;
-use crate::util::{absolute_uri, ensure_host_header, snapshot_request_head, strip_hop_by_hop};
+use crate::util::{
+    absolute_uri, authority_display, ensure_host_header, snapshot_request_head, strip_hop_by_hop,
+};
 
 /// The h3 request stream type over a quinn connection, carrying `Bytes` bodies.
 type H3Stream = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
 type SniPolicy = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 const MAX_BUFFERED_REQUEST_BODY: usize = 16 * 1024 * 1024;
+const MAX_BUFFERED_RESPONSE_BODY: usize = 32 * 1024 * 1024;
 
 /// Bind the QUIC endpoint and serve HTTP/3 until the process exits.
 pub async fn serve(state: SharedState, addr: SocketAddr, policy: Option<SniPolicy>) -> Result<()> {
@@ -130,11 +133,41 @@ async fn handle_request(
         )
         .await;
     }
-    let authority = if port == 443 {
-        host.clone()
-    } else {
-        format!("{host}:{port}")
+    let authority = authority_display(&host, port, true);
+
+    let meta = ConnMeta {
+        client_addr: peer,
+        protocol: Protocol::Http3,
+        is_tls: true,
+        authority,
     };
+
+    // Rebuild an absolute target URI to match TCP path behaviour inside the
+    // tunnel — origin-form URIs from HTTP/3 pseudo-headers may lack
+    // scheme/authority depending on the h3 library version.
+    let abs_uri = absolute_uri(&parts.uri, &host, port, true)
+        .map_err(|error| eyre::eyre!("bad h3 request URI: {error}"))?;
+    let original_abs_uri = abs_uri.clone();
+    let mut parts = parts;
+    parts.uri = abs_uri;
+
+    // Inspect request metadata before draining the QUIC request body so blocked
+    // requests fail immediately without buffering megabytes of upload payload.
+    let mut request_head = Request::from_parts(parts, Bytes::new());
+    match state
+        .inspectors
+        .request
+        .inspect_request_head(&meta, &mut request_head)
+        .await
+    {
+        RequestAction::Continue => {}
+        RequestAction::Respond(resp) => return send_response(&mut stream, resp).await,
+    }
+
+    let body_mode = state
+        .inspectors
+        .request
+        .request_body_mode(&meta, &request_head);
 
     // Drain the request body from the QUIC stream.
     let mut body = BytesMut::new();
@@ -155,47 +188,52 @@ async fn handle_request(
     }
     let body = body.freeze();
 
-    let meta = ConnMeta {
-        client_addr: peer,
-        protocol: Protocol::Http3,
-        is_tls: true,
-        authority,
-    };
+    let (req_head, _) = request_head.into_parts();
+    let mut buffered = Request::from_parts(req_head, body);
 
-    let mut buffered = Request::from_parts(parts, body);
-
-    // Rebuild an absolute target URI to match TCP path behaviour inside the
-    // tunnel — origin-form URIs from HTTP/3 pseudo-headers may lack
-    // scheme/authority depending on the h3 library version.
-    let abs_uri = absolute_uri(buffered.uri(), &host, port, true)
-        .map_err(|error| eyre::eyre!("bad h3 request URI: {error}"))?;
-    let (mut new_parts, new_body) = buffered.into_parts();
-    new_parts.uri = abs_uri;
-    buffered = Request::from_parts(new_parts, new_body);
-
-    // --- request inspect hook -------------------------------------------
-    match state
-        .inspectors
-        .request
-        .inspect_request(&meta, &mut buffered)
-        .await
-    {
-        RequestAction::Continue => {}
-        RequestAction::Respond(resp) => return send_response(&mut stream, resp).await,
+    if body_mode == RequestBodyMode::Buffer {
+        match state
+            .inspectors
+            .request
+            .inspect_request(&meta, &mut buffered)
+            .await
+        {
+            RequestAction::Continue => {}
+            RequestAction::Respond(resp) => return send_response(&mut stream, resp).await,
+        }
     }
 
     // Build the upstream call (always HTTPS from an intercepted h3 request).
     let (req_head, req_body) = buffered.into_parts();
+    let (target_host, target_port) = if req_head.uri == original_abs_uri {
+        (host.clone(), port)
+    } else {
+        let target_host = req_head
+            .uri
+            .host()
+            .map(str::to_owned)
+            .unwrap_or_else(|| host.clone());
+        let target_port = if req_head.uri.authority().is_some() {
+            req_head.uri.port_u16().unwrap_or(443)
+        } else {
+            port
+        };
+        (target_host, target_port)
+    };
     let head_snapshot = snapshot_request_head(&req_head);
     let mut ureq = Request::from_parts(req_head, Full::new(req_body));
     strip_hop_by_hop(ureq.headers_mut());
-    ensure_host_header(&mut ureq, &host, port, true);
+    ensure_host_header(&mut ureq, &target_host, target_port, true);
 
     // --- forward upstream -----------------------------------------------
-    let upstream_resp = match state.upstream.send(true, &host, port, ureq).await {
+    let upstream_resp = match state
+        .upstream
+        .send(true, &target_host, target_port, ureq)
+        .await
+    {
         Ok(resp) => resp,
         Err(error) => {
-            warn!("h3 upstream {host}:{port} failed: {error:#}");
+            warn!("h3 upstream {target_host}:{target_port} failed: {error:#}");
             return respond_error(&mut stream, StatusCode::BAD_GATEWAY, "upstream failed").await;
         }
     };
@@ -219,11 +257,31 @@ async fn handle_request(
             send_streaming_response(&mut stream, Response::from_parts(parts, body)).await
         }
         ResponseBodyMode::Buffer => {
-            let body = body
+            let body = match Limited::new(body, MAX_BUFFERED_RESPONSE_BODY)
                 .collect()
                 .await
-                .map_err(|error| eyre::eyre!("reading upstream h3 response body: {error}"))?
-                .to_bytes();
+            {
+                Ok(body) => body.to_bytes(),
+                Err(error) => {
+                    if error
+                        .downcast_ref::<http_body_util::LengthLimitError>()
+                        .is_some()
+                    {
+                        warn!(
+                            authority = %meta.authority,
+                            limit = MAX_BUFFERED_RESPONSE_BODY,
+                            "buffered upstream h3 response exceeded safety limit"
+                        );
+                        return respond_error(
+                            &mut stream,
+                            StatusCode::BAD_GATEWAY,
+                            "upstream response body too large to buffer",
+                        )
+                        .await;
+                    }
+                    return Err(eyre::eyre!("reading upstream h3 response body: {error}"));
+                }
+            };
             let mut buffered_resp = Response::from_parts(parts, body);
             state
                 .inspectors
@@ -242,7 +300,6 @@ async fn send_streaming_response(
 ) -> Result<()> {
     let (mut parts, mut body) = resp.into_parts();
     strip_hop_by_hop(&mut parts.headers);
-    parts.headers.remove(http::header::ALT_SVC);
 
     let head = Response::from_parts(parts, ());
     stream
@@ -281,9 +338,6 @@ async fn send_response(stream: &mut H3Stream, resp: Response<Bytes>) -> Result<(
     // HTTP/3 frames the body by stream length; drop HTTP/1-style framing hints.
     parts.headers.remove(http::header::CONTENT_LENGTH);
     parts.headers.remove(http::header::TRANSFER_ENCODING);
-    // Do not advertise arbitrary upstream H3 endpoints: Ace owns the
-    // QUIC admission and routing decision, not origin Alt-Svc hints.
-    parts.headers.remove(http::header::ALT_SVC);
 
     let head = Response::from_parts(parts, ());
     stream

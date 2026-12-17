@@ -5,9 +5,10 @@
 //! dedicated connections because they turn the request body into a long-lived
 //! protocol stream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::task::Poll;
@@ -29,6 +30,7 @@ use tokio_rustls::client::TlsStream;
 use tracing::debug;
 
 use crate::error::{ProxyError, Result};
+use crate::util::{authority_display, normalize_host, strip_brackets};
 
 type BoxError = Box<dyn Error + Send + Sync>;
 type UpstreamBody = UnsyncBoxBody<Bytes, BoxError>;
@@ -40,6 +42,16 @@ type H2Sender = hyper::client::conn::http2::SendRequest<UpstreamBody>;
 // cache substantially smaller to preserve descriptor headroom on Linux.
 const MAX_CACHED_ORIGINS: usize = 1024;
 const MAX_CACHED_CONNECTION_ORIGINS: usize = 128;
+pub(crate) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const UPSTREAM_TLS_TIMEOUT: Duration = Duration::from_secs(15);
+const CLIENT_CERT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+enum AlpnMode {
+    Default,
+    Http1Only,
+    Http2Only,
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct OriginKey {
@@ -50,7 +62,7 @@ struct OriginKey {
 impl OriginKey {
     fn new(host: &str, port: u16) -> Self {
         Self {
-            host: host.trim_end_matches('.').to_ascii_lowercase(),
+            host: normalize_host(host),
             port,
         }
     }
@@ -74,54 +86,166 @@ impl OriginSlot {
     }
 }
 
+struct BoundedSlotCache<V> {
+    slots: HashMap<OriginKey, Arc<V>>,
+    insertion_order: VecDeque<OriginKey>,
+    capacity: usize,
+}
+
+impl<V> BoundedSlotCache<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            slots: HashMap::new(),
+            insertion_order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn get_or_insert_with(&mut self, key: OriginKey, create: impl FnOnce() -> V) -> Arc<V> {
+        if let Some(existing) = self.slots.get(&key) {
+            return existing.clone();
+        }
+        if self.slots.len() >= self.capacity {
+            while let Some(oldest) = self.insertion_order.pop_front() {
+                if self.slots.remove(&oldest).is_some() {
+                    break;
+                }
+            }
+        }
+        let slot = Arc::new(create());
+        self.insertion_order.push_back(key.clone());
+        self.slots.insert(key, slot.clone());
+        slot
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+}
+
+/// Connect TCP to `host:port` with a bounded timeout, properly handling
+/// bracketed IPv6 literals (`[::1]`) that `getaddrinfo` would otherwise reject.
+pub(crate) async fn connect_tcp_with_timeout(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
+    let bare_host = strip_brackets(host);
+    let connect_future = async {
+        if let Ok(ip) = bare_host.parse::<IpAddr>() {
+            TcpStream::connect(SocketAddr::new(ip, port)).await
+        } else {
+            TcpStream::connect((bare_host, port)).await
+        }
+    };
+    let tcp = tokio::time::timeout(timeout, connect_future)
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "tcp connect timed out")
+        })??;
+    tcp.set_nodelay(true).ok();
+    Ok(tcp)
+}
+
+fn tls_config_with_alpn(base: &ClientConfig, alpn: &[&[u8]]) -> Arc<ClientConfig> {
+    let mut config = base.clone();
+    config.alpn_protocols = alpn.iter().map(|value| value.to_vec()).collect();
+    Arc::new(config)
+}
+
 /// Opens connections to upstream origins and relays requests without
 /// aggregating their response bodies.
 #[derive(Clone)]
 pub struct Upstream {
     tls: Arc<ClientConfig>,
-    origins: Arc<StdMutex<HashMap<OriginKey, Arc<OriginSlot>>>>,
-    client_auth_required: Arc<StdMutex<HashMap<OriginKey, bool>>>,
+    tls_h1: Arc<ClientConfig>,
+    tls_h2: Arc<ClientConfig>,
+    origins: Arc<StdMutex<BoundedSlotCache<OriginSlot>>>,
+    client_auth_required: Arc<StdMutex<BoundedSlotCache<AsyncMutex<Option<bool>>>>>,
 }
 
 impl Upstream {
     pub fn new(tls: Arc<ClientConfig>) -> Self {
+        let tls_h1 = tls_config_with_alpn(&tls, &[b"http/1.1"]);
+        let tls_h2 = tls_config_with_alpn(&tls, &[b"h2"]);
         Self {
             tls,
-            origins: Arc::new(StdMutex::new(HashMap::new())),
-            client_auth_required: Arc::new(StdMutex::new(HashMap::new())),
+            tls_h1,
+            tls_h2,
+            origins: Arc::new(StdMutex::new(BoundedSlotCache::new(
+                MAX_CACHED_CONNECTION_ORIGINS,
+            ))),
+            client_auth_required: Arc::new(StdMutex::new(BoundedSlotCache::new(
+                MAX_CACHED_ORIGINS,
+            ))),
         }
     }
 
-    /// Probe whether the origin requires a TLS client certificate. The result is
-    /// cached per origin so normal intercepted browsing pays at most one extra
-    /// handshake. Only an explicit TLS certificate-required alert selects the
-    /// opaque compatibility path; unrelated connection failures remain ordinary
-    /// upstream failures.
+    /// Probe whether the origin requires a TLS client certificate. Concurrent
+    /// probes for the same origin are deduplicated per origin. When a probe
+    /// succeeds without requiring a client certificate, the live handshake is
+    /// reused to seed the origin's HTTP/2 pool or protocol hint, avoiding a
+    /// duplicate TCP+TLS round trip on the first request.
     pub async fn requires_client_certificate(&self, host: &str, port: u16) -> bool {
-        let key = OriginKey::new(host, port);
-        if let Some(required) = self
+        let probe_slot = self
             .client_auth_required
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
-            .copied()
-        {
+            .get_or_insert_with(OriginKey::new(host, port), || AsyncMutex::new(None));
+        let mut cached = probe_slot.lock().await;
+        if let Some(required) = *cached {
             return required;
         }
 
-        let tcp = match TcpStream::connect((host, port)).await {
+        let tcp = match connect_tcp_with_timeout(host, port, CLIENT_CERT_PROBE_TIMEOUT).await {
             Ok(tcp) => tcp,
             Err(_) => return false,
         };
-        let server_name = match ServerName::try_from(host.to_string()) {
+        let bare_host = strip_brackets(host);
+        let server_name = match ServerName::try_from(bare_host.to_owned()) {
             Ok(server_name) => server_name,
             Err(_) => return false,
         };
         let connector = TlsConnector::from(self.tls.clone());
 
-        let required = match connector.connect(server_name, tcp).await {
-            Ok(_) => false,
-            Err(error)
+        let handshake = tokio::time::timeout(
+            CLIENT_CERT_PROBE_TIMEOUT,
+            connector.connect(server_name, tcp),
+        )
+        .await;
+
+        match handshake {
+            Ok(Ok(tls)) => {
+                *cached = Some(false);
+                drop(cached);
+
+                // Opportunistically seed the origin protocol/H2 pool from the
+                // completed TLS session so the browser's first request skips a
+                // second TCP+TLS handshake.
+                let origin_slot = self.origin_slot(host, port);
+                if let Ok(mut protocol) = origin_slot.protocol.try_lock()
+                    && matches!(*protocol, OriginProtocol::Unknown)
+                {
+                    if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
+                        let authority = authority_display(host, port, true);
+                        if let Ok(sender) = self
+                            .open_h2_sender(TokioIo::new(tls), &authority, false)
+                            .await
+                        {
+                            *protocol = OriginProtocol::Http2(sender);
+                            debug!(
+                                authority = %authority,
+                                "seeded upstream HTTP/2 connection from client-cert probe"
+                            );
+                        }
+                    } else {
+                        *protocol = OriginProtocol::Http1;
+                    }
+                }
+                false
+            }
+            Ok(Err(error))
                 if error
                     .get_ref()
                     .and_then(|source| source.downcast_ref::<rustls::Error>())
@@ -134,22 +258,11 @@ impl Upstream {
                         )
                     }) =>
             {
+                *cached = Some(true);
                 true
             }
-            Err(_) => return false,
-        };
-
-        let mut cache = self
-            .client_auth_required
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !cache.contains_key(&key) && cache.len() >= MAX_CACHED_ORIGINS {
-            if let Some(oldest) = cache.keys().next().cloned() {
-                cache.remove(&oldest);
-            }
+            _ => false,
         }
-        cache.insert(key, required);
-        required
     }
 
     /// Send `req` to `host:port`, using TLS when `secure` is set. The response
@@ -226,14 +339,14 @@ impl Upstream {
         if secure {
             if requires_h1_upgrade {
                 let tls = self
-                    .connect_tls(host, port, &authority, Some(&[b"http/1.1"]))
+                    .connect_tls(host, port, &authority, AlpnMode::Http1Only)
                     .await?;
                 return self.send_h1(TokioIo::new(tls), &authority, req).await;
             }
 
             if requires_h2 {
                 let tls = self
-                    .connect_tls(host, port, &authority, Some(&[b"h2"]))
+                    .connect_tls(host, port, &authority, AlpnMode::Http2Only)
                     .await?;
                 if tls.get_ref().1.alpn_protocol() != Some(b"h2") {
                     return Err(ProxyError::Upstream {
@@ -263,8 +376,12 @@ impl Upstream {
         let tcp = match destination {
             Some(address) => {
                 let tcp =
-                    TcpStream::connect(address)
+                    tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(address))
                         .await
+                        .map_err(|_| ProxyError::Upstream {
+                            authority: authority.clone(),
+                            source: eyre!("tcp connect to original destination timed out"),
+                        })?
                         .map_err(|error| ProxyError::Upstream {
                             authority: authority.clone(),
                             source: eyre!("tcp connect to original destination: {error}"),
@@ -281,30 +398,60 @@ impl Upstream {
     /// held across only the *first* TCP/TLS/HTTP2 handshake so concurrent first
     /// requests do not each create their own connection. Once h2 is established,
     /// callers clone the sender and multiplex outside the lock.
+    ///
+    /// If a pooled sender becomes closed before accepting the request (e.g. an
+    /// origin GOAWAY or idle timeout), the slot is evicted and the request is
+    /// retried once on a fresh connection because `req` has not been sent yet.
     async fn send_secure_reusable_h2(
         &self,
         host: &str,
         port: u16,
         authority: &str,
-        req: Request<UpstreamBody>,
+        mut req: Request<UpstreamBody>,
     ) -> Result<Response<Incoming>> {
         let slot = self.origin_slot(host, port);
         let mut protocol = slot.protocol.lock().await;
 
         if let OriginProtocol::Http2(sender) = &*protocol {
             if !sender.is_closed() {
-                let sender = sender.clone();
+                let mut sender = sender.clone();
                 drop(protocol);
                 debug!(authority = %authority, "reusing upstream HTTP/2 connection");
-                return Self::send_h2_request(sender, authority, req).await;
+                if sender.ready().await.is_ok() {
+                    prepare_http2_request(&mut req);
+                    let response = sender
+                        .send_request(req)
+                        .await
+                        .wrap_err_with(|| format!("http/2 request to {authority} failed"))?;
+                    debug!(authority = %authority, status = %response.status(), "upstream HTTP/2 response received");
+                    return Ok(response);
+                }
+
+                // The pooled connection closed before we dispatched `req`.
+                // Re-acquire the slot lock, clear the dead sender if it is
+                // still closed, and fall through to open a fresh connection.
+                debug!(
+                    authority = %authority,
+                    "pooled HTTP/2 connection closed before ready; reconnecting"
+                );
+                protocol = slot.protocol.lock().await;
+                if let OriginProtocol::Http2(current) = &*protocol {
+                    if !current.is_closed() {
+                        let sender = current.clone();
+                        drop(protocol);
+                        return Self::send_h2_request(sender, authority, req).await;
+                    }
+                    *protocol = OriginProtocol::Unknown;
+                }
+            } else {
+                *protocol = OriginProtocol::Unknown;
             }
-            *protocol = OriginProtocol::Unknown;
         }
 
         if matches!(*protocol, OriginProtocol::Http1) {
             drop(protocol);
             let tls = self
-                .connect_tls(host, port, authority, Some(&[b"http/1.1"]))
+                .connect_tls(host, port, authority, AlpnMode::Http1Only)
                 .await?;
             return self.send_h1(TokioIo::new(tls), authority, req).await;
         }
@@ -312,7 +459,9 @@ impl Upstream {
         // Keep this origin's lock while the first protocol negotiation runs.
         // Other origins are unaffected, and once h2 is cached the lock is only
         // held long enough to clone the sender.
-        let tls = self.connect_tls(host, port, authority, None).await?;
+        let tls = self
+            .connect_tls(host, port, authority, AlpnMode::Default)
+            .await?;
         let is_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
 
         if is_h2 {
@@ -332,30 +481,20 @@ impl Upstream {
 
     fn origin_slot(&self, host: &str, port: u16) -> Arc<OriginSlot> {
         let key = OriginKey::new(host, port);
-        let mut origins = self
-            .origins
+        self.origins
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !origins.contains_key(&key) && origins.len() >= MAX_CACHED_CONNECTION_ORIGINS {
-            if let Some(oldest) = origins.keys().next().cloned() {
-                origins.remove(&oldest);
-            }
-        }
-        origins
-            .entry(key)
-            .or_insert_with(|| Arc::new(OriginSlot::new()))
-            .clone()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(key, OriginSlot::new)
     }
 
     async fn connect_tcp(&self, host: &str, port: u16, authority: &str) -> Result<TcpStream> {
         debug!(authority = %authority, "opening upstream TCP connection");
-        let tcp = TcpStream::connect((host, port))
+        let tcp = connect_tcp_with_timeout(host, port, UPSTREAM_CONNECT_TIMEOUT)
             .await
             .map_err(|error| ProxyError::Upstream {
                 authority: authority.to_string(),
                 source: eyre!("tcp connect: {error}"),
             })?;
-        tcp.set_nodelay(true).ok();
         debug!(authority = %authority, "upstream TCP connection established");
         Ok(tcp)
     }
@@ -365,28 +504,29 @@ impl Upstream {
         host: &str,
         port: u16,
         authority: &str,
-        forced_alpn: Option<&[&[u8]]>,
+        alpn_mode: AlpnMode,
     ) -> Result<TlsStream<TcpStream>> {
         let tcp = self.connect_tcp(host, port, authority).await?;
-        let tls_config = if let Some(alpn) = forced_alpn {
-            let mut config = (*self.tls).clone();
-            config.alpn_protocols = alpn.iter().map(|value| value.to_vec()).collect();
-            Arc::new(config)
-        } else {
-            self.tls.clone()
+        let tls_config = match alpn_mode {
+            AlpnMode::Default => self.tls.clone(),
+            AlpnMode::Http1Only => self.tls_h1.clone(),
+            AlpnMode::Http2Only => self.tls_h2.clone(),
         };
         let connector = TlsConnector::from(tls_config);
-        let server_name = ServerName::try_from(host.to_string())
+        let bare_host = strip_brackets(host);
+        let server_name = ServerName::try_from(bare_host.to_owned())
             .map_err(|error| eyre!("invalid upstream server name {host:?}: {error}"))?;
-        debug!(authority = %authority, server_name = %host, "starting upstream TLS handshake");
-        let tls =
-            connector
-                .connect(server_name, tcp)
-                .await
-                .map_err(|error| ProxyError::Upstream {
-                    authority: authority.to_string(),
-                    source: eyre!("tls handshake: {error}"),
-                })?;
+        debug!(authority = %authority, server_name = %bare_host, "starting upstream TLS handshake");
+        let tls = tokio::time::timeout(UPSTREAM_TLS_TIMEOUT, connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| ProxyError::Upstream {
+                authority: authority.to_string(),
+                source: eyre!("tls handshake timed out"),
+            })?
+            .map_err(|error| ProxyError::Upstream {
+                authority: authority.to_string(),
+                source: eyre!("tls handshake: {error}"),
+            })?;
 
         let is_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
         debug!(
@@ -456,12 +596,16 @@ impl Upstream {
     where
         I: hyper::rt::Read + hyper::rt::Write + Send + Unpin + 'static,
     {
-        let (sender, mut conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
-            .await
-            .map_err(|error| ProxyError::Upstream {
-                authority: authority.to_string(),
-                source: eyre!("http/2 handshake: {error}"),
-            })?;
+        let mut builder = hyper::client::conn::http2::Builder::new(TokioExecutor::new());
+        builder.adaptive_window(true);
+        let (sender, mut conn) =
+            builder
+                .handshake(io)
+                .await
+                .map_err(|error| ProxyError::Upstream {
+                    authority: authority.to_string(),
+                    source: eyre!("http/2 handshake: {error}"),
+                })?;
 
         if wait_for_extended_connect {
             let wait_for_setting = std::future::poll_fn(|cx| {
@@ -505,8 +649,9 @@ impl Upstream {
     async fn send_h2_request(
         mut sender: H2Sender,
         authority: &str,
-        req: Request<UpstreamBody>,
+        mut req: Request<UpstreamBody>,
     ) -> Result<Response<Incoming>> {
+        prepare_http2_request(&mut req);
         sender
             .ready()
             .await
@@ -517,6 +662,12 @@ impl Upstream {
             .wrap_err_with(|| format!("http/2 request to {authority} failed"))?;
         debug!(authority = %authority, status = %response.status(), "upstream HTTP/2 response received");
         Ok(response)
+    }
+}
+
+fn prepare_http2_request<B>(request: &mut Request<B>) {
+    if request.version() != Version::HTTP_2 {
+        *request.version_mut() = Version::HTTP_2;
     }
 }
 
@@ -675,5 +826,41 @@ mod tests {
         assert_eq!(request.headers()[HOST], "example.com");
         request.headers_mut().remove(HOST);
         assert!(prepare_http1_request(&mut request).is_err());
+    }
+
+    #[tokio::test]
+    async fn connect_tcp_with_timeout_handles_bracketed_ipv6() {
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+        let stream = connect_tcp_with_timeout("[::1]", port, Duration::from_secs(2))
+            .await
+            .expect("bracketed IPv6 literal must connect");
+        drop(stream);
+        accept.await.unwrap();
+    }
+
+    #[test]
+    fn bounded_slot_cache_evicts_oldest_in_fifo_order() {
+        let mut cache = BoundedSlotCache::new(MAX_CACHED_CONNECTION_ORIGINS);
+        let _first =
+            cache.get_or_insert_with(OriginKey::new("first.example", 443), OriginSlot::new);
+        for index in 0..MAX_CACHED_CONNECTION_ORIGINS {
+            let _ = cache.get_or_insert_with(
+                OriginKey::new(&format!("host-{index}.example"), 443),
+                OriginSlot::new,
+            );
+        }
+        assert_eq!(cache.len(), MAX_CACHED_CONNECTION_ORIGINS);
+        assert!(
+            !cache
+                .slots
+                .contains_key(&OriginKey::new("first.example", 443))
+        );
+        assert!(
+            cache
+                .slots
+                .contains_key(&OriginKey::new("host-0.example", 443))
+        );
     }
 }

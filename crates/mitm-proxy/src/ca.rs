@@ -212,8 +212,11 @@ impl CertAuthority {
                 if let Some(parent) = cert_path.parent() {
                     fs::create_dir_all(parent).wrap_err("creating CA directory")?;
                 }
+                if let Some(parent) = key_path.parent() {
+                    fs::create_dir_all(parent).wrap_err("creating CA key directory")?;
+                }
                 fs::write(cert_path, &cert_pem).wrap_err("writing CA cert")?;
-                fs::write(key_path, &key_pem).wrap_err("writing CA key")?;
+                write_private_key_file(key_path, &key_pem).wrap_err("writing CA key")?;
                 info!(
                     "wrote new CA to {} / {}",
                     cert_path.display(),
@@ -281,18 +284,20 @@ impl CertAuthority {
     ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
         let mut params = CertificateParams::default();
 
-        // SNI may be an IP literal or a DNS name.
-        let san = match host.parse::<IpAddr>() {
+        // SNI or CONNECT authority may be a bracketed IPv6 literal, bare IP, or DNS name.
+        let normalized_host = crate::util::strip_brackets(host).trim_end_matches('.');
+        let san = match normalized_host.parse::<IpAddr>() {
             Ok(ip) => SanType::IpAddress(ip),
             Err(_) => SanType::DnsName(
-                host.try_into()
+                normalized_host
+                    .try_into()
                     .map_err(|error| eyre!("invalid DNS name {host:?}: {error}"))?,
             ),
         };
         params.subject_alt_names = vec![san];
 
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, host);
+        dn.push(DnType::CommonName, normalized_host);
         params.distinguished_name = dn;
 
         params.is_ca = IsCa::NoCa;
@@ -445,6 +450,29 @@ impl CertAuthority {
     }
 }
 
+fn write_private_key_file(path: &Path, key_pem: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(key_pem.as_bytes())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::write(path, key_pem)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,6 +619,30 @@ mod tests {
             extension.oid == x509_parser::oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME
         });
         assert!(has_san, "leaf must have SAN");
+    }
+
+    #[test]
+    fn issue_leaf_bracketed_ipv6_san() {
+        let (cert_pem, key_pem) = CertAuthority::generate_root().unwrap();
+        let ca = CertAuthority::from_pem(cert_pem, &key_pem).unwrap();
+
+        let (chain, _) = ca.issue_leaf("[::1]").unwrap();
+        let parsed = parse_der(chain[0].as_ref());
+
+        let subject_str = parsed.subject().to_string();
+        assert!(
+            subject_str.contains("::1"),
+            "subject must contain IPv6 address, got: {subject_str}"
+        );
+
+        let has_ip_san = parsed.extensions().iter().any(|extension| {
+            matches!(
+                extension.parsed_extension(),
+                x509_parser::extensions::ParsedExtension::SubjectAlternativeName(san)
+                    if san.general_names.iter().any(|name| matches!(name, GeneralName::IPAddress(_)))
+            )
+        });
+        assert!(has_ip_san, "bracketed IPv6 leaf must have IP SAN");
     }
 
     #[test]

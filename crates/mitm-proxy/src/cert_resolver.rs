@@ -7,43 +7,68 @@
 //! (HTTP/1.x + h2) and QUIC (HTTP/3) listeners.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use rustls::crypto::ring::sign::any_supported_type;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use time::{Duration, OffsetDateTime};
 use tracing::{debug, warn};
 
 use crate::ca::CertAuthority;
+use crate::util::normalize_host;
 
 /// Generates leaf certificates on demand and caches them by host.
 #[derive(Debug)]
 pub struct DynamicCertResolver {
     ca: Arc<CertAuthority>,
-    cache: Mutex<CertificateCache>,
+    cache: RwLock<CertificateCache>,
 }
 
 const MAX_CACHED_LEAF_CERTIFICATES: usize = 512;
+// Re-mint cached leaf certificates well before their 365-day expiry so
+// long-running desktop services never serve expired certificates.
+const MAX_CACHED_LEAF_AGE: Duration = Duration::days(300);
+
+#[derive(Debug, Clone)]
+struct CachedLeaf {
+    key: Arc<CertifiedKey>,
+    issued_at: OffsetDateTime,
+}
+
+impl CachedLeaf {
+    fn is_fresh(&self, now: OffsetDateTime) -> bool {
+        now - self.issued_at < MAX_CACHED_LEAF_AGE
+    }
+}
 
 #[derive(Debug, Default)]
 struct CertificateCache {
-    entries: HashMap<String, Arc<CertifiedKey>>,
+    entries: HashMap<String, CachedLeaf>,
     insertion_order: VecDeque<String>,
 }
 
 impl CertificateCache {
-    fn insert(&mut self, host: String, key: Arc<CertifiedKey>) {
-        if self.entries.contains_key(&host) {
-            self.entries.insert(host, key);
+    fn get_fresh(&self, host: &str, now: OffsetDateTime) -> Option<Arc<CertifiedKey>> {
+        self.entries
+            .get(host)
+            .filter(|leaf| leaf.is_fresh(now))
+            .map(|leaf| leaf.key.clone())
+    }
+
+    fn insert(&mut self, host: String, key: Arc<CertifiedKey>, issued_at: OffsetDateTime) {
+        let leaf = CachedLeaf { key, issued_at };
+        if let Some(existing) = self.entries.get_mut(&host) {
+            *existing = leaf;
             return;
         }
-        if self.entries.len() >= MAX_CACHED_LEAF_CERTIFICATES {
-            if let Some(oldest) = self.insertion_order.pop_front() {
-                self.entries.remove(&oldest);
-            }
+        if self.entries.len() >= MAX_CACHED_LEAF_CERTIFICATES
+            && let Some(oldest) = self.insertion_order.pop_front()
+        {
+            self.entries.remove(&oldest);
         }
         self.insertion_order.push_back(host.clone());
-        self.entries.insert(host, key);
+        self.entries.insert(host, leaf);
     }
 }
 
@@ -59,20 +84,27 @@ impl DynamicCertResolver {
     pub fn new(ca: Arc<CertAuthority>) -> Self {
         Self {
             ca,
-            cache: Mutex::new(CertificateCache::default()),
+            cache: RwLock::new(CertificateCache::default()),
         }
     }
 
     /// Get a cached certified key for `host`, or mint and cache a new one.
     pub(crate) fn certified_key(&self, host: &str) -> Option<Arc<CertifiedKey>> {
-        if let Some(existing) = self.cache.lock().unwrap().entries.get(host) {
-            return Some(existing.clone());
+        let normalized = normalize_host(host);
+        let now = OffsetDateTime::now_utc();
+        if let Some(existing) = self
+            .cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_fresh(&normalized, now)
+        {
+            return Some(existing);
         }
 
-        let (chain, key_der) = match self.ca.issue_leaf(host) {
+        let (chain, key_der) = match self.ca.issue_leaf(&normalized) {
             Ok(pair) => pair,
             Err(error) => {
-                warn!("failed to issue leaf for {host}: {error:#}");
+                warn!("failed to issue leaf for {normalized}: {error:#}");
                 return None;
             }
         };
@@ -80,31 +112,43 @@ impl DynamicCertResolver {
         let signing_key = match any_supported_type(&key_der) {
             Ok(k) => k,
             Err(error) => {
-                warn!("unsupported leaf key type for {host}: {error}");
+                warn!("unsupported leaf key type for {normalized}: {error}");
                 return None;
             }
         };
 
         let certified = Arc::new(CertifiedKey::new(chain, signing_key));
-        debug!("issued leaf certificate for {host}");
-        self.cache
-            .lock()
-            .unwrap()
-            .insert(host.to_string(), certified.clone());
+        debug!("issued leaf certificate for {normalized}");
+        let mut cache = self
+            .cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = cache.get_fresh(&normalized, now) {
+            return Some(existing);
+        }
+        cache.insert(normalized, certified.clone(), now);
         Some(certified)
     }
 
     /// Expose the cache size for testing.
     #[cfg(test)]
     pub(crate) fn cache_len(&self) -> usize {
-        self.cache.lock().unwrap().entries.len()
+        self.cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .len()
     }
 
     /// Whether a leaf certificate is cached for `host`. Test-only: used to
     /// assert that tunneled (non-intercepted) hosts never get a cert minted.
     #[cfg(test)]
     pub(crate) fn has_cached_key(&self, host: &str) -> bool {
-        self.cache.lock().unwrap().entries.contains_key(host)
+        self.cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .contains_key(&normalize_host(host))
     }
 }
 
@@ -235,12 +279,43 @@ mod tests {
     fn leaf_certificate_cache_evicts_oldest_entries() {
         let resolver = DynamicCertResolver::new(make_ca());
         let key = resolver.certified_key("first.example").unwrap();
-        let mut cache = resolver.cache.lock().unwrap();
+        let now = OffsetDateTime::now_utc();
+        let mut cache = resolver.cache.write().unwrap();
         for n in 0..MAX_CACHED_LEAF_CERTIFICATES {
-            cache.insert(format!("host-{n}.example"), key.clone());
+            cache.insert(format!("host-{n}.example"), key.clone(), now);
         }
         assert_eq!(cache.entries.len(), MAX_CACHED_LEAF_CERTIFICATES);
         assert!(!cache.entries.contains_key("first.example"));
         assert!(cache.entries.contains_key("host-0.example"));
+    }
+
+    #[test]
+    fn resolve_normalizes_case_trailing_dot_and_ipv6_brackets() {
+        let resolver = DynamicCertResolver::new(make_ca());
+        let first = resolver.certified_key("Example.COM.").unwrap();
+        let second = resolver.certified_key("example.com").unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(resolver.cache_len(), 1);
+
+        let v6_bracketed = resolver.certified_key("[::1]").unwrap();
+        let v6_bare = resolver.certified_key("::1").unwrap();
+        assert!(Arc::ptr_eq(&v6_bracketed, &v6_bare));
+        assert_eq!(resolver.cache_len(), 2);
+    }
+
+    #[test]
+    fn resolve_refreshes_expired_cached_leaf() {
+        let resolver = DynamicCertResolver::new(make_ca());
+        let stale = resolver.certified_key("aging.example").unwrap();
+        {
+            let mut cache = resolver.cache.write().unwrap();
+            cache.insert(
+                "aging.example".to_string(),
+                stale.clone(),
+                OffsetDateTime::now_utc() - MAX_CACHED_LEAF_AGE - Duration::days(1),
+            );
+        }
+        let refreshed = resolver.certified_key("aging.example").unwrap();
+        assert!(!Arc::ptr_eq(&stale, &refreshed));
     }
 }

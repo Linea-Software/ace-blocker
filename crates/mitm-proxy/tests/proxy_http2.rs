@@ -409,3 +409,126 @@ async fn exercise_extended_connect(terminate: bool) {
     .await
     .expect("extended CONNECT must relay after its handshake");
 }
+
+#[tokio::test]
+async fn http2_reconnects_transparently_when_pooled_upstream_closes() {
+    init_tracing();
+
+    let cert = self_signed_cert();
+    let tls_cfg = tls_server_config(&cert);
+    let acceptor = TlsAcceptor::from(tls_cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = listener.local_addr().unwrap();
+    let accept_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepts_for_server = accept_count.clone();
+    let (close_first_tx, close_first_rx) = tokio::sync::oneshot::channel::<()>();
+    let close_first_rx = Arc::new(tokio::sync::Mutex::new(Some(close_first_rx)));
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let connection_index =
+                accepts_for_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let acceptor = acceptor.clone();
+            let close_first_rx = close_first_rx.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let service = service_fn(|req: Request<Incoming>| async move {
+                    let body = format!("ok:{}", req.uri().path());
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .body(Full::new(Bytes::from(body)))
+                            .unwrap(),
+                    )
+                });
+                let builder = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+                let conn = builder.serve_connection(TokioIo::new(tls), service);
+                if connection_index == 0 {
+                    let rx = close_first_rx.lock().await.take();
+                    tokio::pin!(conn);
+                    if let Some(rx) = rx {
+                        tokio::select! {
+                            _ = &mut conn => {}
+                            _ = rx => {
+                                conn.as_mut().graceful_shutdown();
+                                let _ = conn.await;
+                            }
+                        }
+                    } else {
+                        let _ = conn.await;
+                    }
+                } else {
+                    let _ = conn.await;
+                }
+            });
+        }
+    });
+
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let (ca_pem, _handle) =
+        start_proxy_on(tcp_addr, None, ca_dir.path(), Inspectors::default()).await;
+
+    let (status1, body1) =
+        proxy_connect_get(tcp_addr, &ca_pem, "localhost", origin_addr.port(), "/first").await;
+    assert_eq!(status1, StatusCode::OK);
+    assert_eq!(body1, "ok:/first");
+
+    // Gracefully close the first pooled H2 connection from the origin side.
+    close_first_tx.send(()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    // Next request must transparently reconnect rather than surfacing 502.
+    let (status2, body2) = proxy_connect_get(
+        tcp_addr,
+        &ca_pem,
+        "localhost",
+        origin_addr.port(),
+        "/second",
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    assert_eq!(body2, "ok:/second");
+    assert_eq!(
+        accept_count.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "proxy must open a fresh upstream H2 connection after the pooled one closed"
+    );
+}
+
+#[tokio::test]
+async fn client_cert_probe_reuses_h2_connection_for_first_request() {
+    init_tracing();
+
+    let (origin_addr, _cert, accept_count) = spawn_https_origin_with_accept_count().await;
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let config = ProxyConfig::new(tcp_addr, ca_dir.path())
+        .verify_upstream(false)
+        .preserve_client_cert_auth(true);
+    let ca_path = config.ca_cert_path.clone();
+    let proxy = MitmProxy::new(config)
+        .with_inspectors(Inspectors::default())
+        .with_intercept_decider(Arc::new(InterceptAll));
+    let handle = tokio::spawn(async move {
+        let _ = proxy.run().await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let ca_pem = std::fs::read_to_string(ca_path).unwrap();
+
+    let (status, body) =
+        proxy_connect_get(tcp_addr, &ca_pem, "localhost", origin_addr.port(), "/echo").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("/echo"));
+    assert_eq!(
+        accept_count.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "client-cert probe must seed the H2 pool instead of wasting a second TLS handshake"
+    );
+    handle.abort();
+}

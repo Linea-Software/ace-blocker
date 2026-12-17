@@ -58,25 +58,33 @@ pub struct ProxyAdapter {
     pub interception_hosts: Arc<StdRwLock<HashSet<String>>>,
 }
 
+const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
+
 impl ProxyAdapter {
     /// Keep loopback traffic outside the interception and blocking path.
     fn is_local_host(host: &str) -> bool {
-        matches!(
-            normalize_proxy_host(host).as_str(),
-            "localhost" | "127.0.0.1" | "::1"
-        )
+        let trimmed = host.trim_matches(['[', ']']).trim_end_matches('.');
+        trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
     }
 
     fn set_interception_required(&self, host: &str, required: bool) {
-        let host = normalize_proxy_host(host);
+        let normalized = normalize_proxy_host(host);
+        let already_present = self
+            .interception_hosts
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&normalized);
+        if already_present == required {
+            return;
+        }
         let mut interception_hosts = self
             .interception_hosts
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if required {
-            interception_hosts.insert(host);
+            interception_hosts.insert(normalized);
         } else {
-            interception_hosts.remove(&host);
+            interception_hosts.remove(&normalized);
         }
     }
 
@@ -98,9 +106,91 @@ fn normalize_proxy_host(host: &str) -> String {
 }
 
 fn is_ip_literal_host(host: &str) -> bool {
-    normalize_proxy_host(host)
+    host.trim_matches(['[', ']'])
+        .trim_end_matches('.')
         .parse::<std::net::IpAddr>()
         .is_ok()
+}
+
+fn strip_host_port(host_header: &str) -> &str {
+    if let Some(rest) = host_header.strip_prefix('[') {
+        return match rest.find(']') {
+            Some(end_index) => &host_header[..end_index + 2],
+            None => host_header,
+        };
+    }
+    if host_header.parse::<std::net::Ipv6Addr>().is_ok() {
+        return host_header;
+    }
+    match host_header.rfind(':') {
+        Some(colon_index)
+            if host_header[colon_index + 1..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit()) =>
+        {
+            &host_header[..colon_index]
+        }
+        _ => host_header,
+    }
+}
+
+fn request_host(req_head: &http::request::Parts) -> Option<&str> {
+    req_head.uri.host().or_else(|| {
+        req_head
+            .headers
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(strip_host_port)
+    })
+}
+
+fn is_html_content_type(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("text/html"))
+}
+
+fn is_supported_injection_encoding(headers: &http::HeaderMap) -> bool {
+    let Some(raw_encoding) = headers.get(http::header::CONTENT_ENCODING) else {
+        return true;
+    };
+    let Ok(encoding) = raw_encoding.to_str() else {
+        return false;
+    };
+    let trimmed = encoding.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("identity")
+        || trimmed.eq_ignore_ascii_case("gzip")
+        || trimmed.eq_ignore_ascii_case("x-gzip")
+        || trimmed.eq_ignore_ascii_case("deflate")
+        || trimmed.eq_ignore_ascii_case("br")
+        || trimmed.eq_ignore_ascii_case("zstd")
+}
+
+fn is_injectable_html_response(response: &BufferedResponse) -> bool {
+    let status = response.status();
+    if !status.is_success() || matches!(status, StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT)
+    {
+        return false;
+    }
+    if !is_html_content_type(response.headers()) {
+        return false;
+    }
+    if !is_supported_injection_encoding(response.headers()) {
+        return false;
+    }
+    if let Some(content_length) = response
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        && content_length > MAX_INJECTABLE_HTML_BYTES
+    {
+        return false;
+    }
+    true
 }
 
 /// Preserve unrelated query bytes while replacing every decoded occurrence
@@ -248,9 +338,9 @@ impl RequestInspector for ProxyAdapter {
         meta: &ConnMeta,
         req: &mut BufferedRequest,
     ) -> RequestAction {
-        let uri = req.uri().clone();
-        let method = req.method().clone();
-        let host = uri.host().map(|h| h.to_string());
+        let uri = req.uri();
+        let method = req.method();
+        let host = uri.host();
 
         debug!(
             proto = %meta.protocol,
@@ -261,72 +351,83 @@ impl RequestInspector for ProxyAdapter {
             version = ?req.version(),
             path = %uri.path(),
             host = ?host,
-
             "proxy request"
         );
 
         // ── Bypass check ───────────────────────────────────────────
-        if let Some(ref host) = host
-            && Self::is_local_host(host)
-        {
+        let Some(host) = host else {
+            return RequestAction::Continue;
+        };
+        if Self::is_local_host(host) {
             return RequestAction::Continue;
         }
 
-        // ── Safe-search enforcement ─────────────────────────────────
-        if let Some(ref _host) = host {
-            let (blocking_result, safe_search_enforcement) = {
-                let manager = self.network_manager.read().await;
-                (
-                    manager.is_uri_blocked(&uri),
-                    manager.get_safe_search_enforcement(&uri),
-                )
-            };
-
-            if method != http::Method::CONNECT
-                && let Some(enforcement) = safe_search_enforcement
+        // ── Block check & safe-search enforcement ──────────────────
+        let (blocking_result, safe_search_enforcement) = {
+            let manager = self.network_manager.read().await;
+            let blocking = manager.is_uri_blocked(uri);
+            let safe_search = if matches!(blocking, crate::core::BlockingResult::NotBlocked)
+                && method != http::Method::CONNECT
             {
-                match enforcement {
-                    crate::core::SafeSearchEnforcement::DomainRedirection { target_host } => {
-                        if uri.host() != Some(&target_host) {
-                            let mut new_uri_parts = uri.clone().into_parts();
-                            new_uri_parts.authority =
-                                Some(http::uri::Authority::from_str(&target_host).unwrap());
-                            let new_uri = http::uri::Uri::from_parts(new_uri_parts).unwrap();
+                manager.get_safe_search_enforcement(uri)
+            } else {
+                None
+            };
+            (blocking, safe_search)
+        };
 
-                            info!(
-                                "Redirecting safe-search host: {:?} -> {}",
-                                host, target_host
-                            );
+        // Explicit blocks take precedence over Safe Search redirects.
+        if !matches!(blocking_result, crate::core::BlockingResult::NotBlocked) {
+            self.blocked_attempts.record();
+            return RequestAction::Respond(Self::blocked_response());
+        }
 
-                            return RequestAction::Respond(safe_search_redirect(&new_uri));
-                        }
-                    }
-                    crate::core::SafeSearchEnforcement::QueryParameter { key, value } => {
-                        let query = uri.query().unwrap_or("");
-                        if let Some(new_query) = enforced_query(query, &key, &value) {
-                            let mut new_uri_parts = uri.clone().into_parts();
-                            let path = uri.path();
-                            new_uri_parts.path_and_query = Some(
-                                http::uri::PathAndQuery::from_str(&format!(
-                                    "{}?{}",
-                                    path, new_query
-                                ))
-                                .unwrap(),
-                            );
-                            let new_uri = http::uri::Uri::from_parts(new_uri_parts).unwrap();
-
-                            info!("Applying safe-search query parameters for host={host:?}");
-
-                            return RequestAction::Respond(safe_search_redirect(&new_uri));
+        if let Some(enforcement) = safe_search_enforcement {
+            match enforcement {
+                crate::core::SafeSearchEnforcement::DomainRedirection { target_host } => {
+                    if normalize_proxy_host(host) != normalize_proxy_host(&target_host) {
+                        let mut new_uri_parts = uri.clone().into_parts();
+                        match http::uri::Authority::from_str(&target_host).ok().and_then(
+                            |authority| {
+                                new_uri_parts.authority = Some(authority);
+                                http::uri::Uri::from_parts(new_uri_parts).ok()
+                            },
+                        ) {
+                            Some(new_uri) => {
+                                info!("Redirecting safe-search host: {} -> {}", host, target_host);
+                                return RequestAction::Respond(safe_search_redirect(&new_uri));
+                            }
+                            None => {
+                                warn!(
+                                    host,
+                                    target_host,
+                                    "Failed to construct safe-search domain redirect URI"
+                                );
+                            }
                         }
                     }
                 }
-            }
-
-            // ── Block check ─────────────────────────────────────────
-            if !matches!(blocking_result, crate::core::BlockingResult::NotBlocked) {
-                self.blocked_attempts.record();
-                return RequestAction::Respond(Self::blocked_response());
+                crate::core::SafeSearchEnforcement::QueryParameter { key, value } => {
+                    let query = uri.query().unwrap_or("");
+                    if let Some(new_query) = enforced_query(query, &key, &value) {
+                        let mut new_uri_parts = uri.clone().into_parts();
+                        let path = uri.path();
+                        match http::uri::PathAndQuery::from_str(&format!("{path}?{new_query}"))
+                            .ok()
+                            .and_then(|path_and_query| {
+                                new_uri_parts.path_and_query = Some(path_and_query);
+                                http::uri::Uri::from_parts(new_uri_parts).ok()
+                            }) {
+                            Some(new_uri) => {
+                                info!("Applying safe-search query parameters for host={host}");
+                                return RequestAction::Respond(safe_search_redirect(&new_uri));
+                            }
+                            None => {
+                                warn!(host, "Failed to construct safe-search query redirect URI");
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -369,27 +470,16 @@ impl ResponseInspector for ProxyAdapter {
         // Most HTML documents do not need mutation. Decide *before* reading the
         // body so those responses can stream to the browser immediately.
         if is_top_level_document_request(req_head)
-            && res
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.contains("text/html"))
+            && is_injectable_html_response(res)
             && !csp_headers_block_script_injection(res.headers())
+            && let Some(host) = request_host(req_head)
         {
-            let host = req_head.uri.host().or_else(|| {
-                req_head
-                    .headers
-                    .get("host")
-                    .and_then(|value| value.to_str().ok())
-            });
-            if let Some(host) = host {
-                let eligible = {
-                    let manager = self.network_manager.read().await;
-                    manager.has_scripts_of(host)
-                };
-                if eligible {
-                    res.extensions_mut().insert(NeedsScriptInjection);
-                }
+            let eligible = {
+                let manager = self.network_manager.read().await;
+                manager.has_scripts_of(host)
+            };
+            if eligible {
+                res.extensions_mut().insert(NeedsScriptInjection);
             }
         }
 
@@ -418,102 +508,137 @@ impl ResponseInspector for ProxyAdapter {
         req_head: &http::request::Parts,
         res: &mut BufferedResponse,
     ) -> ResponseAction {
-        let host = req_head.uri.host().map(|h| h.to_string()).or_else(|| {
-            req_head
-                .headers
-                .get("host")
-                .and_then(|h| h.to_str().ok())
-                .map(|s| s.to_string())
-        });
-
-        // Inject only into confirmed top-level documents. Guessing from Accept
-        // can target iframe navigations when Fetch Metadata is absent, including
-        // sandboxed frames where script execution is intentionally forbidden.
-        if !is_top_level_document_request(req_head) {
+        // Inject only into confirmed top-level HTML documents with a body-bearing
+        // success status. Guessing from Accept can target sandboxed iframes, and
+        // mutating 304/204/3xx responses violates HTTP framing semantics.
+        if !is_top_level_document_request(req_head) || !is_injectable_html_response(res) {
             return ResponseAction::Continue;
         }
 
-        // ── Content-Type check ──────────────────────────────────────
-        let content_type = res
+        let Some(host) = request_host(req_head).map(str::to_owned) else {
+            return ResponseAction::Continue;
+        };
+
+        let scripts = self
+            .network_manager
+            .read()
+            .await
+            .get_resistance_scripts_of(&host);
+        if scripts.is_empty() {
+            return ResponseAction::Continue;
+        }
+
+        if csp_headers_block_script_injection(res.headers()) {
+            debug!(
+                %host,
+                "skipping resistance injection because CSP sandbox forbids scripts"
+            );
+            return ResponseAction::Continue;
+        }
+
+        // Detect and decode compression with a strict decompressed size cap to
+        // prevent decompression bombs from exhausting service memory.
+        let content_encoding = res
             .headers()
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+            .get(http::header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
 
-        if content_type.contains("text/html")
-            && let Some(ref host) = host
-        {
-            let scripts = self
-                .network_manager
-                .read()
-                .await
-                .get_resistance_scripts_of(host);
-            if scripts.is_empty() {
+        let html_string = if content_encoding.is_empty() || content_encoding == "identity" {
+            if res.body().len() > MAX_INJECTABLE_HTML_BYTES {
+                debug!(%host, "skipping resistance injection for oversized HTML body");
                 return ResponseAction::Continue;
             }
-
-            if csp_headers_block_script_injection(res.headers()) {
-                debug!(
-                    %host,
-                    "skipping resistance injection because CSP sandbox forbids scripts"
-                );
-                return ResponseAction::Continue;
+            match std::str::from_utf8(res.body()) {
+                Ok(text) => text.to_owned(),
+                Err(error) => {
+                    debug!(%host, %error, "skipping resistance injection for non-UTF-8 HTML body");
+                    return ResponseAction::Continue;
+                }
             }
-
-            // Detect compression
-            let content_encoding = res
-                .headers()
-                .get(http::header::CONTENT_ENCODING)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_lowercase();
-
+        } else {
             let body_bytes = res.body().clone();
             let cursor = std::io::Cursor::new(body_bytes);
-            let mut decompressed_reader: Box<dyn tokio::io::AsyncRead + Unpin + Send> =
+            let decoder: Box<dyn tokio::io::AsyncRead + Unpin + Send> =
                 match content_encoding.as_str() {
-                    "gzip" => Box::new(GzipDecoder::new(cursor)),
+                    "gzip" | "x-gzip" => Box::new(GzipDecoder::new(cursor)),
                     "deflate" => Box::new(DeflateDecoder::new(cursor)),
                     "br" => Box::new(BrotliDecoder::new(cursor)),
                     "zstd" => Box::new(ZstdDecoder::new(cursor)),
-                    _ => Box::new(cursor),
+                    _ => return ResponseAction::Continue,
                 };
-
-            let mut html_string = String::new();
-            if let Err(error) = decompressed_reader.read_to_string(&mut html_string).await {
-                error!("Failed to decompress/read body: {}", error);
+            let mut bounded_reader = decoder.take((MAX_INJECTABLE_HTML_BYTES + 1) as u64);
+            let mut decoded_bytes = Vec::new();
+            if let Err(error) = bounded_reader.read_to_end(&mut decoded_bytes).await {
+                error!("Failed to decompress body for {host}: {error}");
                 return ResponseAction::Continue;
             }
+            if decoded_bytes.len() > MAX_INJECTABLE_HTML_BYTES {
+                warn!(
+                    %host,
+                    limit = MAX_INJECTABLE_HTML_BYTES,
+                    "skipping resistance injection because decompressed HTML exceeded safety limit"
+                );
+                return ResponseAction::Continue;
+            }
+            match String::from_utf8(decoded_bytes) {
+                Ok(text) => text,
+                Err(error) => {
+                    debug!(%host, %error, "skipping resistance injection for non-UTF-8 decompressed HTML");
+                    return ResponseAction::Continue;
+                }
+            }
+        };
 
-            // Generate one nonce and apply it to every enforcing CSP header.
-            // Browsers enforce repeated CSP headers independently, so every
-            // policy must authorize the injected scripts.
-            let nonce = generate_nonce();
-            modify_csp_headers_with_nonce(res.headers_mut(), &nonce);
+        // Generate one nonce and apply it to every enforcing CSP header.
+        // Browsers enforce repeated CSP headers independently, so every
+        // policy must authorize the injected scripts.
+        let nonce = generate_nonce();
+        let host_for_injection = host.clone();
+        let nonce_for_injection = nonce.clone();
 
-            // Inject scripts
-            let new_html = inject_scripts_with_nonce(host, html_string, &scripts, &nonce);
+        // Full HTML5 DOM parsing and serialization on large pages (e.g. YouTube)
+        // is CPU-bound; keep it off Tokio's network I/O worker threads.
+        let new_html = match tokio::task::spawn_blocking(move || {
+            inject_scripts_with_nonce(
+                &host_for_injection,
+                html_string,
+                &scripts,
+                &nonce_for_injection,
+            )
+        })
+        .await
+        {
+            Ok(rewritten) => rewritten,
+            Err(error) => {
+                error!("Resistance script injection task failed for {host}: {error}");
+                return ResponseAction::Continue;
+            }
+        };
 
-            // The body is now context-specific (Resistance Mode state + CSP
-            // nonce). Never let a browser cache this modified top-level response
-            // and later reuse it for an iframe navigation, where a sandbox may
-            // forbid the embedded Ace scripts. Origin validators also describe
-            // the unmodified upstream body and are no longer valid.
-            res.headers_mut().remove(http::header::CONTENT_ENCODING);
-            res.headers_mut().remove(http::header::CONTENT_LENGTH);
-            res.headers_mut().remove(http::header::ETAG);
-            res.headers_mut().remove(http::header::LAST_MODIFIED);
-            res.headers_mut().insert(
-                http::header::CACHE_CONTROL,
-                http::HeaderValue::from_static("no-store"),
-            );
-            res.headers_mut().append(
-                http::header::VARY,
-                http::HeaderValue::from_static("Sec-Fetch-Dest"),
-            );
+        modify_csp_headers_with_nonce(res.headers_mut(), &nonce);
 
-            *res.body_mut() = Bytes::from(new_html);
-        }
+        // The body is now context-specific (Resistance Mode state + CSP
+        // nonce). Never let a browser cache this modified top-level response
+        // and later reuse it for an iframe navigation, where a sandbox may
+        // forbid the embedded Ace scripts. Origin validators also describe
+        // the unmodified upstream body and are no longer valid.
+        res.headers_mut().remove(http::header::CONTENT_ENCODING);
+        res.headers_mut().remove(http::header::CONTENT_LENGTH);
+        res.headers_mut().remove(http::header::ETAG);
+        res.headers_mut().remove(http::header::LAST_MODIFIED);
+        res.headers_mut().insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+        res.headers_mut().append(
+            http::header::VARY,
+            http::HeaderValue::from_static("Sec-Fetch-Dest"),
+        );
+
+        *res.body_mut() = Bytes::from(new_html);
 
         ResponseAction::Continue
     }
@@ -551,11 +676,13 @@ impl InterceptDecider for ProxyInterceptDecider {
 
     fn should_intercept(&self, authority: &http::uri::Authority, sni: Option<&str>) -> bool {
         let host = authority.host();
-        let policy_requires_interception = self
+        let hosts = self
             .interception_hosts
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&normalize_proxy_host(host));
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let policy_requires_interception =
+            !hosts.is_empty() && hosts.contains(&normalize_proxy_host(host));
+        drop(hosts);
         let should_intercept = policy_requires_interception;
         debug!(
             authority = %authority,
@@ -2211,6 +2338,170 @@ mod tests {
 
         assert_eq!(response.headers().get(&csp_header).unwrap(), original_csp);
         assert_eq!(String::from_utf8_lossy(response.body()), HTML);
+    }
+
+    #[tokio::test]
+    async fn resistance_skips_304_204_and_redirect_html_responses() {
+        let (_manager, adapter) = adapter_with_resistance(true).await;
+        let meta = conn_meta("example.com");
+        let document = document_request("example.com");
+
+        for status in [
+            StatusCode::NOT_MODIFIED,
+            StatusCode::NO_CONTENT,
+            StatusCode::FOUND,
+            StatusCode::MOVED_PERMANENTLY,
+        ] {
+            let mut response = http::Response::builder()
+                .status(status)
+                .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .body(Bytes::new())
+                .unwrap();
+
+            adapter
+                .inspect_response_head(&meta, &document, &mut response)
+                .await;
+            assert_eq!(
+                adapter.response_body_mode(&meta, &document, &response),
+                ResponseBodyMode::Stream,
+                "status {status} must stream without buffering or script injection"
+            );
+
+            adapter
+                .inspect_response(&meta, &document, &mut response)
+                .await;
+            assert!(
+                response.body().is_empty(),
+                "status {status} must never receive an injected HTML body"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resistance_handles_mixed_case_content_type_and_caps_oversized_html() {
+        let (_manager, adapter) = adapter_with_resistance(true).await;
+        let meta = conn_meta("example.com");
+        let document = document_request("example.com");
+
+        let mut mixed_case = http::Response::builder()
+            .status(StatusCode::OK)
+            .header(http::header::CONTENT_TYPE, "Text/HTML; charset=UTF-8")
+            .body(Bytes::from_static(HTML.as_bytes()))
+            .unwrap();
+        adapter
+            .inspect_response_head(&meta, &document, &mut mixed_case)
+            .await;
+        assert_eq!(
+            adapter.response_body_mode(&meta, &document, &mixed_case),
+            ResponseBodyMode::Buffer
+        );
+        adapter
+            .inspect_response(&meta, &document, &mut mixed_case)
+            .await;
+        assert!(String::from_utf8_lossy(mixed_case.body()).contains("console.log('boom')"));
+
+        let mut oversized = http::Response::builder()
+            .status(StatusCode::OK)
+            .header(http::header::CONTENT_TYPE, "text/html")
+            .header(
+                http::header::CONTENT_LENGTH,
+                (MAX_INJECTABLE_HTML_BYTES + 1).to_string(),
+            )
+            .body(Bytes::new())
+            .unwrap();
+        adapter
+            .inspect_response_head(&meta, &document, &mut oversized)
+            .await;
+        assert_eq!(
+            adapter.response_body_mode(&meta, &document, &oversized),
+            ResponseBodyMode::Stream,
+            "oversized HTML responses must stream instead of buffering into memory"
+        );
+    }
+
+    #[tokio::test]
+    async fn safe_search_enforces_uppercase_and_trailing_dot_and_respects_explicit_block() {
+        let (manager, adapter) = adapter_with_resistance(false).await;
+        let list_id = {
+            let mut guard = manager.write().await;
+            let list_id = guard
+                .create_network_block("Safe Search Test".into())
+                .unwrap();
+            guard
+                .add_schedule_entries(
+                    &list_id,
+                    vec![
+                        crate::core::ScheduleEntry::from(
+                            crate::core::ScheduleEntryId::from(uuid::Uuid::now_v7()),
+                            list_id.clone(),
+                            chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
+                            chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
+                            chrono::WeekdaySet::ALL,
+                        )
+                        .unwrap(),
+                    ],
+                )
+                .unwrap();
+            guard.set_network_block_safe_search(&list_id, true).unwrap();
+            guard.insert_safe_search_enforcement(
+                "www.google.com".into(),
+                crate::core::SafeSearchEnforcement::QueryParameter {
+                    key: "safe".into(),
+                    value: "active".into(),
+                },
+            );
+            list_id
+        };
+
+        let meta = conn_meta("www.google.com");
+        let mut disguised_request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri("https://WWW.GOOGLE.COM./search?q=test")
+            .body(Bytes::new())
+            .unwrap();
+        match adapter
+            .inspect_request_head(&meta, &mut disguised_request)
+            .await
+        {
+            RequestAction::Respond(response) => {
+                assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            }
+            RequestAction::Continue => {
+                panic!("uppercase/trailing-dot host must not bypass Safe Search");
+            }
+        }
+
+        // Now explicitly block www.google.com: block must win over Safe Search redirect.
+        {
+            let mut guard = manager.write().await;
+            guard
+                .add_user_defined_entries(
+                    &list_id,
+                    vec![crate::core::UserDefinedRule::new(
+                        "www.google.com".into(),
+                        crate::core::UserDefinedRuleType::Domain,
+                    )],
+                )
+                .unwrap();
+        }
+        let mut blocked_search = http::Request::builder()
+            .method(http::Method::GET)
+            .uri("https://www.google.com/search?q=test")
+            .body(Bytes::new())
+            .unwrap();
+        match adapter
+            .inspect_request_head(&meta, &mut blocked_search)
+            .await
+        {
+            RequestAction::Respond(response) => {
+                assert_eq!(
+                    response.status(),
+                    StatusCode::NOT_FOUND,
+                    "explicit domain block must take precedence over Safe Search redirect"
+                );
+            }
+            RequestAction::Continue => panic!("explicitly blocked search engine must be blocked"),
+        }
     }
 
     // Interception contract — end-to-end CONNECT regression tests
