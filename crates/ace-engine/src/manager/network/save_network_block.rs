@@ -269,6 +269,7 @@ impl NetworkManager {
         )?;
         self.network_blocks.insert(id.clone(), prepared_block);
         self.release_unused_site_pack_pools();
+        self.publish_snapshot();
         Ok(id)
     }
 }

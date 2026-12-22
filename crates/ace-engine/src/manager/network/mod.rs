@@ -66,12 +66,44 @@ pub struct NetworkManager {
     resistance_mode: ResistanceModeManager,
 
     account_manager: AccountManager,
-    safe_search_enforcements: HashMap<String, SafeSearchEnforcement>,
+    safe_search_enforcements: Arc<HashMap<String, SafeSearchEnforcement>>,
+    policy_snapshot: Arc<crate::manager::PolicySnapshotCell>,
     #[cfg(debug_assertions)]
     debug_pro_policy: DebugProPolicy,
 }
 
 impl NetworkManager {
+    fn build_policy_snapshot(&self) -> crate::manager::PolicySnapshot {
+        crate::manager::PolicySnapshot::new(
+            self.network_blocks.values().cloned().collect(),
+            self.safe_search_enforcements.clone(),
+            self.resistance_mode.enabled,
+            Arc::new(self.resistance_mode.script_tree.clone()),
+            self.account_manager.clone(),
+            #[cfg(debug_assertions)]
+            self.debug_pro_policy,
+        )
+    }
+
+    /// Publishes an immutable proxy-ready snapshot of the current policy.
+    /// Must be called after every in-memory policy mutation so the proxy hot
+    /// path observes changes immediately without acquiring `NetworkManager`.
+    pub(crate) fn publish_snapshot(&self) {
+        self.policy_snapshot.store(self.build_policy_snapshot());
+    }
+
+    /// Returns a shareable handle to the lock-free proxy policy snapshot cell.
+    pub fn policy_snapshot(&self) -> Arc<crate::manager::PolicySnapshotCell> {
+        self.policy_snapshot.clone()
+    }
+
+    /// Re-publishes the live policy snapshot after direct test-only mutations
+    /// via [`Self::get_resistance_mode_mut`].
+    #[cfg(test)]
+    pub fn sync_policy_snapshot(&self) {
+        self.publish_snapshot();
+    }
+
     pub fn from(
         db: Arc<EngineDB>,
         account_manager: AccountManager,
@@ -99,6 +131,17 @@ impl NetworkManager {
         // Read/validate all persisted resistance settings in the fallible loader.
         // An invalid lock must never be silently replaced with an inactive one.
 
+        let safe_search_enforcements = Arc::new(Self::load_safe_search_enforcements(&db)?);
+        let initial_snapshot = crate::manager::PolicySnapshot::new(
+            network_blocks.values().cloned().collect(),
+            safe_search_enforcements.clone(),
+            resistance_mode.enabled,
+            Arc::new(resistance_mode.script_tree.clone()),
+            account_manager.clone(),
+            #[cfg(debug_assertions)]
+            DebugProPolicy::Default,
+        );
+
         let manager = NetworkManager {
             network_blocks,
             site_packs,
@@ -106,7 +149,8 @@ impl NetworkManager {
             in_flight_site_pack_syncs: Arc::new(Mutex::new(HashSet::new())),
             resistance_mode,
             account_manager,
-            safe_search_enforcements: Self::load_safe_search_enforcements(&db)?,
+            safe_search_enforcements,
+            policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
             #[cfg(debug_assertions)]
             debug_pro_policy: DebugProPolicy::Default,
         };
@@ -133,14 +177,26 @@ impl NetworkManager {
     }
 
     pub fn new_empty(db: Arc<EngineDB>, account_manager: AccountManager) -> NetworkManager {
+        let safe_search_enforcements = Arc::new(HashMap::new());
+        let resistance_mode = ResistanceModeManager::default();
+        let initial_snapshot = crate::manager::PolicySnapshot::new(
+            Vec::new(),
+            safe_search_enforcements.clone(),
+            resistance_mode.enabled,
+            Arc::new(resistance_mode.script_tree.clone()),
+            account_manager.clone(),
+            #[cfg(debug_assertions)]
+            DebugProPolicy::Default,
+        );
         NetworkManager {
             network_blocks: HashMap::new(),
             site_packs: HashMap::new(),
             db: db.clone(),
             in_flight_site_pack_syncs: Arc::new(Mutex::new(HashSet::new())),
-            resistance_mode: ResistanceModeManager::default(),
+            resistance_mode,
             account_manager,
-            safe_search_enforcements: HashMap::new(),
+            safe_search_enforcements,
+            policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
             #[cfg(debug_assertions)]
             debug_pro_policy: DebugProPolicy::Default,
         }
@@ -156,7 +212,8 @@ impl NetworkManager {
         host: String,
         enforcement: SafeSearchEnforcement,
     ) {
-        self.safe_search_enforcements.insert(host, enforcement);
+        Arc::make_mut(&mut self.safe_search_enforcements).insert(host, enforcement);
+        self.publish_snapshot();
     }
 
     pub fn get_account_manager(&self) -> &AccountManager {
@@ -174,6 +231,7 @@ impl NetworkManager {
     #[cfg(debug_assertions)]
     pub fn set_debug_pro_policy(&mut self, policy: DebugProPolicy) {
         self.debug_pro_policy = policy;
+        self.publish_snapshot();
     }
 
     #[cfg(debug_assertions)]

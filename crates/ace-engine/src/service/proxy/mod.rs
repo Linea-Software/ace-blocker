@@ -14,11 +14,10 @@ mod injection;
 use blocked_attempts::BlockedAttemptRecorder;
 use constants::*;
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -33,7 +32,8 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use crate::manager::{AccountManager, NetworkManager};
+use crate::db::EngineDB;
+use crate::manager::{NetworkManager, PolicySnapshotCell};
 use crate::service::proxy::csp::{
     csp_headers_block_script_injection, generate_nonce, modify_csp_headers_with_nonce,
 };
@@ -49,13 +49,13 @@ use ace_tun::{ConnectionInfo, Rule, RuleAction, RuleProtocol, TunRedirect};
 // ---------------------------------------------------------------------------
 
 /// Holds all state the inspectors need. Shared across all connections.
+///
+/// Hot-path inspection reads immutable [`PolicySnapshot`]s from `policy`
+/// without contending with `NetworkManager` write locks, SQLite I/O, or
+/// outbound HTTP requests.
 pub struct ProxyAdapter {
-    pub network_manager: Arc<RwLock<NetworkManager>>,
-    pub account_manager: AccountManager,
+    pub policy: Arc<PolicySnapshotCell>,
     blocked_attempts: Arc<BlockedAttemptRecorder>,
-    /// Hosts whose current Ace policy genuinely requires decrypted HTTP.
-    /// CONNECT inspection refreshes this before the interception decider runs.
-    pub interception_hosts: Arc<StdRwLock<HashSet<String>>>,
 }
 
 const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
@@ -65,27 +65,6 @@ impl ProxyAdapter {
     fn is_local_host(host: &str) -> bool {
         let trimmed = host.trim_matches(['[', ']']).trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
-    }
-
-    fn set_interception_required(&self, host: &str, required: bool) {
-        let normalized = normalize_proxy_host(host);
-        let already_present = self
-            .interception_hosts
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&normalized);
-        if already_present == required {
-            return;
-        }
-        let mut interception_hosts = self
-            .interception_hosts
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if required {
-            interception_hosts.insert(normalized);
-        } else {
-            interception_hosts.remove(&normalized);
-        }
     }
 
     /// Build a 404 + Clear-Site-Data response matching the mitm-proxy handler.
@@ -246,13 +225,10 @@ impl RequestInspector for ProxyAdapter {
         let host = authority.host();
 
         if Self::is_local_host(host) {
-            self.set_interception_required(host, false);
             return ConnectAction::Continue;
         }
 
-        let (blocking_result, requires_interception) =
-            self.network_manager.read().await.connect_host_policy(host);
-        self.set_interception_required(host, requires_interception);
+        let (blocking_result, _requires_interception) = self.policy.load().connect_host_policy(host);
 
         if blocking_result.is_blocked() {
             self.blocked_attempts.record();
@@ -282,8 +258,7 @@ impl RequestInspector for ProxyAdapter {
             return false;
         }
 
-        let (blocking_result, requires_interception) =
-            self.network_manager.read().await.connect_host_policy(host);
+        let (blocking_result, requires_interception) = self.policy.load().connect_host_policy(host);
         if blocking_result.is_blocked() {
             // Only hostname-level HTTPS blocks use an intercepted TLS response.
             // IP targets and other ports must terminate even if intercepted.
@@ -299,15 +274,15 @@ impl RequestInspector for ProxyAdapter {
         // hostname becomes allowed, close it even if another rule still needs
         // TLS inspection, so a new CONNECT uses the current policy.
         !self
-            .network_manager
-            .read()
-            .await
+            .policy
+            .load()
             .connect_host_policy(authority.host())
             .0
             .is_blocked()
     }
 
     async fn should_terminate_upgraded(&self, meta: &ConnMeta, uri: &http::Uri) -> bool {
+        let snapshot = self.policy.load();
         if let Ok(authority) = meta.authority.parse::<http::uri::Authority>() {
             if meta.is_tls && self.should_terminate_tunnel(&authority, true).await {
                 return true;
@@ -315,20 +290,12 @@ impl RequestInspector for ProxyAdapter {
             // Transparent HTTP carries the actual original TCP destination
             // in ConnMeta; its HTTP URI can identify a separate virtual host.
             // A later IP policy change must terminate the stream too.
-            if !meta.is_tls
-                && self
-                    .network_manager
-                    .read()
-                    .await
-                    .connect_host_policy(authority.host())
-                    .0
-                    .is_blocked()
-            {
+            if !meta.is_tls && snapshot.connect_host_policy(authority.host()).0.is_blocked() {
                 return true;
             }
         }
         !matches!(
-            self.network_manager.read().await.is_uri_blocked(uri),
+            snapshot.is_uri_blocked(uri),
             crate::core::BlockingResult::NotBlocked
         )
     }
@@ -364,12 +331,12 @@ impl RequestInspector for ProxyAdapter {
 
         // ── Block check & safe-search enforcement ──────────────────
         let (blocking_result, safe_search_enforcement) = {
-            let manager = self.network_manager.read().await;
-            let blocking = manager.is_uri_blocked(uri);
+            let snapshot = self.policy.load();
+            let blocking = snapshot.is_uri_blocked(uri);
             let safe_search = if matches!(blocking, crate::core::BlockingResult::NotBlocked)
                 && method != http::Method::CONNECT
             {
-                manager.get_safe_search_enforcement(uri)
+                snapshot.get_safe_search_enforcement(uri)
             } else {
                 None
             };
@@ -474,11 +441,7 @@ impl ResponseInspector for ProxyAdapter {
             && !csp_headers_block_script_injection(res.headers())
             && let Some(host) = request_host(req_head)
         {
-            let eligible = {
-                let manager = self.network_manager.read().await;
-                manager.has_scripts_of(host)
-            };
-            if eligible {
+            if self.policy.load().has_scripts_of(host) {
                 res.extensions_mut().insert(NeedsScriptInjection);
             }
         }
@@ -519,11 +482,7 @@ impl ResponseInspector for ProxyAdapter {
             return ResponseAction::Continue;
         };
 
-        let scripts = self
-            .network_manager
-            .read()
-            .await
-            .get_resistance_scripts_of(&host);
+        let scripts = self.policy.load().get_resistance_scripts_of(&host);
         if scripts.is_empty() {
             return ResponseAction::Continue;
         }
@@ -656,12 +615,12 @@ impl ResponseInspector for ProxyAdapter {
 /// Ordinary allowed browsing retains the browser's native TLS/HTTP fingerprint.
 #[derive(Debug)]
 pub struct ProxyInterceptDecider {
-    interception_hosts: Arc<StdRwLock<HashSet<String>>>,
+    policy: Arc<PolicySnapshotCell>,
 }
 
 impl ProxyInterceptDecider {
-    fn new(interception_hosts: Arc<StdRwLock<HashSet<String>>>) -> Self {
-        Self { interception_hosts }
+    fn new(policy: Arc<PolicySnapshotCell>) -> Self {
+        Self { policy }
     }
 }
 
@@ -676,13 +635,7 @@ impl InterceptDecider for ProxyInterceptDecider {
 
     fn should_intercept(&self, authority: &http::uri::Authority, sni: Option<&str>) -> bool {
         let host = authority.host();
-        let hosts = self
-            .interception_hosts
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let policy_requires_interception =
-            !hosts.is_empty() && hosts.contains(&normalize_proxy_host(host));
-        drop(hosts);
+        let policy_requires_interception = self.policy.load().connect_host_policy(host).1;
         let should_intercept = policy_requires_interception;
         debug!(
             authority = %authority,
@@ -717,12 +670,12 @@ fn wire_interception(
     config: ProxyConfig,
     request_inspector: Arc<dyn RequestInspector>,
     response_inspector: Arc<dyn ResponseInspector>,
-    interception_hosts: Arc<StdRwLock<HashSet<String>>>,
+    policy: Arc<PolicySnapshotCell>,
 ) -> MitmProxy {
     MitmProxy::new(config)
         .with_request_inspector(request_inspector)
         .with_response_inspector(response_inspector)
-        .with_intercept_decider(Arc::new(ProxyInterceptDecider::new(interception_hosts)))
+        .with_intercept_decider(Arc::new(ProxyInterceptDecider::new(policy)))
 }
 
 // ---------------------------------------------------------------------------
@@ -733,6 +686,7 @@ fn wire_interception(
 /// `ace-tun` (WinTun virtual adapter + userland TCP/IP stack).
 pub struct AceProxy {
     adapter: Arc<ProxyAdapter>,
+    statistics_db: Arc<EngineDB>,
     listen_addr: SocketAddr,
     http3_addr: SocketAddr,
     /// Shared with the background start-retry task (see [`AceProxy::start`]).
@@ -839,21 +793,21 @@ impl AceProxy {
             listen_port
         );
 
-        let interception_hosts = Arc::new(StdRwLock::new(HashSet::new()));
-
-        let account_manager = network_manager.read().await.get_account_manager().clone();
+        let (policy, statistics_db) = {
+            let manager = network_manager.read().await;
+            (manager.policy_snapshot(), manager.get_db())
+        };
 
         let adapter = Arc::new(ProxyAdapter {
-            network_manager,
-            account_manager,
+            policy,
             blocked_attempts: Arc::new(BlockedAttemptRecorder::default()),
-            interception_hosts,
         });
 
         let listen_addr = SocketAddr::from_str(&format!("127.0.0.1:{}", listen_port))?;
 
         Ok(Self {
             adapter,
+            statistics_db,
             listen_addr,
             http3_addr,
             tun: Arc::new(tun),
@@ -865,7 +819,7 @@ impl AceProxy {
         let cert_dir = Settings::get_cert_dir();
         // One event-driven worker handles statistics for every browser protocol.
         // It is independent of network enforcement and never holds up a 404.
-        let statistics_db = self.adapter.network_manager.read().await.get_db();
+        let statistics_db = self.statistics_db.clone();
         let statistics_worker =
             tokio::spawn(self.adapter.blocked_attempts.clone().persist(statistics_db));
 
@@ -886,22 +840,20 @@ impl AceProxy {
         }
 
         let adapter = self.adapter.clone();
+        let h3_policy = adapter.policy.clone();
         let proxy = wire_interception(
             config,
             adapter.clone() as Arc<dyn RequestInspector>,
             adapter.clone() as Arc<dyn ResponseInspector>,
-            adapter.interception_hosts.clone(),
+            adapter.policy.clone(),
         )
         .with_http3_sni_policy(Arc::new(move |host| {
             if ProxyAdapter::is_local_host(host) {
                 return false;
             }
-            // TLS certificate resolution is synchronous. Never block a runtime
-            // worker or reuse a stale CONNECT decision for QUIC admission.
-            let Ok(manager) = adapter.network_manager.try_read() else {
-                return false;
-            };
-            let (blocking_result, requires_inspection) = manager.connect_host_policy(host);
+            // Wait-free policy snapshot load: works synchronously inside QUIC
+            // certificate resolution without ever contending with writer locks.
+            let (blocking_result, requires_inspection) = h3_policy.load().connect_host_policy(host);
             http3_host_policy_admits(blocking_result, requires_inspection)
         }));
 
@@ -1744,7 +1696,7 @@ mod tests {
     #[tokio::test]
     async fn ip_connect_requires_inspection_when_dns_metadata_is_missing() {
         let (_manager, adapter) = adapter_with_resistance(false).await;
-        let decider = ProxyInterceptDecider::new(adapter.interception_hosts.clone());
+        let decider = ProxyInterceptDecider::new(adapter.policy.clone());
         for target in ["203.0.113.7:443", "[2001:db8::7]:443"] {
             let authority = target.parse().unwrap();
             let meta = ConnMeta {
@@ -1773,23 +1725,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn interception_is_opaque_by_default_and_enabled_only_by_policy() {
-        let interception_hosts = Arc::new(StdRwLock::new(HashSet::new()));
-        let decider = ProxyInterceptDecider::new(interception_hosts.clone());
+    #[tokio::test]
+    async fn interception_is_opaque_by_default_and_enabled_only_by_policy() {
+        let (manager, adapter) = adapter_with_resistance(false).await;
+        let decider = ProxyInterceptDecider::new(adapter.policy.clone());
         let ordinary: http::uri::Authority = "ordinary.example:443".parse().unwrap();
-        let inspected: http::uri::Authority = "inspect.example:443".parse().unwrap();
+        let inspected: http::uri::Authority = "example.com:443".parse().unwrap();
 
         assert!(!decider.should_intercept(&ordinary, None));
         assert!(!decider.should_intercept(&inspected, None));
 
-        interception_hosts
-            .write()
-            .unwrap()
-            .insert("inspect.example".to_string());
+        {
+            let mut manager = manager.write().await;
+            manager.set_resistance_mode_enabled(true).unwrap();
+        }
 
         assert!(!decider.should_intercept(&ordinary, None));
         assert!(decider.should_intercept(&inspected, None));
+    }
+
+    #[tokio::test]
+    async fn proxy_and_h3_policy_reads_never_block_under_network_manager_write_lock() {
+        let (manager, adapter) = adapter_with_resistance(true).await;
+        let decider = ProxyInterceptDecider::new(adapter.policy.clone());
+        let inspected: http::uri::Authority = "example.com:443".parse().unwrap();
+
+        // Hold an exclusive write lock on NetworkManager (simulating a backup
+        // restore or policy save). Wait-free snapshot reads must still succeed.
+        let _write_guard = manager.write().await;
+
+        assert!(decider.should_intercept(&inspected, None));
+        assert!(adapter.policy.load().has_scripts_of("example.com"));
+        let meta = conn_meta("example.com");
+        assert!(matches!(
+            adapter.inspect_connect(&meta, &inspected).await,
+            ConnectAction::Continue
+        ));
     }
 
     #[tokio::test]
@@ -1806,7 +1777,7 @@ mod tests {
             adapter.inspect_connect(&meta, &authority).await,
             ConnectAction::Continue
         ));
-        let decider = ProxyInterceptDecider::new(adapter.interception_hosts.clone());
+        let decider = ProxyInterceptDecider::new(adapter.policy.clone());
         assert!(!decider.should_intercept(&authority, None));
         assert!(adapter.should_terminate_blocked_tunnel(&authority).await);
 
@@ -1966,7 +1937,7 @@ mod tests {
         );
     }
     use crate::db::EngineDB;
-    use crate::manager::NetworkManager;
+    use crate::manager::{AccountManager, NetworkManager};
     use http_body_util::BodyExt;
 
     /// Builds a ProxyAdapter whose network manager has a resistance script for
@@ -2000,13 +1971,13 @@ mod tests {
             .get_resistance_mode_mut()
             .script_tree
             .insert("example.com", "console.log('boom');".to_string());
+        manager.sync_policy_snapshot();
+        let policy = manager.policy_snapshot();
         let manager = Arc::new(RwLock::new(manager));
 
         let adapter = ProxyAdapter {
-            network_manager: manager.clone(),
-            account_manager,
+            policy,
             blocked_attempts: Arc::new(BlockedAttemptRecorder::default()),
-            interception_hosts: Arc::new(StdRwLock::new(HashSet::new())),
         };
         (manager, adapter)
     }
@@ -2132,8 +2103,13 @@ mod tests {
 
     #[tokio::test]
     async fn free_script_injection_does_not_require_a_pro_lease() {
-        let (_manager, adapter) = adapter_with_resistance(true).await;
-        adapter.account_manager.update_is_pro_status(false).unwrap();
+        let (manager, adapter) = adapter_with_resistance(true).await;
+        manager
+            .read()
+            .await
+            .get_account_manager()
+            .update_is_pro_status(false)
+            .unwrap();
 
         let meta = conn_meta("example.com");
         let document = document_request("example.com");
@@ -2708,11 +2684,12 @@ mod tests {
         let recording = Arc::new(RecordingInspector {
             saw_request: saw_request.clone(),
         });
+        let (_manager, adapter) = adapter_with_resistance(false).await;
         let proxy = wire_interception(
             ProxyConfig::new(listen_addr, ca_dir.path()).verify_upstream(false),
             recording.clone() as Arc<dyn RequestInspector>,
             recording as Arc<dyn ResponseInspector>,
-            Arc::new(StdRwLock::new(HashSet::new())),
+            adapter.policy.clone(),
         );
         let handle = tokio::spawn(async move {
             let _ = proxy.run().await;
@@ -2758,11 +2735,20 @@ mod tests {
         let recording = Arc::new(RecordingInspector {
             saw_request: saw_request.clone(),
         });
+        let (manager, adapter) = adapter_with_resistance(true).await;
+        {
+            let mut manager = manager.write().await;
+            manager
+                .get_resistance_mode_mut()
+                .script_tree
+                .insert("localhost", "console.log('intercept');".to_string());
+            manager.sync_policy_snapshot();
+        }
         let proxy = wire_interception(
             ProxyConfig::new(listen_addr, ca_dir.path()).verify_upstream(false),
             recording.clone() as Arc<dyn RequestInspector>,
             recording as Arc<dyn ResponseInspector>,
-            Arc::new(StdRwLock::new(HashSet::from(["localhost".to_string()]))),
+            adapter.policy.clone(),
         );
         let handle = tokio::spawn(async move {
             let _ = proxy.run().await;

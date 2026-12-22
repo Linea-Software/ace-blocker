@@ -84,6 +84,7 @@ impl NetworkManager {
 
         net_list.set_schedule_mode(ScheduleMode::Always);
         self.network_blocks.insert(net_list_id.clone(), net_list);
+        self.publish_snapshot();
 
         Ok(net_list_id)
     }
@@ -118,6 +119,7 @@ impl NetworkManager {
         self.get_mut_network_block_from(network_block_id)
             .unwrap()
             .set_enabled(enabled);
+        self.publish_snapshot();
         Ok(())
     }
 
@@ -159,6 +161,7 @@ impl NetworkManager {
 
         self.network_blocks.remove(network_block_id);
         self.release_unused_site_pack_pools();
+        self.publish_snapshot();
         Ok(())
     }
 
@@ -196,6 +199,7 @@ impl NetworkManager {
         self.get_mut_network_block_from(network_block_id)
             .unwrap()
             .set_safe_search(enabled);
+        self.publish_snapshot();
         Ok(())
     }
 

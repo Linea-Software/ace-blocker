@@ -132,6 +132,7 @@ impl NetworkManager {
         )?;
 
         network_block.set_lock(new_lock);
+        self.publish_snapshot();
 
         Ok(())
     }

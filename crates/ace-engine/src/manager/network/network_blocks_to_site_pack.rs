@@ -151,6 +151,7 @@ impl NetworkManager {
             .map_err(|error| NetworkManagerOpErr::InternalError {
                 message: error.to_string(),
             })?;
+        self.publish_snapshot();
 
         Ok(())
     }
@@ -185,6 +186,7 @@ impl NetworkManager {
             .expect("network block was validated before persistence")
             .remove_site_pack(site_pack_id);
         self.release_unused_site_pack_pools();
+        self.publish_snapshot();
 
         Ok(())
     }

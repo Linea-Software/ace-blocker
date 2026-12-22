@@ -253,6 +253,7 @@ impl NetworkManager {
         if let Some(content_list) = self.get_mut_network_block_from(network_block_id) {
             content_list.set_schedule(schedule_entries_core);
         }
+        self.publish_snapshot();
 
         Ok(())
     }

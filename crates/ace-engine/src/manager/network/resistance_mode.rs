@@ -132,10 +132,12 @@ impl NetworkManager {
             return Err(NetworkManagerOpErr::ProPlanRequired);
         }
         self.db.set_script_state((*id).as_ref(), enabled)?;
-        Ok(self
+        let changed = self
             .resistance_mode
             .script_tree
-            .set_script_enabled(id, enabled))
+            .set_script_enabled(id, enabled);
+        self.publish_snapshot();
+        Ok(changed)
     }
 
     fn persist_resistance_mode_settings(
@@ -184,6 +186,7 @@ impl NetworkManager {
         self.persist_resistance_mode_settings(enabled, &next_lock)?;
         self.resistance_mode.enabled = enabled;
         self.resistance_mode.lock = next_lock;
+        self.publish_snapshot();
         Ok(())
     }
 
@@ -221,6 +224,7 @@ impl NetworkManager {
 
         self.persist_resistance_mode_settings(self.resistance_mode.enabled, &lock)?;
         self.resistance_mode.lock = lock;
+        self.publish_snapshot();
         Ok(())
     }
 
@@ -311,6 +315,7 @@ impl NetworkManager {
 
             self.resistance_mode.script_tree = previous_tree;
             self.resistance_mode.scripts_load_error = previous_load_error;
+            self.publish_snapshot();
             if let Err(error) = crate::core::utils::remove_superseded_dir(&failed_dir) {
                 warn!(%error, path = %failed_dir.display(),
                     "failed to clean up uncommitted resistance scripts");
@@ -353,6 +358,7 @@ impl NetworkManager {
                 info!("Resistance engine reloaded successfully.");
                 self.resistance_mode.script_tree = new_tree;
                 self.resistance_mode.scripts_load_error = None;
+                self.publish_snapshot();
                 Ok(())
             }
             Err(error) => {
@@ -362,6 +368,7 @@ impl NetworkManager {
                 );
                 self.resistance_mode.script_tree = old_tree;
                 self.resistance_mode.scripts_load_error = Some(error.to_string());
+                self.publish_snapshot();
                 Err(error)
             }
         }

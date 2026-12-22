@@ -8,7 +8,6 @@ use std::{
 };
 
 use super::{NetworkManager, error::NetworkManagerOpErr};
-use crate::core::{BlockingResult, network_block::uri_hash::UriHash};
 use crate::core::{
     RemoteSitePackId, SitePack, SitePackId, SitePackImportError, SitePackVersion,
     common::percentage::Percentage,
@@ -22,15 +21,6 @@ use crate::core::{
 };
 use crate::{service::clients::AceServerClient, settings::Settings};
 use chrono::Local;
-use moka::sync::Cache;
-
-type BlockDecisionCache = Cache<UriHash, BlockingResult>;
-
-fn invalidate_caches(caches: &[BlockDecisionCache]) {
-    for cache in caches {
-        cache.invalidate_all();
-    }
-}
 
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -158,7 +148,7 @@ fn run_local_import(
     site_pack_id: SitePackId,
     main_db: Arc<crate::db::EngineDB>,
     sync_guard: SitePackSyncGuard,
-    related_caches: Vec<BlockDecisionCache>,
+    policy_snapshot: Arc<crate::manager::PolicySnapshotCell>,
 ) -> SitePackImportStream<'static> {
     Box::pin(stream! {
         let _sync_guard = sync_guard;
@@ -272,7 +262,9 @@ fn run_local_import(
 
         match activation {
             Ok(()) => {
-                invalidate_caches(&related_caches);
+                policy_snapshot
+                    .load()
+                    .invalidate_caches_for_site_pack(&site_pack_id);
                 yield SitePackCreationStatus::Completed {
                     site_pack_id,
                     progress: Percentage::new(100.0),
@@ -288,15 +280,10 @@ fn run_local_import(
 }
 
 impl NetworkManager {
-    fn caches_for_pack(&self, id: &SitePackId) -> Vec<BlockDecisionCache> {
-        self.network_blocks
-            .values()
-            .filter(|block| block.has_site_pack(id))
-            .map(|block| block.results_cache_handle())
-            .collect()
-    }
-
     fn invalidate_pack_decisions(&self, id: &SitePackId) {
+        self.policy_snapshot
+            .load()
+            .invalidate_caches_for_site_pack(id);
         for block in self
             .network_blocks
             .values()
@@ -533,14 +520,14 @@ impl NetworkManager {
         // The long-running import owns its sync slot, but never closes the live DB
         // until a validated replacement is ready.
         let guard = self.begin_site_pack_sync(&site_pack_id)?;
-        let related_caches = self.caches_for_pack(&site_pack_id);
+        let policy_snapshot = self.policy_snapshot();
         Ok(run_local_import(
             site_pack_arc,
             stored_sources,
             site_pack_id,
             self.db.clone(),
             guard,
-            related_caches,
+            policy_snapshot,
         ))
     }
 
@@ -583,6 +570,7 @@ impl NetworkManager {
             .for_each(|(_, content_list)| {
                 content_list.remove_site_pack(site_pack_id);
             });
+        self.publish_snapshot();
 
         if let Err(error) = fs::remove_dir_all(db_path.as_path()) {
             error!(
@@ -658,7 +646,7 @@ impl NetworkManager {
 
             let site_pack_arc_clone = site_pack_arc.clone();
             let db_clone = self.db.clone();
-            let related_caches = self.caches_for_pack(&site_pack_id);
+            let policy_snapshot = self.policy_snapshot();
 
             let import_stream = Box::pin(stream! {
                 let _guard = guard;
@@ -787,7 +775,9 @@ impl NetworkManager {
                 };
 
                 if restore_result.is_ok() {
-                    invalidate_caches(&related_caches);
+                    policy_snapshot
+                        .load()
+                        .invalidate_caches_for_site_pack(&site_pack_id);
                 }
                 if let Err(error) = restore_result {
                     yield SitePackCreationStatus::Failed {
@@ -829,14 +819,14 @@ impl NetworkManager {
         }
 
         let sources = site_pack_arc.read().unwrap().get_sources().clone();
-        let related_caches = self.caches_for_pack(&site_pack_id);
+        let policy_snapshot = self.policy_snapshot();
         Ok(run_local_import(
             site_pack_arc,
             sources,
             site_pack_id,
             self.db.clone(),
             guard,
-            related_caches,
+            policy_snapshot,
         ))
     }
 
@@ -1562,7 +1552,7 @@ mod tests {
             id.clone(),
             ctx.manager.db.clone(),
             guard,
-            Vec::new(),
+            ctx.manager.policy_snapshot(),
         )
         .collect()
         .await;
@@ -1587,7 +1577,7 @@ mod tests {
             id.clone(),
             ctx.manager.db.clone(),
             guard,
-            Vec::new(),
+            ctx.manager.policy_snapshot(),
         );
         assert!(matches!(
             stream.next().await,
@@ -1642,7 +1632,7 @@ mod tests {
             id.clone(),
             ctx.manager.db.clone(),
             guard,
-            Vec::new(),
+            ctx.manager.policy_snapshot(),
         );
         assert!(matches!(
             stream.next().await,

@@ -52,6 +52,7 @@ impl NetworkManager {
         self.get_mut_network_block_from(network_block_id)
             .expect("block cannot disappear under the manager write lock")
             .replace_exceptions(prepared);
+        self.publish_snapshot();
         Ok(results)
     }
 
@@ -115,6 +116,7 @@ impl NetworkManager {
                 ),
             });
         }
+        self.publish_snapshot();
 
         Ok(())
     }
