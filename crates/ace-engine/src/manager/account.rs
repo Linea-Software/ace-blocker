@@ -16,32 +16,7 @@ use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
-/// Development-only entitlement override shared atomically via [`AccountManager`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DebugProPolicy {
-    Pro,
-    Free,
-    Default,
-}
-
-#[cfg(debug_assertions)]
-impl DebugProPolicy {
-    const fn to_u8(self) -> u8 {
-        match self {
-            Self::Default => 0,
-            Self::Pro => 1,
-            Self::Free => 2,
-        }
-    }
-
-    const fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Pro,
-            2 => Self::Free,
-            _ => Self::Default,
-        }
-    }
-}
+pub use ace_engine_protocol::types::DebugProPolicy;
 
 /// Typed error for account persistence, credential validation, and entitlement refresh.
 #[derive(Debug, Clone, Error)]

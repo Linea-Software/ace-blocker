@@ -14,7 +14,7 @@ pub(super) async fn get_lock(
     let lock = network_block.get_lock();
 
     Ok(GetNetworkLockResponse {
-        lock: NetworkListLockSchema::from_lock(
+        lock: super::schemas::network_list_lock_schema_from_lock(
             lock,
             network_block_id,
             network_block.is_locked(&crate::trusted_time::locking_now()),

@@ -8,22 +8,7 @@ use super::NetworkManager;
 ///
 /// Operational status requires at least one enabled script allowed by the account.
 /// Priority: disabled > scripts_missing > scripts_invalid > no_scripts_enabled.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum EnforcementStatus {
-    /// Resistance Mode is enforcing on covered allowed sites right now.
-    Operational,
-    /// The master switch is off.
-    Disabled,
-    /// No script catalog/tree is installed (never downloaded or deleted).
-    ScriptsMissing,
-    /// The installed catalog failed to load (corrupt/unreadable).
-    ScriptsInvalid,
-    /// Scripts are installed but every script is disabled.
-    NoScriptsEnabled,
-}
+pub use ace_engine_protocol::types::EnforcementStatus;
 
 impl NetworkManager {
     /// Returns true if the resistance mode is currently locked.

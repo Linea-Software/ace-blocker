@@ -1,0 +1,31 @@
+[package]
+name = "ace-engine-protocol"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight Remoc RPC contract, shared DTOs, and client bridge between ace-app and ace-engine"
+
+[dependencies]
+chrono = { version = "~0.4", features = ["serde"] }
+eyre = "~0.6"
+nutype = { version = "~0.8", features = [
+  "serde",
+  "schemars08",
+  "derive_unchecked",
+] }
+remoc = { version = "0.20.4", default-features = false, features = [
+  "rch",
+  "rtc",
+] }
+schemars = { version = "~1.2", features = ["uuid1", "chrono04"] }
+serde = { version = "~1.0", features = ["derive"] }
+serde_json = "~1.0"
+strum = { version = "~0.28", features = ["derive"] }
+tokio = { version = "~1.54", features = ["io-util", "net", "sync", "time"] }
+uuid = { version = "~1.29", features = ["v7", "v5", "v4", "serde"] }
+
+[dependencies.xxhash-rust]
+version = "~0.8"
+features = ["xxh3"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "~0.62", features = ["Win32_Foundation"] }

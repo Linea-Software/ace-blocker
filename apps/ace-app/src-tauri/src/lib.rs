@@ -1,8 +1,8 @@
 mod desktop_auth;
 mod diagnostics;
 mod list_preview;
-use ace_engine::service::api::bridge;
-use ace_engine::service::api::rpc::RpcError;
+use ace_engine_protocol::bridge;
+use ace_engine_protocol::rpc::RpcError;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
@@ -50,7 +50,7 @@ pub fn get_capability_token_path() -> Result<PathBuf, String> {
     #[cfg(target_os = "linux")]
     {
         // The service must not disagree with this normal user's XDG_DATA_DIRS.
-        Ok(PathBuf::from(ace_engine::settings::LINUX_SHARED_DATA_DIR).join("capability.token"))
+        Ok(PathBuf::from(ace_engine_protocol::LINUX_SHARED_DATA_DIR).join("capability.token"))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -163,7 +163,7 @@ async fn engine_call(op: String, args: Value) -> Result<Value, RpcError> {
 async fn engine_stream(
     op: String,
     args: Value,
-    on_event: Channel<ace_engine::core::network_block::site_pack::SitePackCreationStatus>,
+    on_event: Channel<ace_engine_protocol::types::SitePackCreationStatus>,
 ) -> Result<(), RpcError> {
     authorize_webview_operation(&op)?;
     let mut receiver = bridge_stream_with_capability_refresh(&op, args).await?;
@@ -265,7 +265,7 @@ mod linux_shared_data_tests {
     fn app_and_engine_use_the_same_capability_file() {
         assert_eq!(
             super::get_capability_token_path().unwrap(),
-            ace_engine::settings::Settings::get_capability_token_path()
+            std::path::PathBuf::from(ace_engine_protocol::LINUX_SHARED_DATA_DIR).join("capability.token")
         );
     }
 }

@@ -63,11 +63,7 @@ pub(super) async fn show_files() -> Result<(), ApiError> {
 
 // ── update-check-interval controls ──
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateCheckIntervalResponse {
-    pub interval_seconds: u64,
-}
+pub use ace_engine_protocol::rpc::UpdateCheckIntervalResponse;
 
 pub(super) async fn get_update_check_interval(
     app_state: AppState,

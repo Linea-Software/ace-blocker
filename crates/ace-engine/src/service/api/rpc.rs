@@ -1,345 +1,29 @@
-//! Typed remoc RPC facade over transport-independent policy-enforcing operations.
-//! No REST routes or JSON RPC wire protocol.
-//! All state-changing calls require the existing installation capability.
-//! The Windows named-pipe ACL is additional OS-layer protection, not an
-//! authorization substitute.
-#[cfg(debug_assertions)]
-use super::operations_dev::UpdateCheckIntervalResponse;
+//! Engine-side implementation of the typed `ace_engine_protocol::rpc::EngineControl`
+//! trait. All state-changing calls require the existing installation capability.
 use super::{AppState, schemas::*};
 use crate::core::network_block::site_pack::SitePackCreationStatus;
-#[cfg(not(debug_assertions))]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UpdateCheckIntervalResponse {
-    pub interval_seconds: u64,
-}
+pub use ace_engine_protocol::rpc::{
+    EngineControl, EngineControlClient, EngineControlServerShared, RpcError, RpcResponse,
+    RpcResult, UnlockConfirmOutcome, UpdateCheckIntervalResponse,
+};
 use remoc::rtc::CallError;
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RpcError {
-    pub status: u16,
-    pub code: String,
-    pub error: String,
-}
-
-impl From<super::error::ApiError> for RpcError {
-    fn from(error: super::error::ApiError) -> Self {
-        Self {
-            status: error.status(),
-            code: error.code().to_owned(),
-            error: error.message(),
-        }
+fn api_error_to_rpc(error: super::error::ApiError) -> RpcError {
+    RpcError {
+        status: error.status(),
+        code: error.code().to_owned(),
+        error: error.message(),
     }
 }
 
-impl RpcError {
-    fn forbidden() -> Self {
-        super::error::ApiError::CapabilityRequired(
-            "This action requires a valid capability token".to_string(),
-        )
-        .into()
-    }
-
-    // Debug operations unavailable in release builds or on unsupported
-    // platforms return the same stable RPC error envelope.
-    fn internal(error: impl std::fmt::Display) -> Self {
-        super::error::ApiError::Internal(error.to_string()).into()
-    }
+fn rpc_forbidden() -> RpcError {
+    api_error_to_rpc(super::error::ApiError::CapabilityRequired(
+        "This action requires a valid capability token".to_string(),
+    ))
 }
 
-pub type RpcResult<T> = Result<T, RpcError>;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RpcResponse {
-    pub status: u16,
-    pub body: serde_json::Value,
-}
-
-/// Wire-safe result for the unlock flow. The Tauri bridge preserves the
-/// existing HTTP-shaped {status, body} UI contract at the presentation edge.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum UnlockConfirmOutcome {
-    TooEarly(TooEarlyResponse),
-    Unlocked(UnlockChallengeConfirmResponse),
-}
-
-/// One remote trait method per original control operation. This is *not*
-/// a JSON command router: Remoc generates request enums and dispatch.
-#[remoc::rtc::remote]
-pub trait EngineControl {
-    async fn get_account_info(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<AccountInfoResponse>, CallError>;
-    async fn refresh_account(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<AccountInfoResponse>, CallError>;
-    async fn accept_tos(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError>;
-    async fn set_api_key(
-        &self,
-        capability: Option<String>,
-        payload: SetApiKeyRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn logout(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError>;
-    async fn export_backup(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<crate::manager::network::backup::EngineBackup>, CallError>;
-    async fn export_backup_to_cloud(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn import_backup_from_cloud(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn import_backup(
-        &self,
-        capability: Option<String>,
-        payload: crate::manager::network::backup::EngineBackup,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn get_dashboard_snapshot(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<DashboardSnapshotResponse>, CallError>;
-    async fn get_debug_pro_policy(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<crate::manager::network::DebugProPolicy>, CallError>;
-    async fn set_debug_pro_policy(
-        &self,
-        capability: Option<String>,
-        policy: crate::manager::network::DebugProPolicy,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn hide_files(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError>;
-    async fn show_files(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError>;
-    async fn get_update_check_interval(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<UpdateCheckIntervalResponse>, CallError>;
-    async fn set_update_check_interval(
-        &self,
-        capability: Option<String>,
-        seconds: u64,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn reset_tos(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError>;
-    async fn get_lock(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-    ) -> Result<RpcResult<GetNetworkLockResponse>, CallError>;
-    async fn set_lock(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: SetNetworkLockRequest,
-    ) -> Result<RpcResult<SetNetworkLockResponse>, CallError>;
-    async fn get_net_block_to_site_pack_connections(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-    ) -> Result<RpcResult<GetNetListToSitePacksResponse>, CallError>;
-    async fn add_net_block_to_site_pack_connection(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: AddNetListToSitePackRequest,
-    ) -> Result<RpcResult<AddNetListToSitePackResponse>, CallError>;
-    async fn remove_net_block_to_site_pack_connection(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        site_pack_id: String,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn rename_network_block(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: RenameNetworkBlockRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn get_all_network_blocks(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<GetAllNetworkBlocksResponse>, CallError>;
-    async fn create_network_block(
-        &self,
-        capability: Option<String>,
-        payload: CreateNetworkBlockRequest,
-    ) -> Result<RpcResult<CreateNetworkBlockResponse>, CallError>;
-    async fn save_network_block(
-        &self,
-        capability: Option<String>,
-        payload: SaveNetworkBlockRequest,
-    ) -> Result<RpcResult<SaveNetworkBlockResponse>, CallError>;
-    async fn delete_network_block(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn set_network_block_safe_search(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: SetEnabledRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn set_network_block_enabled(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: SetEnabledRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn set_network_block_icon(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: SetIconRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn get_resistance_mode_settings(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<ResistanceModeSettings>, CallError>;
-    async fn set_resistance_mode_enabled(
-        &self,
-        capability: Option<String>,
-        payload: SetEnabledRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn set_resistance_mode_lock(
-        &self,
-        capability: Option<String>,
-        payload: SetNetworkLockRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn get_all_scripts(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<GetAllScriptsResponse>, CallError>;
-    async fn get_script(
-        &self,
-        capability: Option<String>,
-        script_id: String,
-    ) -> Result<RpcResult<ScriptInfo>, CallError>;
-    async fn set_script_enabled(
-        &self,
-        capability: Option<String>,
-        script_id: String,
-        payload: SetEnabledRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn download_resistance_scripts(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn get_schedule_entries(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-    ) -> Result<RpcResult<GetScheduleEntriesResponse>, CallError>;
-    async fn add_schedule_entries(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: AddScheduleEntriesRequest,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn edit_schedule_entry(
-        &self,
-        capability: Option<String>,
-        schedule_entry_id: uuid::Uuid,
-        entry: BaseScheduleEntrySchema,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn delete_schedule_entry(
-        &self,
-        capability: Option<String>,
-        schedule_entry_id: uuid::Uuid,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn get_all_site_packs(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<GetAllSitePacksResponse>, CallError>;
-    async fn create_site_pack(
-        &self,
-        capability: Option<String>,
-        payload: CreateSitePackRequest,
-    ) -> Result<RpcResult<remoc::rch::mpsc::Receiver<SitePackCreationStatus>>, CallError>;
-    async fn delete_site_pack(
-        &self,
-        capability: Option<String>,
-        site_pack_id: String,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn resync_site_pack(
-        &self,
-        capability: Option<String>,
-        site_pack_id: String,
-    ) -> Result<RpcResult<remoc::rch::mpsc::Receiver<SitePackCreationStatus>>, CallError>;
-    async fn get_site_pack_sources(
-        &self,
-        capability: Option<String>,
-        site_pack_id: String,
-    ) -> Result<RpcResult<GetSitePackSourcesResponse>, CallError>;
-    async fn add_site_pack_source(
-        &self,
-        capability: Option<String>,
-        site_pack_id: String,
-        payload: AddSitePackSourceRequest,
-    ) -> Result<RpcResult<AddSitePackSourceResponse>, CallError>;
-    async fn delete_site_pack_source(
-        &self,
-        capability: Option<String>,
-        source_id: uuid::Uuid,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn re_enable_remote_site_packs(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn ping(&self, capability: Option<String>) -> Result<RpcResult<String>, CallError>;
-    async fn get_version(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<VersionInfo>, CallError>;
-    async fn open_pro_page(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<String>, CallError>;
-    async fn check_updates(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<UpdateCheckResponse>, CallError>;
-    async fn trigger_content_update(
-        &self,
-        capability: Option<String>,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn shutdown(
-        &self,
-        capability: Option<String>,
-        reply_ack: remoc::rch::oneshot::Receiver<()>,
-    ) -> Result<RpcResult<()>, CallError>;
-    async fn initiate_unlock(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-    ) -> Result<RpcResult<UnlockChallengeInitiateResponse>, CallError>;
-    async fn confirm_unlock(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: UnlockChallengeConfirmRequest,
-    ) -> Result<RpcResult<UnlockConfirmOutcome>, CallError>;
-    async fn get_user_rules(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-    ) -> Result<RpcResult<GetUserDefinedRulesResponse>, CallError>;
-    async fn add_user_rules(
-        &self,
-        capability: Option<String>,
-        network_block_id: uuid::Uuid,
-        payload: AddUserDefinedRulesRequest,
-    ) -> Result<RpcResult<AddUserDefinedRulesResponse>, CallError>;
-    async fn delete_user_rule(
-        &self,
-        capability: Option<String>,
-        user_rule_id: uuid::Uuid,
-    ) -> Result<RpcResult<()>, CallError>;
+fn rpc_internal(error: impl std::fmt::Display) -> RpcError {
+    api_error_to_rpc(super::error::ApiError::Internal(error.to_string()))
 }
 
 pub struct EngineRpc {
@@ -353,7 +37,7 @@ impl EngineRpc {
         }
         let Some(expected) = self.state.capability_token.as_deref() else {
             return if self.state.enforce_capability {
-                Err(RpcError::forbidden())
+                Err(rpc_forbidden())
             } else {
                 Ok(())
             };
@@ -361,7 +45,7 @@ impl EngineRpc {
         match presented {
             Some(token) if super::security::tokens_match(token, expected) => Ok(()),
             None if !self.state.enforce_capability => Ok(()),
-            _ => Err(RpcError::forbidden()),
+            _ => Err(rpc_forbidden()),
         }
     }
 
@@ -372,14 +56,14 @@ impl EngineRpc {
         operation: F,
     ) -> Result<RpcResult<T>, CallError>
     where
-        E: Into<RpcError>,
+        E: Into<super::error::ApiError>,
         F: FnOnce(AppState) -> Fut,
         Fut: std::future::Future<Output = Result<T, E>>,
     {
         if let Err(error) = self.check_capability(capability.as_deref(), requires_write) {
             return Ok(Err(error));
         }
-        Ok(operation(self.state.clone()).await.map_err(Into::into))
+        Ok(operation(self.state.clone()).await.map_err(|e| api_error_to_rpc(e.into())))
     }
 
     async fn run_authorized_unit<T, E, F, Fut>(
@@ -389,7 +73,7 @@ impl EngineRpc {
         operation: F,
     ) -> Result<RpcResult<()>, CallError>
     where
-        E: Into<RpcError>,
+        E: Into<super::error::ApiError>,
         F: FnOnce(AppState) -> Fut,
         Fut: std::future::Future<Output = Result<T, E>>,
     {
@@ -399,7 +83,7 @@ impl EngineRpc {
         Ok(operation(self.state.clone())
             .await
             .map(|_| ())
-            .map_err(Into::into))
+            .map_err(|e| api_error_to_rpc(e.into())))
     }
 
     async fn run_authorized_infallible<T, F, Fut>(
@@ -500,7 +184,7 @@ impl EngineControl for EngineRpc {
     async fn export_backup(
         &self,
         capability: Option<String>,
-    ) -> Result<RpcResult<crate::manager::network::backup::EngineBackup>, CallError> {
+    ) -> Result<RpcResult<ace_engine_protocol::types::EngineBackup>, CallError> {
         // Export includes policy names, rules and schedules; this is a
         // sensitive read, not a public health/status endpoint.
         self.run_authorized(capability, true, super::operations_backup::export_backup)
@@ -534,7 +218,7 @@ impl EngineControl for EngineRpc {
     async fn import_backup(
         &self,
         capability: Option<String>,
-        payload: crate::manager::network::backup::EngineBackup,
+        payload: ace_engine_protocol::types::EngineBackup,
     ) -> Result<RpcResult<()>, CallError> {
         self.run_authorized_unit(capability, true, |state| {
             super::operations_backup::import_backup(state, payload)
@@ -557,11 +241,11 @@ impl EngineControl for EngineRpc {
     async fn get_debug_pro_policy(
         &self,
         capability: Option<String>,
-    ) -> Result<RpcResult<crate::manager::network::DebugProPolicy>, CallError> {
+    ) -> Result<RpcResult<ace_engine_protocol::types::DebugProPolicy>, CallError> {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -573,13 +257,13 @@ impl EngineControl for EngineRpc {
     async fn set_debug_pro_policy(
         &self,
         capability: Option<String>,
-        policy: crate::manager::network::DebugProPolicy,
+        policy: ace_engine_protocol::types::DebugProPolicy,
     ) -> Result<RpcResult<()>, CallError> {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
             let _ = policy;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -594,7 +278,7 @@ impl EngineControl for EngineRpc {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -606,7 +290,7 @@ impl EngineControl for EngineRpc {
         #[cfg(all(debug_assertions, not(target_os = "windows")))]
         {
             let _ = capability;
-            Ok(Err(RpcError::internal(
+            Ok(Err(rpc_internal(
                 "file visibility controls are only available on Windows",
             )))
         }
@@ -616,7 +300,7 @@ impl EngineControl for EngineRpc {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -628,7 +312,7 @@ impl EngineControl for EngineRpc {
         #[cfg(all(debug_assertions, not(target_os = "windows")))]
         {
             let _ = capability;
-            Ok(Err(RpcError::internal(
+            Ok(Err(rpc_internal(
                 "file visibility controls are only available on Windows",
             )))
         }
@@ -641,7 +325,7 @@ impl EngineControl for EngineRpc {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -663,7 +347,7 @@ impl EngineControl for EngineRpc {
         {
             let _ = capability;
             let _ = seconds;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -678,7 +362,7 @@ impl EngineControl for EngineRpc {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
-            return Ok(Err(RpcError::internal(
+            return Ok(Err(rpc_internal(
                 "developer operations are not available in release builds",
             )));
         }
@@ -1511,7 +1195,7 @@ mod remoc_tests {
             .network_manager
             .write()
             .await
-            .set_debug_pro_policy(crate::manager::network::DebugProPolicy::Pro);
+            .set_debug_pro_policy(ace_engine_protocol::types::DebugProPolicy::Pro);
         let source = temp.path().join("tiny-hosts.txt");
         std::fs::write(&source, "0.0.0.0 example.test\n0.0.0.0 another.example\n")
             .expect("write local test source");

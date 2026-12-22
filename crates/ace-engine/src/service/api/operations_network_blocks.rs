@@ -24,7 +24,7 @@ pub(super) async fn get_all_network_blocks(state: AppState) -> GetAllNetworkBloc
     let network_blocks = manager
         .get_all_network_blocks()
         .into_iter()
-        .map(|net_block| NetworkBlockSchema::from((net_block, &now)))
+        .map(|net_block| super::schemas::network_block_to_schema(net_block, &now))
         .collect();
 
     GetAllNetworkBlocksResponse { network_blocks }
@@ -47,7 +47,7 @@ pub(super) async fn create_network_block(
         .get_network_block_from(&block_id)
         .expect("newly created block must exist in manager");
     Ok(CreateNetworkBlockResponse {
-        network_block: NetworkBlockSchema::from((block, &Local::now())),
+        network_block: super::schemas::network_block_to_schema(block, &Local::now()),
     })
 }
 
@@ -113,12 +113,12 @@ pub(super) async fn save_network_block(
     let draft_block_id = NetworkBlockId::from(payload.id.unwrap_or(uuid::Uuid::nil()));
     let mut schedule = Vec::with_capacity(payload.schedule_entries.len());
     for entry in payload.schedule_entries {
-        let proposed = entry
-            .to_schedule_entry(
-                ScheduleEntryId::from(uuid::Uuid::now_v7()),
-                draft_block_id.clone(),
-            )
-            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        let proposed = super::schemas::schedule_entry_from_schema(
+            &entry,
+            ScheduleEntryId::from(uuid::Uuid::now_v7()),
+            draft_block_id.clone(),
+        )
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
         schedule.push(proposed);
     }
     let site_pack_ids = payload
@@ -148,6 +148,6 @@ pub(super) async fn save_network_block(
         .get_network_block_from(&id)
         .expect("saved block must be published after transaction");
     Ok(SaveNetworkBlockResponse {
-        network_block: NetworkBlockSchema::from((block, &Local::now())),
+        network_block: super::schemas::network_block_to_schema(block, &Local::now()),
     })
 }

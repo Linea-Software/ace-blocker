@@ -1,7 +1,7 @@
 //! Read-only preview of manually entered websites. Uses the same parser as the
 //! engine; accepts no file paths or URLs to fetch and never changes protection.
 use ace_domain_blocklist::{detect_format, DomainLineParsingResult, DomainListFormatKind};
-use ace_engine::core::network_block::site_pack::site_pack_db::hash_host;
+use ace_engine_protocol::hash_host;
 use serde::Serialize;
 use std::collections::HashSet;
 

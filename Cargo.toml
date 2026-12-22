@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/ace-domain-blocklist",
+  "crates/ace-engine-protocol",
   "crates/ace-engine",
   "crates/ace-tun",
   "crates/ace-watchdog",
@@ -12,6 +13,7 @@ members = [
 ]
 default-members = [
   "crates/ace-domain-blocklist",
+  "crates/ace-engine-protocol",
   "crates/ace-engine",
   "crates/ace-tun",
   "crates/ace-watchdog",

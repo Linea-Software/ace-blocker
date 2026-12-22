@@ -9,7 +9,11 @@ fn block_lock_snapshot(
     block: &crate::core::NetworkBlock,
     now: &chrono::DateTime<Local>,
 ) -> NetworkListLockSchema {
-    NetworkListLockSchema::from_lock(block.get_lock(), *block.get_id(), block.is_locked(now))
+    super::schemas::network_list_lock_schema_from_lock(
+        block.get_lock(),
+        *block.get_id(),
+        block.is_locked(now),
+    )
 }
 
 pub(super) async fn get_dashboard_snapshot(

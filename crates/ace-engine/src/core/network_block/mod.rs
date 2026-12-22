@@ -34,32 +34,7 @@ use nutype::nutype;
 ))]
 pub struct NetworkBlockId(Uuid);
 
-/// Whether an enabled block enforces continuously or only in configured windows.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum ScheduleMode {
-    Always,
-    Scheduled,
-}
-
-impl ScheduleMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Always => "always",
-            Self::Scheduled => "scheduled",
-        }
-    }
-
-    pub fn parse_persisted(value: &str) -> Option<Self> {
-        match value {
-            "always" => Some(Self::Always),
-            "scheduled" => Some(Self::Scheduled),
-            _ => None,
-        }
-    }
-}
+pub use ace_engine_protocol::types::ScheduleMode;
 
 /// A cache's cumulative counters and current approximate number of entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

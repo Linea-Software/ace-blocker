@@ -51,6 +51,7 @@ path = "src/bin/stress_netblocks.rs"
 required-features = ["dev-tools"]
 
 [dependencies]
+ace-engine-protocol = { path = "../ace-engine-protocol" }
 ace-watchdog-protocol = { path = "../ace-watchdog-protocol" }
 ace-update-security = { path = "../ace-update-security" }
 semver = "1.0.28"

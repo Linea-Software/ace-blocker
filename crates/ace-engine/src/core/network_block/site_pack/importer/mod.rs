@@ -9,47 +9,11 @@ pub use importer::Importer;
 pub use stream::{SitePackCreationStatus, SitePackImportPhase, SitePackImportStream};
 
 use nutype::nutype;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use strum_macros::{Display, EnumString};
 use thiserror::Error;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Display, EnumString, JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum SitePackFormat {
-    #[strum(serialize = "standard")]
-    Standard,
-    #[strum(serialize = "wildcard")]
-    WildCardDomains,
-    /// Let the engine detect the format by sampling the file content.
-    #[serde(rename = "auto")]
-    #[strum(serialize = "auto")]
-    Auto,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Display, EnumString, JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum SitePackSourceType {
-    Url,
-    File,
-    /// Inline blocklist content, persisted with the source metadata.
-    Text,
-}
-
-#[nutype(
-    validate(predicate = crate::core::common::domain_types::is_safe_site_pack_id),
-    derive(
-        Debug, Clone, PartialEq, Eq, Hash, TryFrom, FromStr, Display,
-        Deref, AsRef, Serialize, Deserialize, JsonSchema
-    )
-)]
-pub struct SitePackId(String);
+pub use ace_engine_protocol::types::{SitePackFormat, SitePackId, SitePackSourceType};
 
 #[nutype(derive(Debug, Clone, PartialEq, Eq, From, Into, Display, Deref, AsRef))]
 pub struct SitePackSourceId(Uuid);

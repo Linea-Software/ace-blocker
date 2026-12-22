@@ -1,76 +1,8 @@
 use super::{NetworkManager, error::NetworkManagerOpErr};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupSitePackSource {
-    pub source: String,
-    pub source_type: String,
-    pub format: String,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupSitePack {
-    /// The pack's local row id. For built-in/default and updater-registered
-    /// remote packs this can be the canonical catalog id (`pack-adult-free`,
-    /// ...) — never assume a UUID — or a UUIDv7 for engine-created rows.
-    pub id: String,
-    #[serde(default)]
-    pub remote_id: Option<String>,
-    #[serde(default)]
-    pub requires_pro: bool,
-    #[serde(default)]
-    pub version: Option<String>,
-    pub name: String,
-    pub description: Option<String>,
-    pub icon: Option<String>,
-    pub sources: Vec<BackupSitePackSource>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupScheduleEntry {
-    pub start_time: String,
-    pub end_time: String,
-    pub monday: bool,
-    pub tuesday: bool,
-    pub wednesday: bool,
-    pub thursday: bool,
-    pub friday: bool,
-    pub saturday: bool,
-    pub sunday: bool,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupNetworkBlock {
-    pub id: uuid::Uuid,
-    pub name: String,
-    pub enabled: bool,
-    pub schedule_mode: crate::core::ScheduleMode,
-    pub safe_search: bool,
-    pub icon: Option<String>,
-    /// IANA zone pinned to this policy at creation.
-    pub schedule_timezone: String,
-    pub schedules: Vec<BackupScheduleEntry>,
-    pub user_rules: Vec<crate::core::UserDefinedRule>,
-    pub connected_site_packs: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct EngineBackup {
-    pub version: String,
-    pub custom_site_packs: Vec<BackupSitePack>,
-    pub network_blocks: Vec<BackupNetworkBlock>,
-    // Script IDs are stable. Preserve both overrides: an intervention may
-    // default to disabled (opt-in), so exporting only disabled IDs loses it.
-    pub deactivated_resistance_scripts: Vec<String>,
-    #[serde(default)]
-    pub activated_resistance_scripts: Vec<String>,
-}
+pub use ace_engine_protocol::types::{
+    BackupNetworkBlock, BackupScheduleEntry, BackupSitePack, BackupSitePackSource, EngineBackup,
+};
 
 use chrono::Weekday;
 

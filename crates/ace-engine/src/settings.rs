@@ -27,7 +27,7 @@ pub const APP_INFO: AppInfo = AppInfo {
     author: "LineaSoftware",
 };
 #[cfg(target_os = "linux")]
-pub const LINUX_SHARED_DATA_DIR: &str = "/usr/local/share/AceBlocker";
+pub use ace_engine_protocol::LINUX_SHARED_DATA_DIR;
 
 pub struct Settings {}
 

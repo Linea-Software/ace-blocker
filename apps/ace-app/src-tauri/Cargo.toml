@@ -26,7 +26,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 ace-domain-blocklist = { path = "../../../crates/ace-domain-blocklist" }
-ace-engine = { path = "../../../crates/ace-engine" }
+ace-engine-protocol = { path = "../../../crates/ace-engine-protocol" }
 app_dirs2 = "2.5.5"
 tauri = { version = "2.11.6", features = [] }
 tauri-plugin-wdio = "1.5.1"

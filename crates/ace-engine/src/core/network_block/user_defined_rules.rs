@@ -1,50 +1,9 @@
 use super::regex_rules::RegexRules;
 use http::Uri;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fmt, str::FromStr};
+use std::collections::HashSet;
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum UserDefinedRuleType {
-    Domain,
-    Regex,
-}
-
-impl fmt::Display for UserDefinedRuleType {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Domain => "domain",
-            Self::Regex => "regex",
-        })
-    }
-}
-
-impl FromStr for UserDefinedRuleType {
-    type Err = UserDefinedRulesError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "domain" => Ok(Self::Domain),
-            "regex" => Ok(Self::Regex),
-            other => Err(UserDefinedRulesError::InvalidRuleType(other.to_string())),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct UserDefinedRule {
-    pub rule: String,
-    pub rule_type: UserDefinedRuleType,
-}
-
-impl UserDefinedRule {
-    pub fn new(rule: String, rule_type: UserDefinedRuleType) -> Self {
-        Self { rule, rule_type }
-    }
-}
+pub use ace_engine_protocol::types::{UserDefinedRule, UserDefinedRuleType};
 
 #[derive(Error, Debug)]
 pub enum UserDefinedRulesError {

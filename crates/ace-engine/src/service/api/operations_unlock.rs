@@ -128,7 +128,7 @@ pub(super) async fn confirm_unlock(
 
     Ok(super::rpc::UnlockConfirmOutcome::Unlocked(
         UnlockChallengeConfirmResponse {
-            network_block: NetworkBlockSchema::from((network_block, &now)),
+            network_block: super::schemas::network_block_to_schema(network_block, &now),
         },
     ))
 }
