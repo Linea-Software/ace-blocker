@@ -5,6 +5,7 @@ use ace_engine::service::api::bridge;
 use ace_engine::service::api::rpc::RpcError;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::{OnceLock, RwLock};
 use tauri::ipc::Channel;
 
 //mod api;
@@ -60,13 +61,75 @@ pub fn get_capability_token_path() -> Result<PathBuf, String> {
     }
 }
 
-// Never send the per-install capability back to the WebView. Credentials
-// are read only by Rust and checked by the LocalSystem engine on each write.
-fn read_engine_capability() -> Option<String> {
+static CACHED_CAPABILITY: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn capability_cache() -> &'static RwLock<Option<String>> {
+    CACHED_CAPABILITY.get_or_init(|| RwLock::new(None))
+}
+
+fn read_engine_capability_from_disk() -> Option<String> {
     get_capability_token_path()
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+// Never send the per-install capability back to the WebView. Credentials
+// are read only by Rust and checked by the LocalSystem engine on each write.
+// The token is cached in memory to avoid blocking disk I/O on every IPC call,
+// and refreshed transparently if the engine rejects a stale token with 401.
+fn read_engine_capability() -> Option<String> {
+    if let Ok(guard) = capability_cache().read() {
+        if let Some(token) = guard.as_ref() {
+            return Some(token.clone());
+        }
+    }
+    refresh_engine_capability()
+}
+
+fn refresh_engine_capability() -> Option<String> {
+    let fresh = read_engine_capability_from_disk();
+    if let Ok(mut guard) = capability_cache().write() {
+        *guard = fresh.clone();
+    }
+    fresh
+}
+
+pub(crate) async fn bridge_call_with_capability_refresh(
+    op: &str,
+    args: Value,
+) -> Result<Value, RpcError> {
+    let capability = read_engine_capability();
+    match bridge::call(op, args.clone(), capability.clone()).await {
+        Err(error) if error.status == 401 => {
+            let refreshed = refresh_engine_capability();
+            if refreshed != capability && refreshed.is_some() {
+                bridge::call(op, args, refreshed).await
+            } else {
+                Err(error)
+            }
+        }
+        result => result,
+    }
+}
+
+async fn bridge_stream_with_capability_refresh(
+    op: &str,
+    args: Value,
+) -> Result<bridge::SitePackStatusReceiver, RpcError> {
+    let capability = read_engine_capability();
+    match bridge::stream(op, args.clone(), capability.clone()).await {
+        Err(error) if error.status == 401 => {
+            let refreshed = refresh_engine_capability();
+            if refreshed != capability && refreshed.is_some() {
+                bridge::stream(op, args, refreshed).await
+            } else {
+                Err(error)
+            }
+        }
+        result => result,
+    }
 }
 
 // A WebView may invoke registered commands with arbitrary JSON, regardless of
@@ -93,7 +156,7 @@ fn authorize_webview_operation(op: &str) -> Result<(), RpcError> {
 #[tauri::command]
 async fn engine_call(op: String, args: Value) -> Result<Value, RpcError> {
     authorize_webview_operation(&op)?;
-    bridge::call(&op, args, read_engine_capability()).await
+    bridge_call_with_capability_refresh(&op, args).await
 }
 
 #[tauri::command]
@@ -103,7 +166,7 @@ async fn engine_stream(
     on_event: Channel<ace_engine::core::network_block::site_pack::SitePackCreationStatus>,
 ) -> Result<(), RpcError> {
     authorize_webview_operation(&op)?;
-    let mut receiver = bridge::stream(&op, args, read_engine_capability()).await?;
+    let mut receiver = bridge_stream_with_capability_refresh(&op, args).await?;
     loop {
         match receiver.recv().await {
             Ok(Some(event)) => on_event.send(event).map_err(|error| RpcError {

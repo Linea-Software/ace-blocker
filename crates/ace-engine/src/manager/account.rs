@@ -319,10 +319,7 @@ impl AccountManager {
             #[serde(rename = "publicKey")]
             public_key: String,
         }
-        let response = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|error| AccountError::Transport(error.to_string()))?
+        let response = crate::core::utils::file_download::entitlement_http_client()
             .get(format!("{base_url}/api/v1/account/entitlement"))
             .header("x-api-key", api_key.as_ref())
             .send()

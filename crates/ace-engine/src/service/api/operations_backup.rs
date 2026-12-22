@@ -42,11 +42,7 @@ fn cloud_backup_url() -> String {
 }
 
 fn cloud_http_client() -> Result<reqwest::Client, ApiError> {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(35))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| ApiError::Internal("Could not initialize cloud backup transport".into()))
+    Ok(crate::core::utils::file_download::cloud_http_client())
 }
 
 fn cloud_http_status(status: reqwest::StatusCode) -> ApiError {

@@ -1,5 +1,4 @@
 //! One-shot native browser authorization; never a local engine API.
-use ace_engine::service::api::bridge;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -175,10 +174,9 @@ async fn redeem(code: String, verifier: String, port: u16) -> Result<(), String>
     if exchange.api_key.is_empty() {
         return Err("Missing authorization".into());
     }
-    bridge::call(
+    super::bridge_call_with_capability_refresh(
         "setApiKey",
         json!({"payload":{"apiKey":exchange.api_key}}),
-        super::read_engine_capability(),
     )
     .await
     .map_err(|_| "Could not import account into Ace Blocker")?;

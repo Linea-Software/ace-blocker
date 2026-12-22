@@ -12,6 +12,7 @@
 //!   cannot fill the disk.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_stream::try_stream;
@@ -39,18 +40,66 @@ pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 /// Tighter cap for script bundles, which are small by construction.
 pub const SCRIPT_BUNDLE_MAX_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB
 
-/// Builds a [`reqwest::Client`] with the engine's outbound timeout policy.
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_LARGE_LIST_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_ENTITLEMENT_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_CLOUD_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// Returns a shared [`reqwest::Client`] with the engine's outbound timeout policy.
 ///
-/// Callers that need a client for anything other than downloading should
-/// still use this helper (or replicate the same policy) so no outbound
-/// request can hang the engine (see docs/review/architecture-review-2026-09.md
-/// SVC-01).
+/// Cloning `reqwest::Client` is an O(1) `Arc` clone that reuses the same
+/// connection pool and TLS session cache across calls.
 pub fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .expect("failed to build HTTP client")
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .expect("failed to build HTTP client")
+        })
+        .clone()
+}
+
+/// Returns a shared [`reqwest::Client`] tuned for large streaming host lists.
+pub fn large_list_http_client() -> reqwest::Client {
+    SHARED_LARGE_LIST_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(LARGE_LIST_TIMEOUT)
+                .read_timeout(LARGE_LIST_READ_TIMEOUT)
+                .build()
+                .expect("failed to build large list HTTP client")
+        })
+        .clone()
+}
+
+/// Returns a shared [`reqwest::Client`] with a short timeout for entitlement checks.
+pub fn entitlement_http_client() -> reqwest::Client {
+    SHARED_ENTITLEMENT_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(Duration::from_secs(10))
+                .build()
+                .expect("failed to build entitlement HTTP client")
+        })
+        .clone()
+}
+
+/// Returns a shared [`reqwest::Client`] with redirects disabled for cloud backup I/O.
+pub fn cloud_http_client() -> reqwest::Client {
+    SHARED_CLOUD_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(Duration::from_secs(35))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("failed to build cloud HTTP client")
+        })
+        .clone()
 }
 
 pub fn download_file(
@@ -77,13 +126,7 @@ pub fn download_large_list_with_limit(
     path: PathBuf,
     max_bytes: u64,
 ) -> impl Stream<Item = Result<Percentage, DownloadError>> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(LARGE_LIST_TIMEOUT)
-        .read_timeout(LARGE_LIST_READ_TIMEOUT)
-        .build()
-        .expect("failed to build large list HTTP client");
-    download_file_with_client(url, path, max_bytes, client)
+    download_file_with_client(url, path, max_bytes, large_list_http_client())
 }
 
 fn download_file_with_client(

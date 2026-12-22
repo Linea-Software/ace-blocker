@@ -3,12 +3,98 @@
 use super::rpc::{EngineControl, EngineControlClient, RpcError, RpcResponse, UnlockConfirmOutcome};
 use super::schemas::*;
 use crate::core::network_block::site_pack::SitePackCreationStatus;
+use remoc::rtc::Client as _;
 use serde_json::Value;
+use std::future::Future;
+use std::sync::OnceLock;
+
+/// Process-wide persistent Remoc client pool.
+///
+/// Remoc multiplexes concurrent RPCs and streams over a single underlying OS
+/// pipe/socket connection, so reusing the client eliminates per-call socket
+/// handshakes while automatically reconnecting if the engine restarts.
+struct ClientPool {
+    client: tokio::sync::Mutex<Option<EngineControlClient>>,
+}
+
+impl ClientPool {
+    fn new() -> Self {
+        Self {
+            client: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn get_or_connect<F, Fut>(&self, connect: F) -> Result<EngineControlClient, RpcError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = eyre::Result<EngineControlClient>>,
+    {
+        let mut slot = self.client.lock().await;
+        if let Some(existing) = slot.as_ref()
+            && !existing.is_closed()
+        {
+            return Ok(existing.clone());
+        }
+        // Clear any closed client before opening a fresh connection.
+        *slot = None;
+        let fresh = connect().await.map_err(transport_error)?;
+        *slot = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    async fn invalidate(&self) {
+        let mut slot = self.client.lock().await;
+        *slot = None;
+    }
+}
+
+static POOLED_CLIENT: OnceLock<ClientPool> = OnceLock::new();
+
+fn shared_pool() -> &'static ClientPool {
+    POOLED_CLIENT.get_or_init(ClientPool::new)
+}
+
+fn is_read_only_op(op: &str) -> bool {
+    matches!(
+        op,
+        "ping"
+            | "getVersion"
+            | "getAccountInfo"
+            | "exportBackup"
+            | "getDashboardSnapshot"
+            | "getDebugProPolicy"
+            | "getUpdateCheckInterval"
+            | "getLock"
+            | "getNetBlockToSitePackConnections"
+            | "getAllNetworkBlocks"
+            | "getNetworkBlock"
+            | "getProxyExclusions"
+            | "getResistanceModeSettings"
+            | "getAllScripts"
+            | "getScript"
+            | "getSchedule"
+            | "getSitePacks"
+            | "getSitePack"
+            | "getSitePackSources"
+            | "getAllTimezones"
+            | "getTimezone"
+            | "getUpdateInfo"
+            | "getUserRules"
+            | "getExceptions"
+    )
+}
 
 fn transport_error(error: impl std::fmt::Display) -> RpcError {
     RpcError {
         status: 503,
         code: "transport_unavailable".into(),
+        error: error.to_string(),
+    }
+}
+fn serialization_error(error: impl std::fmt::Display) -> RpcError {
+    RpcError {
+        status: 500,
+        code: "serialization_error".into(),
         error: error.to_string(),
     }
 }
@@ -25,12 +111,53 @@ fn bad_args(error: impl std::fmt::Display) -> RpcError {
 macro_rules! no_arg_call {
     ($call:expr) => {{
         let result = ($call).await.map_err(transport_error)??;
-        serde_json::to_value(result).map_err(transport_error)
+        serde_json::to_value(result).map_err(serialization_error)
     }};
 }
 
 pub async fn call(op: &str, args: Value, capability: Option<String>) -> Result<Value, RpcError> {
-    let client: EngineControlClient = super::transport::connect().await.map_err(transport_error)?;
+    pooled_call(shared_pool(), super::transport::connect, op, args, capability).await
+}
+
+async fn pooled_call<F, Fut>(
+    pool: &ClientPool,
+    mut connect: F,
+    op: &str,
+    args: Value,
+    capability: Option<String>,
+) -> Result<Value, RpcError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = eyre::Result<EngineControlClient>>,
+{
+    let client = pool.get_or_connect(&mut connect).await?;
+    let outcome = call_with_client(&client, op, &args, capability.clone()).await;
+
+    if op == "shutdown" {
+        pool.invalidate().await;
+        return outcome;
+    }
+
+    match outcome {
+        Err(ref error) if error.code == "transport_unavailable" => {
+            pool.invalidate().await;
+            if is_read_only_op(op) {
+                let fresh_client = pool.get_or_connect(&mut connect).await?;
+                call_with_client(&fresh_client, op, &args, capability).await
+            } else {
+                outcome
+            }
+        }
+        other => other,
+    }
+}
+
+async fn call_with_client(
+    client: &EngineControlClient,
+    op: &str,
+    args: &Value,
+    capability: Option<String>,
+) -> Result<Value, RpcError> {
     match op {
         "getAccountInfo" => no_arg_call!(client.get_account_info(capability)),
         "refreshAccount" => no_arg_call!(client.refresh_account(capability)),
@@ -497,12 +624,28 @@ pub async fn call(op: &str, args: Value, capability: Option<String>) -> Result<V
     }
 }
 
+pub type SitePackStatusReceiver = remoc::rch::mpsc::Receiver<SitePackCreationStatus>;
+
 pub async fn stream(
     op: &str,
     args: Value,
     capability: Option<String>,
+) -> Result<SitePackStatusReceiver, RpcError> {
+    let pool = shared_pool();
+    let client = pool.get_or_connect(super::transport::connect).await?;
+    let outcome = stream_with_client(&client, op, &args, capability).await;
+    if matches!(outcome, Err(ref error) if error.code == "transport_unavailable") {
+        pool.invalidate().await;
+    }
+    outcome
+}
+
+async fn stream_with_client(
+    client: &EngineControlClient,
+    op: &str,
+    args: &Value,
+    capability: Option<String>,
 ) -> Result<remoc::rch::mpsc::Receiver<SitePackCreationStatus>, RpcError> {
-    let client: EngineControlClient = super::transport::connect().await.map_err(transport_error)?;
     match op {
         "createSitePack" => {
             let payload: CreateSitePackRequest =
@@ -580,5 +723,128 @@ mod tests {
             expected, declared,
             "bridge operation inventory drifted from the typed remoc trait"
         );
+    }
+
+    #[tokio::test]
+    async fn pooled_client_reuses_connection_and_reconnects_after_server_restart() {
+        use super::super::AppState;
+        use super::super::rpc::{EngineControlServerShared, EngineRpc};
+        use crate::db::EngineDB;
+        use crate::manager::{AccountManager, NetworkManager};
+        use crate::service::content_updater::ContentUpdateService;
+        use remoc::{ConnectExt, rtc::ServerShared};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        use tokio::sync::{Mutex, RwLock, watch};
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(EngineDB::from(&temp_dir.path().join("pool.sqlite")).unwrap());
+        let account_manager = AccountManager::from(db.clone()).unwrap();
+        let network_manager = NetworkManager::from(db.clone(), account_manager.clone()).unwrap();
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        let state = AppState {
+            network_manager: Arc::new(RwLock::new(network_manager)),
+            account_manager,
+            content_update_service: Arc::new(Mutex::new(ContentUpdateService::from(db))),
+            update_check_interval: Arc::new(RwLock::new(std::time::Duration::from_secs(3600))),
+            shutdown_tx,
+            shutdown_committed: Arc::new(AtomicBool::new(false)),
+            require_watchdog_maintenance: false,
+            unlock_challenges: Arc::new(Mutex::new(HashMap::new())),
+            capability_token: None,
+            enforce_capability: false,
+        };
+
+        let connect_count = Arc::new(AtomicUsize::new(0));
+        let server_handles: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let pool = super::ClientPool::new();
+
+        let make_connector = || {
+            let state = state.clone();
+            let connect_count = connect_count.clone();
+            let server_handles = server_handles.clone();
+            move || {
+                let state = state.clone();
+                let connect_count = connect_count.clone();
+                let server_handles = server_handles.clone();
+                async move {
+                    connect_count.fetch_add(1, Ordering::SeqCst);
+                    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+                    let (server_rx, server_tx) = tokio::io::split(server_io);
+                    let (server, client_proxy) =
+                        EngineControlServerShared::<_, remoc::codec::Default>::new(Arc::new(
+                            EngineRpc { state },
+                        ));
+                    let handle = tokio::spawn(async move {
+                        if remoc::Connect::io(remoc::Cfg::default(), server_rx, server_tx)
+                            .provide(client_proxy)
+                            .await
+                            .is_ok()
+                        {
+                            let _ = server.serve().await;
+                        }
+                    });
+                    server_handles.lock().await.push(handle);
+
+                    let (client_rx, client_tx) = tokio::io::split(client_io);
+                    let client: super::EngineControlClient =
+                        remoc::Connect::io(remoc::Cfg::default(), client_rx, client_tx)
+                            .consume()
+                            .await?;
+                    Ok(client)
+                }
+            }
+        };
+
+        // 5 consecutive calls reuse the single persistent connection.
+        for _ in 0..5 {
+            let value = super::pooled_call(
+                &pool,
+                make_connector(),
+                "ping",
+                serde_json::Value::Null,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(value, serde_json::json!("pong"));
+        }
+        assert_eq!(
+            connect_count.load(Ordering::SeqCst),
+            1,
+            "consecutive RPCs must reuse the pooled Remoc client"
+        );
+
+        // Simulate engine restart by aborting the first server task.
+        for handle in server_handles.lock().await.drain(..) {
+            handle.abort();
+            let _ = handle.await;
+        }
+        tokio::task::yield_now().await;
+
+        // Next read-only call transparently reconnects and succeeds.
+        let value = super::pooled_call(
+            &pool,
+            make_connector(),
+            "ping",
+            serde_json::Value::Null,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, serde_json::json!("pong"));
+        assert_eq!(
+            connect_count.load(Ordering::SeqCst),
+            2,
+            "client pool must reconnect once after server restart"
+        );
+
+        for handle in server_handles.lock().await.drain(..) {
+            handle.abort();
+        }
     }
 }
