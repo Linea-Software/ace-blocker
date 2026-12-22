@@ -616,11 +616,26 @@ impl ResponseInspector for ProxyAdapter {
 #[derive(Debug)]
 pub struct ProxyInterceptDecider {
     policy: Arc<PolicySnapshotCell>,
+    /// Production traffic always keeps loopback hosts (`localhost`, `127.0.0.1`,
+    /// `::1`) outside MITM interception even when regex rules or Resistance Mode
+    /// scripts are active. Only loopback end-to-end tests override this flag.
+    exempt_local_hosts: bool,
 }
 
 impl ProxyInterceptDecider {
     fn new(policy: Arc<PolicySnapshotCell>) -> Self {
-        Self { policy }
+        Self {
+            policy,
+            exempt_local_hosts: true,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_allowing_loopback_for_test(policy: Arc<PolicySnapshotCell>) -> Self {
+        Self {
+            policy,
+            exempt_local_hosts: false,
+        }
     }
 }
 
@@ -635,7 +650,12 @@ impl InterceptDecider for ProxyInterceptDecider {
 
     fn should_intercept(&self, authority: &http::uri::Authority, sni: Option<&str>) -> bool {
         let host = authority.host();
-        let policy_requires_interception = self.policy.load().connect_host_policy(host).1;
+        let policy_requires_interception =
+            if self.exempt_local_hosts && ProxyAdapter::is_local_host(host) {
+                false
+            } else {
+                self.policy.load().connect_host_policy(host).1
+            };
         let should_intercept = policy_requires_interception;
         debug!(
             authority = %authority,
@@ -1745,6 +1765,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loopback_hosts_are_never_intercepted_even_with_regex_or_resistance_policy() {
+        let (manager, adapter) = adapter_with_resistance(true).await;
+        {
+            let mut manager = manager.write().await;
+            manager
+                .get_resistance_mode_mut()
+                .script_tree
+                .insert("localhost", "console.log('loopback');".to_string());
+            let block_id = manager
+                .create_network_block("Regex Block".to_string())
+                .unwrap();
+            manager
+                .add_user_defined_entries(
+                    &block_id,
+                    vec![crate::core::UserDefinedRule::new(
+                        r".*".to_string(),
+                        crate::core::UserDefinedRuleType::Regex,
+                    )],
+                )
+                .unwrap();
+        }
+        let decider = ProxyInterceptDecider::new(adapter.policy.clone());
+        for target in ["localhost:443", "127.0.0.1:443", "[::1]:443"] {
+            let authority: http::uri::Authority = target.parse().unwrap();
+            assert!(
+                !decider.should_intercept(&authority, None),
+                "loopback host {target} must never be MITM-intercepted in production"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn proxy_and_h3_policy_reads_never_block_under_network_manager_write_lock() {
         let (manager, adapter) = adapter_with_resistance(true).await;
         let decider = ProxyInterceptDecider::new(adapter.policy.clone());
@@ -2744,12 +2796,14 @@ mod tests {
                 .insert("localhost", "console.log('intercept');".to_string());
             manager.sync_policy_snapshot();
         }
-        let proxy = wire_interception(
+        let proxy = MitmProxy::new(
             ProxyConfig::new(listen_addr, ca_dir.path()).verify_upstream(false),
-            recording.clone() as Arc<dyn RequestInspector>,
-            recording as Arc<dyn ResponseInspector>,
-            adapter.policy.clone(),
-        );
+        )
+        .with_request_inspector(recording.clone() as Arc<dyn RequestInspector>)
+        .with_response_inspector(recording as Arc<dyn ResponseInspector>)
+        .with_intercept_decider(Arc::new(
+            ProxyInterceptDecider::new_allowing_loopback_for_test(adapter.policy.clone()),
+        ));
         let handle = tokio::spawn(async move {
             let _ = proxy.run().await;
         });

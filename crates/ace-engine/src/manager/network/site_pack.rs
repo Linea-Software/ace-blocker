@@ -1009,7 +1009,7 @@ impl NetworkManager {
                 })?;
         }
 
-        let site_pack = SitePack::from(
+        let site_pack = match SitePack::from(
             site_pack_id.clone(),
             Some(remote_id.clone()),
             name.to_string(),
@@ -1020,7 +1020,13 @@ impl NetworkManager {
             &db_path,
             persisted_sources,
             None,
-        )?;
+        ) {
+            Ok(pack) => pack,
+            Err(error) => {
+                let _ = self.db.delete_site_pack(&site_pack_id);
+                return Err(error.into());
+            }
+        };
         let site_pack_arc = Arc::new(RwLock::new(site_pack));
         self.site_packs.insert(site_pack_id, site_pack_arc.clone());
 
@@ -1272,7 +1278,7 @@ impl NetworkManager {
                 }
             })?;
 
-        let site_pack = SitePack::from(
+        let site_pack = match SitePack::from(
             site_pack_id.clone(),
             Some(remote_id.clone()),
             name.to_string(),
@@ -1283,7 +1289,13 @@ impl NetworkManager {
             &db_path,
             Vec::new(), // No sources yet
             None,
-        )?;
+        ) {
+            Ok(pack) => pack,
+            Err(error) => {
+                let _ = self.db.delete_site_pack(&site_pack_id);
+                return Err(error.into());
+            }
+        };
 
         self.site_packs
             .insert(site_pack_id, Arc::new(RwLock::new(site_pack)));

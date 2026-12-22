@@ -8,43 +8,57 @@ use serde_json::Value;
 use std::future::Future;
 use std::sync::OnceLock;
 
+struct PooledSlot {
+    next_generation: u64,
+    active: Option<(u64, EngineControlClient)>,
+}
+
 /// Process-wide persistent Remoc client pool.
 ///
 /// Remoc multiplexes concurrent RPCs and streams over a single underlying OS
 /// pipe/socket connection, so reusing the client eliminates per-call socket
 /// handshakes while automatically reconnecting if the engine restarts.
+/// A generation counter prevents a stale caller's invalidation from evicting a
+/// newer healthy connection established concurrently.
 struct ClientPool {
-    client: tokio::sync::Mutex<Option<EngineControlClient>>,
+    slot: tokio::sync::Mutex<PooledSlot>,
 }
 
 impl ClientPool {
     fn new() -> Self {
         Self {
-            client: tokio::sync::Mutex::new(None),
+            slot: tokio::sync::Mutex::new(PooledSlot {
+                next_generation: 1,
+                active: None,
+            }),
         }
     }
 
-    async fn get_or_connect<F, Fut>(&self, connect: F) -> Result<EngineControlClient, RpcError>
+    async fn get_or_connect<F, Fut>(&self, connect: F) -> Result<(u64, EngineControlClient), RpcError>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = eyre::Result<EngineControlClient>>,
     {
-        let mut slot = self.client.lock().await;
-        if let Some(existing) = slot.as_ref()
+        let mut slot = self.slot.lock().await;
+        if let Some((generation, existing)) = slot.active.as_ref()
             && !existing.is_closed()
         {
-            return Ok(existing.clone());
+            return Ok((*generation, existing.clone()));
         }
         // Clear any closed client before opening a fresh connection.
-        *slot = None;
+        slot.active = None;
         let fresh = connect().await.map_err(transport_error)?;
-        *slot = Some(fresh.clone());
-        Ok(fresh)
+        let generation = slot.next_generation;
+        slot.next_generation = slot.next_generation.wrapping_add(1);
+        slot.active = Some((generation, fresh.clone()));
+        Ok((generation, fresh))
     }
 
-    async fn invalidate(&self) {
-        let mut slot = self.client.lock().await;
-        *slot = None;
+    async fn invalidate(&self, generation: u64) {
+        let mut slot = self.slot.lock().await;
+        if matches!(slot.active, Some((active_generation, _)) if active_generation == generation) {
+            slot.active = None;
+        }
     }
 }
 
@@ -54,34 +68,30 @@ fn shared_pool() -> &'static ClientPool {
     POOLED_CLIENT.get_or_init(ClientPool::new)
 }
 
+const READ_ONLY_OPS: &[&str] = &[
+    "ping",
+    "getVersion",
+    "getAccountInfo",
+    "exportBackup",
+    "getDashboardSnapshot",
+    "getDebugProPolicy",
+    "getUpdateCheckInterval",
+    "getLock",
+    "getNetBlockToSitePackConnections",
+    "getAllNetworkBlocks",
+    "getResistanceModeSettings",
+    "getAllScripts",
+    "getScript",
+    "getScheduleEntries",
+    "getAllSitePacks",
+    "getSitePackSources",
+    "openProPage",
+    "checkUpdates",
+    "getUserRules",
+];
+
 fn is_read_only_op(op: &str) -> bool {
-    matches!(
-        op,
-        "ping"
-            | "getVersion"
-            | "getAccountInfo"
-            | "exportBackup"
-            | "getDashboardSnapshot"
-            | "getDebugProPolicy"
-            | "getUpdateCheckInterval"
-            | "getLock"
-            | "getNetBlockToSitePackConnections"
-            | "getAllNetworkBlocks"
-            | "getNetworkBlock"
-            | "getProxyExclusions"
-            | "getResistanceModeSettings"
-            | "getAllScripts"
-            | "getScript"
-            | "getSchedule"
-            | "getSitePacks"
-            | "getSitePack"
-            | "getSitePackSources"
-            | "getAllTimezones"
-            | "getTimezone"
-            | "getUpdateInfo"
-            | "getUserRules"
-            | "getExceptions"
-    )
+    READ_ONLY_OPS.contains(&op)
 }
 
 fn transport_error(error: impl std::fmt::Display) -> RpcError {
@@ -130,19 +140,19 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = eyre::Result<EngineControlClient>>,
 {
-    let client = pool.get_or_connect(&mut connect).await?;
+    let (generation, client) = pool.get_or_connect(&mut connect).await?;
     let outcome = call_with_client(&client, op, &args, capability.clone()).await;
 
     if op == "shutdown" {
-        pool.invalidate().await;
+        pool.invalidate(generation).await;
         return outcome;
     }
 
     match outcome {
         Err(ref error) if error.code == "transport_unavailable" => {
-            pool.invalidate().await;
+            pool.invalidate(generation).await;
             if is_read_only_op(op) {
-                let fresh_client = pool.get_or_connect(&mut connect).await?;
+                let (_, fresh_client) = pool.get_or_connect(&mut connect).await?;
                 call_with_client(&fresh_client, op, &args, capability).await
             } else {
                 outcome
@@ -170,7 +180,7 @@ async fn call_with_client(
                 .set_api_key(capability, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "logout" => no_arg_call!(client.logout(capability)),
         "exportBackup" => no_arg_call!(client.export_backup(capability)),
@@ -184,7 +194,7 @@ async fn call_with_client(
                 .import_backup(capability, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getDashboardSnapshot" => no_arg_call!(client.get_dashboard_snapshot(capability)),
         "getDebugProPolicy" => no_arg_call!(client.get_debug_pro_policy(capability)),
@@ -196,7 +206,7 @@ async fn call_with_client(
                 .set_debug_pro_policy(capability, policy)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "hideFiles" => no_arg_call!(client.hide_files(capability)),
         "showFiles" => no_arg_call!(client.show_files(capability)),
@@ -209,7 +219,7 @@ async fn call_with_client(
                 .set_update_check_interval(capability, seconds)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "resetTos" => no_arg_call!(client.reset_tos(capability)),
         "getLock" => {
@@ -221,7 +231,7 @@ async fn call_with_client(
                 .get_lock(capability, network_block_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "setLock" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -235,7 +245,7 @@ async fn call_with_client(
                 .set_lock(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getNetBlockToSitePackConnections" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -246,7 +256,7 @@ async fn call_with_client(
                 .get_net_block_to_site_pack_connections(capability, network_block_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "addNetBlockToSitePackConnection" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -260,7 +270,7 @@ async fn call_with_client(
                 .add_net_block_to_site_pack_connection(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "removeNetBlockToSitePackConnection" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -278,7 +288,7 @@ async fn call_with_client(
                 )
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "renameNetworkBlock" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -292,7 +302,7 @@ async fn call_with_client(
                 .rename_network_block(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getAllNetworkBlocks" => no_arg_call!(client.get_all_network_blocks(capability)),
         "createNetworkBlock" => {
@@ -303,7 +313,7 @@ async fn call_with_client(
                 .create_network_block(capability, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "saveNetworkBlock" => {
             let payload: SaveNetworkBlockRequest =
@@ -313,7 +323,7 @@ async fn call_with_client(
                 .save_network_block(capability, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "deleteNetworkBlock" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -324,7 +334,7 @@ async fn call_with_client(
                 .delete_network_block(capability, network_block_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "setNetworkBlockSafeSearch" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -338,7 +348,7 @@ async fn call_with_client(
                 .set_network_block_safe_search(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "setNetworkBlockEnabled" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -352,7 +362,7 @@ async fn call_with_client(
                 .set_network_block_enabled(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "setNetworkBlockIcon" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -366,7 +376,7 @@ async fn call_with_client(
                 .set_network_block_icon(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getResistanceModeSettings" => {
             no_arg_call!(client.get_resistance_mode_settings(capability))
@@ -379,7 +389,7 @@ async fn call_with_client(
                 .set_resistance_mode_enabled(capability, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "setResistanceModeLock" => {
             let payload: SetNetworkLockRequest =
@@ -389,7 +399,7 @@ async fn call_with_client(
                 .set_resistance_mode_lock(capability, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getAllScripts" => no_arg_call!(client.get_all_scripts(capability)),
         "getScript" => {
@@ -400,7 +410,7 @@ async fn call_with_client(
                 .get_script(capability, script_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "setScriptEnabled" => {
             let script_id: String =
@@ -413,7 +423,7 @@ async fn call_with_client(
                 .set_script_enabled(capability, script_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "downloadResistanceScripts" => no_arg_call!(client.download_resistance_scripts(capability)),
         "getScheduleEntries" => {
@@ -425,7 +435,7 @@ async fn call_with_client(
                 .get_schedule_entries(capability, network_block_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "addScheduleEntries" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -439,7 +449,7 @@ async fn call_with_client(
                 .add_schedule_entries(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "editScheduleEntry" => {
             let schedule_entry_id: uuid::Uuid = serde_json::from_value(
@@ -455,7 +465,7 @@ async fn call_with_client(
                 .edit_schedule_entry(capability, schedule_entry_id, entry)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "deleteScheduleEntry" => {
             let schedule_entry_id: uuid::Uuid = serde_json::from_value(
@@ -468,7 +478,7 @@ async fn call_with_client(
                 .delete_schedule_entry(capability, schedule_entry_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getAllSitePacks" => no_arg_call!(client.get_all_site_packs(capability)),
         "createSitePack" => Err(RpcError {
@@ -484,7 +494,7 @@ async fn call_with_client(
                 .delete_site_pack(capability, site_pack_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "resyncSitePack" => Err(RpcError {
             status: 400,
@@ -499,7 +509,7 @@ async fn call_with_client(
                 .get_site_pack_sources(capability, site_pack_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "addSitePackSource" => {
             let site_pack_id: String =
@@ -512,7 +522,7 @@ async fn call_with_client(
                 .add_site_pack_source(capability, site_pack_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "deleteSitePackSource" => {
             let source_id: uuid::Uuid =
@@ -522,7 +532,7 @@ async fn call_with_client(
                 .delete_site_pack_source(capability, source_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "reEnableRemoteSitePacks" => no_arg_call!(client.re_enable_remote_site_packs(capability)),
         "ping" => no_arg_call!(client.ping(capability)),
@@ -553,7 +563,7 @@ async fn call_with_client(
                 .initiate_unlock(capability, network_block_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "confirmUnlock" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -572,14 +582,14 @@ async fn call_with_client(
             let result = match result {
                 UnlockConfirmOutcome::TooEarly(body) => RpcResponse {
                     status: 425,
-                    body: serde_json::to_value(body).map_err(transport_error)?,
+                    body: serde_json::to_value(body).map_err(serialization_error)?,
                 },
                 UnlockConfirmOutcome::Unlocked(body) => RpcResponse {
                     status: 200,
-                    body: serde_json::to_value(body).map_err(transport_error)?,
+                    body: serde_json::to_value(body).map_err(serialization_error)?,
                 },
             };
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "getUserRules" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -590,7 +600,7 @@ async fn call_with_client(
                 .get_user_rules(capability, network_block_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "addUserRules" => {
             let network_block_id: uuid::Uuid = serde_json::from_value(
@@ -604,7 +614,7 @@ async fn call_with_client(
                 .add_user_rules(capability, network_block_id, payload)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         "deleteUserRule" => {
             let user_rule_id: uuid::Uuid =
@@ -614,7 +624,7 @@ async fn call_with_client(
                 .delete_user_rule(capability, user_rule_id)
                 .await
                 .map_err(transport_error)??;
-            serde_json::to_value(result).map_err(transport_error)
+            serde_json::to_value(result).map_err(serialization_error)
         }
         _ => Err(RpcError {
             status: 404,
@@ -632,10 +642,10 @@ pub async fn stream(
     capability: Option<String>,
 ) -> Result<SitePackStatusReceiver, RpcError> {
     let pool = shared_pool();
-    let client = pool.get_or_connect(super::transport::connect).await?;
+    let (generation, client) = pool.get_or_connect(super::transport::connect).await?;
     let outcome = stream_with_client(&client, op, &args, capability).await;
     if matches!(outcome, Err(ref error) if error.code == "transport_unavailable") {
-        pool.invalidate().await;
+        pool.invalidate(generation).await;
     }
     outcome
 }
@@ -723,6 +733,12 @@ mod tests {
             expected, declared,
             "bridge operation inventory drifted from the typed remoc trait"
         );
+        for &read_only_op in super::READ_ONLY_OPS {
+            assert!(
+                declared.contains(read_only_op),
+                "READ_ONLY_OPS entry {read_only_op:?} is not a declared bridge operation"
+            );
+        }
     }
 
     #[tokio::test]

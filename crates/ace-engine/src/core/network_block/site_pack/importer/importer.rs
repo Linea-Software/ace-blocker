@@ -47,6 +47,23 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Removes the isolated URL-download temporary directory once both the
+/// downloader task (after dropping open file handles) and the parser finish.
+struct DownloadDirCleanup(PathBuf);
+
+impl Drop for DownloadDirCleanup {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(
+                "failed to clean temporary site pack download directory {}: {error}",
+                self.0.display()
+            );
+        }
+    }
+}
+
 /// Reads through a newline without ever buffering more than the line cap.
 /// Oversized lines are drained in bounded chunks, then skipped by callers.
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(
@@ -370,18 +387,35 @@ impl Importer {
             let (download_progress_tx, mut download_progress_rx) = watch::channel(0_u64);
             let (ready_tx, mut ready_rx) =
                 mpsc::channel::<Result<usize, String>>(MAX_CONCURRENT_DOWNLOADS);
-            let _download_task = if url_count > 0 {
+            // Isolate downloaded URL payloads in their own sibling temp directory
+            // with shared RAII cleanup so an aborted download task never races
+            // with `StagedPackCleanup` on Windows file-handle locks.
+            let download_dir = if url_count > 0 {
+                let dir = temp_dir
+                    .parent()
+                    .unwrap_or(temp_dir.as_path())
+                    .join(format!(".{site_pack_id}.downloads-{}", uuid::Uuid::new_v4()));
+                if let Err(error) = tokio::fs::create_dir_all(&dir).await {
+                    yield Self::failed(io_error(error), SitePackImportPhase::Downloading);
+                    return;
+                }
+                Some(Arc::new(DownloadDirCleanup(dir)))
+            } else {
+                None
+            };
+            let _download_task = if let Some(download_dir_guard) = download_dir.clone() {
                 let sources_for_download = sources.clone();
-                let temp_dir_for_download = temp_dir.clone();
                 let handle = tokio::spawn(async move {
+                    // Declared first so Rust drops `active_downloads` (closing all
+                    // open `tokio::fs::File` handles) BEFORE dropping the guard.
+                    let _dir_guard = download_dir_guard;
                     let mut active_downloads = futures::stream::SelectAll::new();
                     let mut download_percents = vec![0_u32; sources_for_download.len()];
 
                     for _ in 0..MAX_CONCURRENT_DOWNLOADS {
                         if let Some(source_index) = url_indices.pop_front() {
                             let source = sources_for_download[source_index].clone();
-                            let target_path =
-                                temp_dir_for_download.join(format!("{}.txt", source.id));
+                            let target_path = _dir_guard.0.join(format!("{}.txt", source.id));
                             active_downloads.push(download_source_stream(
                                 source_index,
                                 source,
@@ -409,7 +443,7 @@ impl Importer {
                                 if let Some(next_index) = url_indices.pop_front() {
                                     let source = sources_for_download[next_index].clone();
                                     let target_path =
-                                        temp_dir_for_download.join(format!("{}.txt", source.id));
+                                        _dir_guard.0.join(format!("{}.txt", source.id));
                                     active_downloads.push(download_source_stream(
                                         next_index,
                                         source,
@@ -509,7 +543,9 @@ impl Importer {
 
                 let source = sources[source_index].clone();
                 let file_path = match source.source_type {
-                    SitePackSourceType::Url => Some(temp_dir.join(format!("{}.txt", source.id))),
+                    SitePackSourceType::Url => download_dir
+                        .as_ref()
+                        .map(|guard| guard.0.join(format!("{}.txt", source.id))),
                     SitePackSourceType::File => Some(PathBuf::from(&source.source)),
                     SitePackSourceType::Text => None,
                 };

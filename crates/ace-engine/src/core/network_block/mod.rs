@@ -350,6 +350,7 @@ impl NetworkBlock {
         self.results_cache.invalidate_all();
     }
 
+    #[cfg(test)]
     pub(crate) fn results_cache_handle(&self) -> Cache<UriHash, BlockingResult> {
         self.results_cache.clone()
     }

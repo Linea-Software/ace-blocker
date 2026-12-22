@@ -439,7 +439,12 @@ impl SitePack {
         if let Err(error) = swap_pack_directory(&live_dir, staging_dir, &old_dir, || {
             self.reload_db()
         }) {
-            let _ = self.reload_db();
+            // Only reopen a previous live database if one still exists on disk;
+            // an unsynced pack whose initial activation failed must stay unsynced
+            // rather than having `reload_db()` create an empty `pack.db`.
+            if self.pack_db_path().is_file() {
+                let _ = self.reload_db();
+            }
             return Err(SitePackImportError::BackupFailure { message: error });
         }
 
@@ -995,5 +1000,40 @@ mod tests {
             .filter(|name| name.contains("staging") || name.contains(".old-"))
             .collect();
         assert!(leftovers.is_empty(), "staging/old dirs must be cleaned up");
+    }
+
+    #[test]
+    fn failed_initial_install_staged_db_leaves_unsynced_pack_unsynced() {
+        let temp = tempfile::tempdir().unwrap();
+        let pack_dir = temp.path().join("fresh-pack");
+        let id = SitePackId::try_new("fresh-pack").unwrap();
+        let mut pack = SitePack::from_unsynced(
+            id,
+            None,
+            "Fresh Pack".to_string(),
+            None,
+            true,
+            None,
+            None,
+            &pack_dir,
+            Vec::new(),
+            None,
+        );
+        assert!(!pack.is_synced());
+
+        // Staging dir contains a corrupt `pack.db` so `verify_live` / `reload_db` fails.
+        let corrupt_stage = temp.path().join(".fresh-pack.staging-corrupt");
+        std::fs::create_dir_all(&corrupt_stage).unwrap();
+        std::fs::write(corrupt_stage.join("pack.db"), b"not a valid sqlite database").unwrap();
+
+        assert!(pack.install_staged_db(&corrupt_stage).is_err());
+        assert!(
+            !pack.is_synced(),
+            "failed initial activation must keep the pack unsynced"
+        );
+        assert!(
+            !pack_dir.join("pack.db").exists(),
+            "failed initial activation must not create an empty pack.db"
+        );
     }
 }
