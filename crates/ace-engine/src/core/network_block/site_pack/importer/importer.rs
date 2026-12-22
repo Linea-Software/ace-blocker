@@ -8,29 +8,44 @@ use super::stream::{SitePackCreationStatus, SitePackImportPhase, SitePackImportS
 use super::{SitePackFormat, SitePackId, SitePackImportError, SitePackSource, SitePackSourceType};
 use crate::core::common::percentage::Percentage;
 use crate::core::network_block::site_pack::site_pack_db::{
-    NewPackMetaModel, SitePackDB, hash_host,
+    EntryModel, NewPackMetaModel, SitePackDB, hash_host_i64,
 };
-use crate::core::network_block::uri_hash::UriHash;
 
 use ace_domain_blocklist::{DomainLineParsingResult, DomainListFormatKind, detect_format};
 use async_stream::stream;
 use chrono::Utc;
 use futures::{StreamExt, stream::BoxStream};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
 use crate::core::utils::file_download;
 
 /// Number of hashes accumulated before flushing to SQLite (which uses smaller SQL statements).
 const INSERT_BATCH_SIZE: usize = 50_000;
+/// Number of recycled `Vec<EntryModel>` buffers shared between parser and writer.
+const WRITER_BUFFER_POOL_SIZE: usize = 3;
 /// A domain/hosts/adblock rule should never need a 16 KiB line. Keep the
 /// parser's memory usage independent from the (up to GiB-sized) input file.
 const MAX_IMPORT_LINE_BYTES: usize = 16 * 1024;
 /// Maximum UTF-8 bytes for an inline list.
 const MAX_INLINE_SOURCE_BYTES: usize = 256 * 1024;
+
+/// Aborts a spawned helper task as soon as the owning import stream is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// Reads through a newline without ever buffering more than the line cap.
 /// Oversized lines are drained in bounded chunks, then skipped by callers.
@@ -60,10 +75,14 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// A bounded producer/consumer pipeline: parsing never holds a SQLite writer
-/// connection, and the worker cannot outlive its staged database on cancellation.
+/// A bounded producer/consumer pipeline with recycled `Vec<EntryModel>` buffers
+/// and cooperative cancellation: parsing never holds a SQLite writer connection,
+/// steady-state batches perform zero heap allocations, and cancellation stops
+/// the worker promptly without draining queued batches.
 struct BatchWriter {
-    sender: Option<mpsc::Sender<Vec<UriHash>>>,
+    full_tx: Option<mpsc::Sender<Vec<EntryModel>>>,
+    free_rx: mpsc::Receiver<Vec<EntryModel>>,
+    cancel: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<Result<WriteStats, crate::db::error::DBError>>>,
 }
 
@@ -75,16 +94,31 @@ struct WriteStats {
 
 impl BatchWriter {
     fn start(db: SitePackDB) -> Result<Self, SitePackImportError> {
-        const QUEUE_CAPACITY: usize = 2;
-        let (sender, mut receiver) = mpsc::channel::<Vec<UriHash>>(QUEUE_CAPACITY);
+        let (full_tx, mut full_rx) = mpsc::channel::<Vec<EntryModel>>(WRITER_BUFFER_POOL_SIZE);
+        let (free_tx, free_rx) = mpsc::channel::<Vec<EntryModel>>(WRITER_BUFFER_POOL_SIZE);
+        for _ in 0..WRITER_BUFFER_POOL_SIZE {
+            // Start empty so small inline lists stay lightweight; large imports
+            // grow up to INSERT_BATCH_SIZE once and recycle those buffers.
+            let _ = free_tx.try_send(Vec::new());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new()
             .name("ace-site-pack-writer".into())
             .spawn(move || {
                 let mut stats = WriteStats::default();
-                while let Some(mut batch) = receiver.blocking_recv() {
+                while let Some(mut batch) = full_rx.blocking_recv() {
+                    if worker_cancel.load(Ordering::Acquire) {
+                        break;
+                    }
                     let started = Instant::now();
-                    stats.submitted += flush_hash_batch(&db, &mut batch)?;
+                    let Some(submitted) = flush_entry_batch(&db, &mut batch, &worker_cancel)?
+                    else {
+                        break;
+                    };
+                    stats.submitted += submitted;
                     stats.elapsed += started.elapsed();
+                    let _ = free_tx.try_send(batch);
                 }
                 Ok(stats)
             })
@@ -92,13 +126,24 @@ impl BatchWriter {
                 message: format!("failed to start site pack writer: {error}"),
             })?;
         Ok(Self {
-            sender: Some(sender),
+            full_tx: Some(full_tx),
+            free_rx,
+            cancel,
             worker: Some(worker),
         })
     }
 
-    async fn enqueue(&self, batch: Vec<UriHash>) -> Result<(), SitePackImportError> {
-        if let Some(sender) = &self.sender {
+    async fn acquire_batch(&mut self) -> Result<Vec<EntryModel>, SitePackImportError> {
+        self.free_rx
+            .recv()
+            .await
+            .ok_or_else(|| SitePackImportError::DatabaseFailure {
+                message: "site pack writer stopped before returning a batch buffer".to_string(),
+            })
+    }
+
+    async fn enqueue(&self, batch: Vec<EntryModel>) -> Result<(), SitePackImportError> {
+        if let Some(sender) = &self.full_tx {
             sender
                 .send(batch)
                 .await
@@ -112,35 +157,41 @@ impl BatchWriter {
         }
     }
 
-    fn finish(mut self) -> Result<WriteStats, SitePackImportError> {
-        self.sender.take();
-        self.join_worker()
-    }
-
-    fn join_worker(&mut self) -> Result<WriteStats, SitePackImportError> {
+    async fn finish(mut self) -> Result<WriteStats, SitePackImportError> {
+        self.full_tx.take();
         let Some(worker) = self.worker.take() else {
             return Err(SitePackImportError::DatabaseFailure {
                 message: "site pack writer already joined".to_string(),
             });
         };
-        worker
-            .join()
-            .map_err(|_| SitePackImportError::DatabaseFailure {
-                message: "site pack writer panicked".to_string(),
-            })?
-            .map_err(Into::into)
+        tokio::task::spawn_blocking(move || {
+            worker
+                .join()
+                .map_err(|_| SitePackImportError::DatabaseFailure {
+                    message: "site pack writer panicked".to_string(),
+                })?
+                .map_err(Into::into)
+        })
+        .await
+        .map_err(|error| SitePackImportError::DatabaseFailure {
+            message: format!("failed to await site pack writer shutdown: {error}"),
+        })?
     }
 }
 
 impl Drop for BatchWriter {
     fn drop(&mut self) {
-        // Stream cancellation drops the producer. Joining here is deliberate:
-        // the staging cleanup must never remove a database with an active writer.
-        self.sender.take();
-        if self.worker.is_some()
-            && let Err(error) = self.join_worker()
-        {
-            warn!(%error, "site pack writer failed during cancellation");
+        // Signal cooperative cancellation so the writer exits immediately
+        // instead of draining queued batches, while still guaranteeing the
+        // worker has exited before StagedPackCleanup removes the staging dir.
+        self.cancel.store(true, Ordering::Release);
+        self.full_tx.take();
+        if let Some(worker) = self.worker.take() {
+            match worker.join() {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => warn!(%error, "site pack writer failed during cancellation"),
+                Err(_) => warn!("site pack writer panicked during cancellation"),
+            }
         }
     }
 }
@@ -154,8 +205,8 @@ enum DownloadEvent {
     Failed(String),
 }
 
-/// Lazy streams run concurrently only while polled by the importer. Dropping
-/// the import stream cancels every request, without detached download tasks.
+/// Lazy streams run concurrently only while polled by the downloader task.
+/// Dropping the import stream aborts the task and cancels every request.
 fn download_source_stream(
     index: usize,
     source: SitePackSource,
@@ -189,6 +240,25 @@ fn download_source_stream(
             "site pack source download timing");
         yield DownloadEvent::Completed { index };
     })
+}
+
+fn compute_overall_progress(
+    download_percent_sum: u64,
+    url_count: usize,
+    parse_percent_sum: f64,
+    sources_count: f64,
+    download_weight: f64,
+) -> f64 {
+    let download_fraction = if url_count == 0 {
+        0.0
+    } else {
+        (download_percent_sum as f64 / (url_count as f64 * 100.0)).clamp(0.0, 1.0)
+    };
+    let parse_fraction = (parse_percent_sum / (sources_count * 100.0)).clamp(0.0, 1.0);
+    let parse_weight = 100.0 - download_weight;
+    (download_fraction * download_weight + parse_fraction * parse_weight)
+        .floor()
+        .clamp(0.0, 99.0)
 }
 
 pub struct Importer;
@@ -247,64 +317,197 @@ impl Importer {
                 }
             }
 
-            if let Err(error) = db.clear() {
-                yield Self::failed(error, SitePackImportPhase::Initializing);
-                return;
+            let db_for_clear = db.clone();
+            match tokio::task::spawn_blocking(move || db_for_clear.clear()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    yield Self::failed(error, SitePackImportPhase::Initializing);
+                    return;
+                }
+                Err(error) => {
+                    yield Self::failed(
+                        SitePackImportError::DatabaseFailure {
+                            message: format!("failed to clear site pack database: {error}"),
+                        },
+                        SitePackImportPhase::Initializing,
+                    );
+                    return;
+                }
             }
 
+            let mut writer = match BatchWriter::start(db.clone()) {
+                Ok(writer) => writer,
+                Err(error) => {
+                    yield Self::failed(error, SitePackImportPhase::Importing);
+                    return;
+                }
+            };
+            let mut entry_batch = match writer.acquire_batch().await {
+                Ok(batch) => batch,
+                Err(error) => {
+                    yield Self::failed(error, SitePackImportPhase::Importing);
+                    return;
+                }
+            };
+
             let sources_count = sources.len().max(1) as f64;
-            let mut hash_batch: Vec<UriHash> = Vec::with_capacity(INSERT_BATCH_SIZE);
-            // Downloads are bounded to the next small group. The following
-            // group is not fetched until the current group's files are consumed.
-            for (source_index, source) in sources.iter().enumerate() {
-                let group_start = source_index / MAX_CONCURRENT_DOWNLOADS * MAX_CONCURRENT_DOWNLOADS;
-                let group_end = (group_start + MAX_CONCURRENT_DOWNLOADS).min(sources.len());
-                let source_group = &sources[group_start..group_end];
-                let group_base = group_start as f64 / sources_count * 100.0;
-                let group_span = source_group.len() as f64 / sources_count * 100.0;
-                let url_count = source_group.iter().filter(|source| source.source_type == SitePackSourceType::Url).count();
-                let download_weight = if url_count == 0 { 0.0 } else { DOWNLOAD_PROGRESS_WEIGHT };
-                if source_index == group_start {
+            let mut local_indices: Vec<usize> = Vec::new();
+            let mut url_indices: VecDeque<usize> = VecDeque::new();
+            for (index, source) in sources.iter().enumerate() {
+                if source.source_type == SitePackSourceType::Url {
+                    url_indices.push_back(index);
+                } else {
+                    local_indices.push(index);
+                }
+            }
+            let url_count = url_indices.len();
+            let download_weight = if url_count == 0 {
+                0.0
+            } else {
+                DOWNLOAD_PROGRESS_WEIGHT
+            };
+
+            let (download_progress_tx, mut download_progress_rx) = watch::channel(0_u64);
+            let (ready_tx, mut ready_rx) =
+                mpsc::channel::<Result<usize, String>>(MAX_CONCURRENT_DOWNLOADS);
+            let _download_task = if url_count > 0 {
+                let sources_for_download = sources.clone();
+                let temp_dir_for_download = temp_dir.clone();
+                let handle = tokio::spawn(async move {
                     let mut active_downloads = futures::stream::SelectAll::new();
-                    for (index, source) in source_group.iter().enumerate() {
-                        if source.source_type == SitePackSourceType::Url {
-                            active_downloads.push(download_source_stream(index, source.clone(),
-                                temp_dir.join(format!("{}.txt", source.id))));
+                    let mut download_percents = vec![0_u32; sources_for_download.len()];
+
+                    for _ in 0..MAX_CONCURRENT_DOWNLOADS {
+                        if let Some(source_index) = url_indices.pop_front() {
+                            let source = sources_for_download[source_index].clone();
+                            let target_path =
+                                temp_dir_for_download.join(format!("{}.txt", source.id));
+                            active_downloads.push(download_source_stream(
+                                source_index,
+                                source,
+                                target_path,
+                            ));
                         }
                     }
-                    let mut download_percents = vec![0_u32; source_group.len()];
-                    let mut last_download_progress = 0_u32;
+
                     while let Some(event) = active_downloads.next().await {
                         match event {
                             DownloadEvent::Progress { index, percent } => {
                                 download_percents[index] = percent;
+                                let sum: u64 =
+                                    download_percents.iter().map(|value| u64::from(*value)).sum();
+                                let _ = download_progress_tx.send(sum);
                             }
                             DownloadEvent::Completed { index } => {
                                 download_percents[index] = 100;
+                                let sum: u64 =
+                                    download_percents.iter().map(|value| u64::from(*value)).sum();
+                                let _ = download_progress_tx.send(sum);
+                                if ready_tx.send(Ok(index)).await.is_err() {
+                                    return;
+                                }
+                                if let Some(next_index) = url_indices.pop_front() {
+                                    let source = sources_for_download[next_index].clone();
+                                    let target_path =
+                                        temp_dir_for_download.join(format!("{}.txt", source.id));
+                                    active_downloads.push(download_source_stream(
+                                        next_index,
+                                        source,
+                                        target_path,
+                                    ));
+                                }
                             }
                             DownloadEvent::Failed(message) => {
-                                yield Self::failed(SitePackImportError::DownloadFailure { message },
-                                    SitePackImportPhase::Downloading);
+                                let _ = ready_tx.send(Err(message)).await;
                                 return;
                             }
                         }
-                        let total_percent: u64 = download_percents.iter().map(|percent| u64::from(*percent)).sum();
-                        let weighted = (group_base + total_percent as f64 / (url_count.max(1) as f64 * 100.0)
-                            * download_weight / 100.0 * group_span).floor() as u32;
-                        if weighted > last_download_progress {
-                            last_download_progress = weighted;
-                            yield Self::in_progress(&site_pack_id, Percentage::new(weighted as f64),
-                                SitePackImportPhase::Downloading);
+                    }
+                });
+                Some(AbortOnDrop(handle))
+            } else {
+                drop(ready_tx);
+                None
+            };
+
+            let mut local_iter = local_indices.into_iter();
+            let mut completed_parse_units = 0.0_f64;
+            let mut last_emitted_progress = 0.0_f64;
+            let mut progress_closed = url_count == 0;
+            let mut total_candidate_hashes: u64 = 0;
+            let mut total_enqueue_time = Duration::ZERO;
+            let import_started = Instant::now();
+
+            loop {
+                let next_source_index = if let Some(local_index) = local_iter.next() {
+                    Some(local_index)
+                } else {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            changed = download_progress_rx.changed(), if !progress_closed => {
+                                if changed.is_err() {
+                                    progress_closed = true;
+                                    continue;
+                                }
+                                let download_sum = *download_progress_rx.borrow_and_update();
+                                let progress = compute_overall_progress(
+                                    download_sum,
+                                    url_count,
+                                    completed_parse_units,
+                                    sources_count,
+                                    download_weight,
+                                );
+                                if progress > last_emitted_progress {
+                                    last_emitted_progress = progress;
+                                    yield Self::in_progress(
+                                        &site_pack_id,
+                                        Percentage::new(progress),
+                                        SitePackImportPhase::Downloading,
+                                    );
+                                }
+                            }
+                            ready = ready_rx.recv() => {
+                                match ready {
+                                    Some(Ok(index)) => {
+                                        // Flush any final download percentage update before parsing.
+                                        let download_sum = *download_progress_rx.borrow_and_update();
+                                        let progress = compute_overall_progress(
+                                            download_sum,
+                                            url_count,
+                                            completed_parse_units,
+                                            sources_count,
+                                            download_weight,
+                                        );
+                                        if progress > last_emitted_progress {
+                                            last_emitted_progress = progress;
+                                            yield Self::in_progress(
+                                                &site_pack_id,
+                                                Percentage::new(progress),
+                                                SitePackImportPhase::Downloading,
+                                            );
+                                        }
+                                        break Some(index);
+                                    }
+                                    Some(Err(message)) => {
+                                        yield Self::failed(
+                                            SitePackImportError::DownloadFailure { message },
+                                            SitePackImportPhase::Downloading,
+                                        );
+                                        return;
+                                    }
+                                    None => break None,
+                                }
+                            }
                         }
                     }
+                };
 
-                }
-                let source_offset = source_index - group_start;
-                let source = source.clone();
-                let source_base = group_base + group_span * (download_weight / 100.0
-                    + source_offset as f64 / source_group.len() as f64 * (100.0 - download_weight) / 100.0);
+                let Some(source_index) = next_source_index else {
+                    break;
+                };
 
-                // URL sources have already been downloaded concurrently.
+                let source = sources[source_index].clone();
                 let file_path = match source.source_type {
                     SitePackSourceType::Url => Some(temp_dir.join(format!("{}.txt", source.id))),
                     SitePackSourceType::File => Some(PathBuf::from(&source.source)),
@@ -313,67 +516,66 @@ impl Importer {
 
                 // Inline lists use the same bounded streaming parser directly
                 // from memory, never as a path or a temporary plaintext file.
-                let (kind, total_bytes, mut reader): (_, _, Box<dyn AsyncBufRead + Unpin + Send + '_>) =
-                    if let Some(path) = &file_path {
-                        let kind = match source.format {
-                            SitePackFormat::Standard => DomainListFormatKind::Hosts,
-                            SitePackFormat::WildCardDomains => DomainListFormatKind::Wildcard,
-                            SitePackFormat::Auto => {
-                                let sample = match read_sample(path).await {
-                                    Ok(sample) => sample,
-                                    Err(error) => {
-                                        yield Self::failed(error, SitePackImportPhase::Importing);
-                                        return;
-                                    }
-                                };
-                                detect_format(&sample)
-                            }
-                        };
-                        let file = match tokio::fs::File::open(path).await {
-                            Ok(file) => file,
-                            Err(error) => {
-                                yield Self::failed(io_error(error), SitePackImportPhase::Importing);
-                                return;
-                            }
-                        };
-                        let total_bytes = match file.metadata().await {
-                            Ok(metadata) => metadata.len(),
-                            Err(error) => {
-                                yield Self::failed(io_error(error), SitePackImportPhase::Importing);
-                                return;
-                            }
-                        };
-                        (kind, total_bytes, Box::new(BufReader::with_capacity(64 * 1024, file)))
-                    } else {
-                        let kind = inline_format(&source.source, source.format);
-                        let total_bytes = source.source.len() as u64;
-                        (kind, total_bytes, Box::new(source.source.as_bytes()))
+                let (kind, total_bytes, mut reader): (
+                    _,
+                    _,
+                    Box<dyn AsyncBufRead + Unpin + Send + '_>,
+                ) = if let Some(path) = &file_path {
+                    let kind = match source.format {
+                        SitePackFormat::Standard => DomainListFormatKind::Hosts,
+                        SitePackFormat::WildCardDomains => DomainListFormatKind::Wildcard,
+                        SitePackFormat::Auto => {
+                            let sample = match read_sample(path).await {
+                                Ok(sample) => sample,
+                                Err(error) => {
+                                    yield Self::failed(error, SitePackImportPhase::Importing);
+                                    return;
+                                }
+                            };
+                            detect_format(&sample)
+                        }
                     };
-                let mut line_buffer: Vec<u8> = Vec::new();
-                let mut consumed_bytes: u64 = 0;
-                let mut last_percent: u32 = 0;
-                let mut bad_encoding_lines: u64 = 0;
-                let mut malformed_lines: u64 = 0;
-                let mut candidate_hashes: u64 = 0;
-                let mut enqueue_time = Duration::ZERO;
-                let import_started = Instant::now();
-                let writer = match BatchWriter::start(db.clone()) {
-                    Ok(writer) => writer,
-                    Err(error) => {
-                        yield Self::failed(error, SitePackImportPhase::Importing);
-                        return;
-                    }
-                };
-
-                loop {
-                    line_buffer.clear();
-                    let (bytes_read, oversized) = match read_bounded_line(&mut reader, &mut line_buffer).await {
-                        Ok(result) => result,
+                    let file = match tokio::fs::File::open(path).await {
+                        Ok(file) => file,
                         Err(error) => {
                             yield Self::failed(io_error(error), SitePackImportPhase::Importing);
                             return;
                         }
                     };
+                    let total_bytes = match file.metadata().await {
+                        Ok(metadata) => metadata.len(),
+                        Err(error) => {
+                            yield Self::failed(io_error(error), SitePackImportPhase::Importing);
+                            return;
+                        }
+                    };
+                    (
+                        kind,
+                        total_bytes,
+                        Box::new(BufReader::with_capacity(64 * 1024, file)),
+                    )
+                } else {
+                    let kind = inline_format(&source.source, source.format);
+                    let total_bytes = source.source.len() as u64;
+                    (kind, total_bytes, Box::new(source.source.as_bytes()))
+                };
+
+                let mut line_buffer: Vec<u8> = Vec::new();
+                let mut consumed_bytes: u64 = 0;
+                let mut last_source_percent: u32 = 0;
+                let mut bad_encoding_lines: u64 = 0;
+                let mut malformed_lines: u64 = 0;
+
+                loop {
+                    line_buffer.clear();
+                    let (bytes_read, oversized) =
+                        match read_bounded_line(&mut reader, &mut line_buffer).await {
+                            Ok(result) => result,
+                            Err(error) => {
+                                yield Self::failed(io_error(error), SitePackImportPhase::Importing);
+                                return;
+                            }
+                        };
                     if bytes_read == 0 {
                         break;
                     }
@@ -386,8 +588,6 @@ impl Importer {
                     let line = match std::str::from_utf8(&line_buffer) {
                         Ok(line) => line,
                         Err(_) => {
-                            // Real-world lists contain the occasional
-                            // non-UTF-8 line: skip it instead of aborting.
                             bad_encoding_lines += 1;
                             continue;
                         }
@@ -397,76 +597,65 @@ impl Importer {
                         Ok(DomainLineParsingResult::Skip) => {}
                         Ok(DomainLineParsingResult::Domains(domains)) => {
                             for domain in domains {
-                                hash_batch.push(hash_host(&domain.into_inner()));
-                                candidate_hashes += 1;
-                                if hash_batch.len() >= INSERT_BATCH_SIZE {
+                                entry_batch.push(EntryModel {
+                                    host_hash: hash_host_i64(&domain.into_inner()),
+                                });
+                                total_candidate_hashes += 1;
+                                if entry_batch.len() >= INSERT_BATCH_SIZE {
                                     let enqueue_started = Instant::now();
-                                    let full_batch = std::mem::replace(
-                                        &mut hash_batch, Vec::with_capacity(INSERT_BATCH_SIZE)
-                                    );
+                                    let next_batch = match writer.acquire_batch().await {
+                                        Ok(batch) => batch,
+                                        Err(error) => {
+                                            yield Self::failed(
+                                                error,
+                                                SitePackImportPhase::Importing,
+                                            );
+                                            return;
+                                        }
+                                    };
+                                    let full_batch = std::mem::replace(&mut entry_batch, next_batch);
                                     if let Err(error) = writer.enqueue(full_batch).await {
                                         yield Self::failed(error, SitePackImportPhase::Importing);
                                         return;
                                     }
-                                    enqueue_time += enqueue_started.elapsed();
+                                    total_enqueue_time += enqueue_started.elapsed();
                                 }
                             }
                         }
                         Err(_) => {
-                            // Real-world lists contain the occasional
-                            // malformed line (bare IPs, odd characters):
-                            // skip it instead of aborting the whole import.
                             malformed_lines += 1;
                         }
                     }
 
-                    let percent = progress_percent(consumed_bytes, total_bytes);
-                    if percent != last_percent {
-                        last_percent = percent;
-                        yield Self::in_progress(
-                            &site_pack_id,
-                            Percentage::new(source_base + percent as f64 / 100.0 * group_span
-                                / source_group.len() as f64 * (100.0 - download_weight) / 100.0),
-                            SitePackImportPhase::Importing,
+                    let source_percent = progress_percent(consumed_bytes, total_bytes);
+                    if source_percent != last_source_percent {
+                        last_source_percent = source_percent;
+                        let download_sum = *download_progress_rx.borrow();
+                        let progress = compute_overall_progress(
+                            download_sum,
+                            url_count,
+                            completed_parse_units + f64::from(source_percent),
+                            sources_count,
+                            download_weight,
                         );
+                        if progress > last_emitted_progress {
+                            last_emitted_progress = progress;
+                            yield Self::in_progress(
+                                &site_pack_id,
+                                Percentage::new(progress),
+                                SitePackImportPhase::Importing,
+                            );
+                        }
                     }
                 }
 
+                completed_parse_units += 100.0;
                 if bad_encoding_lines > 0 || malformed_lines > 0 {
                     warn!(
                         source_id = %source.id,
                         "skipped {bad_encoding_lines} non-UTF-8 and {malformed_lines} malformed lines"
                     );
                 }
-
-                // Flush the remaining hashes of this source.
-                if !hash_batch.is_empty() {
-                    let final_batch = std::mem::take(&mut hash_batch);
-                    if let Err(error) = writer.enqueue(final_batch).await {
-                        yield Self::failed(error, SitePackImportPhase::Importing);
-                        return;
-                    }
-                }
-
-                // The stage cannot be activated until all database writes complete.
-                let write_stats = match writer.finish() {
-                    Ok(stats) => stats,
-                    Err(error) => {
-                        yield Self::failed(error, SitePackImportPhase::Importing);
-                        return;
-                    }
-                };
-                info!(
-                    site_pack_id = %site_pack_id,
-                    source_id = %source.id,
-                    bytes = total_bytes,
-                    candidate_hashes,
-                    submitted_hashes = write_stats.submitted,
-                    elapsed_ms = import_started.elapsed().as_millis(),
-                    enqueue_ms = enqueue_time.as_millis(),
-                    db_write_ms = write_stats.elapsed.as_millis(),
-                    "site pack source import timing"
-                );
 
                 if source.source_type == SitePackSourceType::Url
                     && let Some(path) = file_path
@@ -475,25 +664,64 @@ impl Importer {
                 }
             }
 
-            // ── 4. Finalize: write the pack metadata ──────────────────
-            let entry_count = match db.count_entries() {
-                Ok(entry_count) => entry_count,
+            // Flush any remaining hashes across all sources before finishing the single writer.
+            if !entry_batch.is_empty() {
+                if let Err(error) = writer.enqueue(entry_batch).await {
+                    yield Self::failed(error, SitePackImportPhase::Importing);
+                    return;
+                }
+            }
+
+            let write_stats = match writer.finish().await {
+                Ok(stats) => stats,
                 Err(error) => {
-                    yield Self::failed(error, SitePackImportPhase::Finalizing);
+                    yield Self::failed(error, SitePackImportPhase::Importing);
                     return;
                 }
             };
-            let pack_meta = NewPackMetaModel {
-                id: site_pack_id.to_string(),
-                format_version: "1.0".to_string(),
-                name: None,
-                entry_count: entry_count as i32,
-                built_at: Utc::now().to_rfc3339(),
+            info!(
+                site_pack_id = %site_pack_id,
+                sources = sources.len(),
+                candidate_hashes = total_candidate_hashes,
+                submitted_hashes = write_stats.submitted,
+                elapsed_ms = import_started.elapsed().as_millis(),
+                enqueue_ms = total_enqueue_time.as_millis(),
+                db_write_ms = write_stats.elapsed.as_millis(),
+                "site pack import pipeline timing"
+            );
+
+            // ── 4. Finalize: write the pack metadata off the async executor ──
+            let db_for_finalize = db.clone();
+            let site_pack_id_for_meta = site_pack_id.to_string();
+            let entry_count = match tokio::task::spawn_blocking(move || {
+                let entry_count = db_for_finalize.count_entries()?;
+                let pack_meta = NewPackMetaModel {
+                    id: site_pack_id_for_meta,
+                    format_version: "1.0".to_string(),
+                    name: None,
+                    entry_count: entry_count as i32,
+                    built_at: Utc::now().to_rfc3339(),
+                };
+                db_for_finalize.insert_pack_meta(pack_meta)?;
+                Ok::<i64, crate::db::error::DBError>(entry_count)
+            })
+            .await
+            {
+                Ok(Ok(count)) => count,
+                Ok(Err(error)) => {
+                    yield Self::failed(error, SitePackImportPhase::Finalizing);
+                    return;
+                }
+                Err(error) => {
+                    yield Self::failed(
+                        SitePackImportError::DatabaseFailure {
+                            message: format!("failed to finalize site pack metadata: {error}"),
+                        },
+                        SitePackImportPhase::Finalizing,
+                    );
+                    return;
+                }
             };
-            if let Err(error) = db.insert_pack_meta(pack_meta) {
-                yield Self::failed(error, SitePackImportPhase::Finalizing);
-                return;
-            }
 
             info!("site pack {site_pack_id} imported: {entry_count} entries");
             yield SitePackCreationStatus::Completed {
@@ -529,16 +757,26 @@ impl Importer {
 
 /// Sort by SQLite's signed INTEGER PRIMARY KEY order, then remove duplicates
 /// before binding. This reduces random B-tree writes and repeated SQL work.
-fn flush_hash_batch(
+/// Returns `Ok(None)` when cancelled cooperatively mid-batch.
+fn flush_entry_batch(
     db: &SitePackDB,
-    batch: &mut Vec<UriHash>,
-) -> Result<usize, crate::db::error::DBError> {
-    batch.sort_unstable_by_key(|hash| *hash.as_ref() as i64);
-    batch.dedup();
+    batch: &mut Vec<EntryModel>,
+    cancel: &AtomicBool,
+) -> Result<Option<usize>, crate::db::error::DBError> {
+    if cancel.load(Ordering::Acquire) {
+        batch.clear();
+        return Ok(None);
+    }
+    batch.sort_unstable_by_key(|row| row.host_hash);
+    batch.dedup_by_key(|row| row.host_hash);
     let count = batch.len();
-    db.insert_entries(batch)?;
+    let completed = db.insert_entry_models_cancellable(batch, cancel)?;
     batch.clear();
-    Ok(count)
+    if completed {
+        Ok(Some(count))
+    } else {
+        Ok(None)
+    }
 }
 
 fn io_error(error: std::io::Error) -> SitePackImportError {
@@ -595,9 +833,11 @@ async fn read_sample(path: &Path) -> Result<String, SitePackImportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::network_block::UriHash;
     use crate::core::network_block::site_pack::importer::{
         SitePackFormat, SitePackId, SitePackSource, SitePackSourceId, SitePackSourceType,
     };
+    use crate::core::network_block::site_pack::site_pack_db::hash_host;
     use axum::routing::get;
     use std::path::Path;
     use tempfile::tempdir;
@@ -928,18 +1168,23 @@ mod tests {
     }
 
     #[test]
-    fn flush_hash_batch_sorts_and_deduplicates_signed_hashes() {
+    fn flush_entry_batch_sorts_and_deduplicates_signed_hashes() {
         let temp = tempdir().unwrap();
         let db = test_db(&temp.path().join("pack.db"));
         let mut batch = vec![
-            UriHash::new(u64::MAX),
-            UriHash::new(1),
-            UriHash::new(u64::MAX),
-            UriHash::new(0),
-            UriHash::new(1),
+            EntryModel {
+                host_hash: u64::MAX as i64,
+            },
+            EntryModel { host_hash: 1 },
+            EntryModel {
+                host_hash: u64::MAX as i64,
+            },
+            EntryModel { host_hash: 0 },
+            EntryModel { host_hash: 1 },
         ];
+        let cancel = AtomicBool::new(false);
 
-        assert_eq!(flush_hash_batch(&db, &mut batch).unwrap(), 3);
+        assert_eq!(flush_entry_batch(&db, &mut batch, &cancel).unwrap(), Some(3));
         assert!(batch.is_empty());
         assert_eq!(db.count_entries().unwrap(), 3);
         for hash in [0, 1, u64::MAX] {
@@ -949,6 +1194,20 @@ mod tests {
                     .is_blocked()
             );
         }
+    }
+
+    #[test]
+    fn flush_entry_batch_honors_cooperative_cancellation() {
+        let temp = tempdir().unwrap();
+        let db = test_db(&temp.path().join("pack.db"));
+        let mut batch: Vec<EntryModel> = (0..1_000)
+            .map(|value| EntryModel { host_hash: value })
+            .collect();
+        let cancel = AtomicBool::new(true);
+
+        assert_eq!(flush_entry_batch(&db, &mut batch, &cancel).unwrap(), None);
+        assert!(batch.is_empty());
+        assert_eq!(db.count_entries().unwrap(), 0);
     }
 
     #[tokio::test]

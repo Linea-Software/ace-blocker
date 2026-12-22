@@ -366,6 +366,38 @@ impl EngineRpc {
     }
 }
 
+fn forward_import_stream<S>(
+    mut body: S,
+) -> remoc::rch::mpsc::Receiver<SitePackCreationStatus>
+where
+    S: futures_util::Stream<Item = SitePackCreationStatus> + Send + Unpin + 'static,
+{
+    use futures_util::StreamExt;
+
+    let (tx, rx) = remoc::rch::mpsc::channel();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => {
+                    // Client disconnected: drop the import stream immediately so
+                    // active downloads, parser, writer thread, and sync guard clean up.
+                    break;
+                }
+                next = body.next() => {
+                    let Some(status) = next else {
+                        break;
+                    };
+                    if tx.send(status).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
 impl EngineControl for EngineRpc {
     async fn get_account_info(
         &self,
@@ -1106,22 +1138,10 @@ impl EngineControl for EngineRpc {
             return Ok(Err(error));
         }
         Ok(
-            match super::operations_site_pack::create_site_pack(self.state.clone(), payload).await {
-                Ok(stream) => {
-                    use futures_util::StreamExt;
-                    let mut body = stream;
-                    let (tx, rx) = remoc::rch::mpsc::channel();
-                    tokio::spawn(async move {
-                        while let Some(status) = body.next().await {
-                            if tx.send(status).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-                    Ok(rx)
-                }
-                Err(error) => Err(error.into()),
-            },
+            super::operations_site_pack::create_site_pack(self.state.clone(), payload)
+                .await
+                .map(forward_import_stream)
+                .map_err(Into::into),
         )
     }
 
@@ -1150,24 +1170,10 @@ impl EngineControl for EngineRpc {
             return Ok(Err(error));
         }
         Ok(
-            match super::operations_site_pack::resync_site_pack(self.state.clone(), site_pack_id)
+            super::operations_site_pack::resync_site_pack(self.state.clone(), site_pack_id)
                 .await
-            {
-                Ok(stream) => {
-                    use futures_util::StreamExt;
-                    let mut body = stream;
-                    let (tx, rx) = remoc::rch::mpsc::channel();
-                    tokio::spawn(async move {
-                        while let Some(status) = body.next().await {
-                            if tx.send(status).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-                    Ok(rx)
-                }
-                Err(error) => Err(error.into()),
-            },
+                .map(forward_import_stream)
+                .map_err(Into::into),
         )
     }
 
@@ -1801,5 +1807,37 @@ mod remoc_tests {
             .await
             .expect("server shutdown deadline")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_disconnect_cancels_silent_import_stream_immediately() {
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(sender) = self.0.take() {
+                    let _ = sender.send(());
+                }
+            }
+        }
+
+        let signal = DropSignal(Some(dropped_tx));
+        let silent_stream = Box::pin(async_stream::stream! {
+            let _guard = signal;
+            // Never yields an event (simulates a stalled download without Content-Length).
+            std::future::pending::<()>().await;
+            yield SitePackCreationStatus::Failed {
+                error: "unreachable".into(),
+                phase: None,
+            };
+        });
+
+        let receiver = super::forward_import_stream(silent_stream);
+        drop(receiver);
+
+        tokio::time::timeout(Duration::from_secs(2), dropped_rx)
+            .await
+            .expect("dropping client receiver must cancel silent import stream promptly")
+            .expect("drop signal must fire");
     }
 }

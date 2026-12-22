@@ -423,37 +423,22 @@ fn import_bundled_pack(
     }
 
     // Swap: live dir → old dir, staging → live, roll back on failure.
-    let live_exists = live_dir.exists();
-    let swapped = (|| -> Result<(), String> {
-        if live_exists {
-            std::fs::rename(&live_dir, &old_dir).map_err(|error| {
-                format!("failed to move the current pack directory aside: {error}")
-            })?;
-        }
-        if let Err(error) = std::fs::rename(&staging_dir, &live_dir) {
-            if live_exists {
-                let _ = std::fs::rename(&old_dir, &live_dir);
-            }
-            return Err(format!("failed to activate the bundled pack: {error}"));
-        }
-        // The activated copy must open (it was validated from the artifact,
-        // but the file moved — re-check once for full safety).
-        if let Err(error) = SitePackDB::from(&live_dir.join("pack.db")) {
-            let _ = std::fs::remove_dir_all(&live_dir);
-            if live_exists {
-                let _ = std::fs::rename(&old_dir, &live_dir);
-            }
-            return Err(format!("activated bundled pack failed to open: {error}"));
-        }
-        Ok(())
-    })();
+    let swapped = crate::core::network_block::site_pack::swap_pack_directory(
+        &live_dir,
+        &staging_dir,
+        &old_dir,
+        || {
+            SitePackDB::from(&live_dir.join("pack.db"))
+                .map(|_| ())
+                .map_err(|error| format!("activated bundled pack failed to open: {error}"))
+        },
+    );
     if let Err(error) = swapped {
         let _ = std::fs::remove_dir_all(&staging_dir);
         let _ = std::fs::remove_dir_all(&old_dir);
         warn!("bundled pack {} install failed: {error}", entry.id);
         return BundledPackAction::Rejected(error);
     }
-    let _ = std::fs::remove_dir_all(&old_dir);
 
     // Mark the live directory as bundle-origin.
     if let Err(error) = std::fs::write(live_dir.join(BUNDLED_MARKER_FILE), b"bundled\n") {

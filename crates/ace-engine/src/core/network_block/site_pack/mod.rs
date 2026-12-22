@@ -157,6 +157,44 @@ impl SitePack {
         })
     }
 
+    /// Constructs a metadata-only site pack without creating or opening a
+    /// `pack.db` file on disk. Used for newly created local packs whose first
+    /// staged import has not completed yet so a failed or cancelled import
+    /// never marks an empty pack as synced.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn from_unsynced(
+        id: SitePackId,
+        remote_id: Option<RemoteSitePackId>,
+        name: String,
+        description: Option<String>,
+        requires_pro: bool,
+        version: Option<SitePackVersion>,
+        icon: Option<String>,
+        db_path: &Path,
+        sources: Vec<SitePackSource>,
+        last_updated_at: Option<chrono::DateTime<chrono::Local>>,
+    ) -> SitePack {
+        SitePack {
+            id,
+            remote_id,
+            name,
+            description,
+            requires_pro,
+            version,
+            icon,
+            db_path: db_path.to_path_buf(),
+            db_available: false,
+            db: Mutex::new(None),
+            cached_entry_count: Mutex::new(None),
+            membership_cache: moka::sync::Cache::builder()
+                .max_capacity(crate::core::common::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
+                .build(),
+            cache_counters: CacheCounters::default(),
+            sources,
+            last_updated_at,
+        }
+    }
+
     fn pack_db_path(&self) -> PathBuf {
         self.db_path.join(PACK_DB_FILE)
     }
@@ -311,12 +349,18 @@ impl SitePack {
     /// pack database — the previous pack stays in place (and stays usable:
     /// the live DB is only closed immediately before the swap and re-opened
     /// on every failure path).
-    pub fn restore_from_backup(
-        &mut self,
-        archive_path: PathBuf,
-    ) -> Result<(), SitePackImportError> {
-        let parent = self
-            .db_path
+    /// Extracts and validates a backup archive into a sibling staging directory
+    /// beside `live_db_path` without touching the live pack or holding any lock.
+    ///
+    /// On failure, the staging directory is cleaned up before returning `Err`.
+    /// On success, the caller owns the returned staging directory and should
+    /// activate it via [`Self::install_staged_db`].
+    pub(crate) fn stage_and_validate_backup(
+        archive_path: &Path,
+        live_db_path: &Path,
+        pack_id: &SitePackId,
+    ) -> Result<PathBuf, SitePackImportError> {
+        let parent = live_db_path
             .parent()
             .ok_or_else(|| SitePackImportError::BackupFailure {
                 message: "site pack has no parent directory".to_string(),
@@ -324,13 +368,13 @@ impl SitePack {
             .to_path_buf();
 
         let unique = uuid::Uuid::new_v4();
-        let staging_dir = parent.join(format!(".{}.staging-{}", self.id, unique));
+        let staging_dir = parent.join(format!(".{pack_id}.staging-{unique}"));
 
         // Stage + validate while the live DB is still open, so a rejected
         // archive never disturbs the running pack. `SitePackDB::from` alone
         // is not enough — it would create a fresh empty schema for a
         // missing/corrupt file.
-        let staged_db_path = match stage_backup_archive(&archive_path, &staging_dir) {
+        let staged_db_path = match stage_backup_archive(archive_path, &staging_dir) {
             Ok(path) => path,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&staging_dir);
@@ -344,22 +388,31 @@ impl SitePack {
                 return Err(backup_error(error));
             }
         };
-        let entry_count = staged_db.count_entries();
+        let entry_count = staged_db
+            .get_entry_count()
+            .map(i64::from)
+            .or_else(|_| staged_db.count_entries());
         drop(staged_db);
         match entry_count {
-            Ok(0) => {
+            Ok(count) if count <= 0 => {
                 let _ = std::fs::remove_dir_all(&staging_dir);
                 return Err(SitePackImportError::BackupFailure {
                     message: "backup archive contains an empty site list database".to_string(),
                 });
             }
-            Ok(_) => {}
+            Ok(_) => Ok(staging_dir),
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&staging_dir);
-                return Err(backup_error(error));
+                Err(backup_error(error))
             }
         }
+    }
 
+    pub fn restore_from_backup(
+        &mut self,
+        archive_path: PathBuf,
+    ) -> Result<(), SitePackImportError> {
+        let staging_dir = Self::stage_and_validate_backup(&archive_path, &self.db_path, &self.id)?;
         let result = self.install_staged_db(&staging_dir);
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&staging_dir);
@@ -378,43 +431,16 @@ impl SitePack {
             .parent()
             .ok_or_else(|| backup_error("missing pack parent"))?;
         let old_dir = parent.join(format!(".{}.old-{}", self.id, uuid::Uuid::new_v4()));
+        let live_dir = self.db_path.clone();
 
         // Rollback-capable swap: live dir -> old dir, staging dir -> live dir. On any
         // failure the old dir is renamed back so the previous pack survives.
         self.close_db();
-        let live_exists = self.db_path.exists();
-        if live_exists && let Err(error) = std::fs::rename(&self.db_path, &old_dir) {
+        if let Err(error) = swap_pack_directory(&live_dir, staging_dir, &old_dir, || {
+            self.reload_db()
+        }) {
             let _ = self.reload_db();
-            return Err(backup_error(error));
-        }
-        if let Err(error) = std::fs::rename(&staging_dir, &self.db_path) {
-            if live_exists {
-                let _ = std::fs::rename(&old_dir, &self.db_path);
-            }
-            let _ = self.reload_db();
-            return Err(backup_error(error));
-        }
-
-        self.reload_db().map_err(|error| {
-            // Roll the swap back: the new database did not open.
-            let _ = std::fs::remove_dir_all(&self.db_path);
-            if live_exists {
-                let _ = std::fs::rename(&old_dir, &self.db_path);
-            }
-            let _ = self.reload_db();
-            SitePackImportError::BackupFailure { message: error }
-        })?;
-
-        // Best-effort cleanup of the superseded directory. `NotFound`
-        // (os error 2) is an expected outcome of the idempotent swap — the
-        // `.old-*` dir only exists when a live dir was renamed aside — so it
-        // is handled silently; genuine failures still warn below.
-        if let Err(error) = crate::core::utils::remove_superseded_dir(&old_dir) {
-            warn!(
-                "failed to delete superseded site list database at {}: {}",
-                old_dir.display(),
-                error
-            );
+            return Err(SitePackImportError::BackupFailure { message: error });
         }
 
         self.set_last_updated_at(chrono::Local::now());
@@ -433,6 +459,48 @@ impl SitePack {
     pub fn set_last_updated_at(&mut self, last_updated_at: chrono::DateTime<chrono::Local>) {
         self.last_updated_at = Some(last_updated_at);
     }
+}
+
+/// Atomically replaces `live_dir` with `staging_dir` using `old_dir` as a
+/// rollback backup, then validates the activated directory via `verify_live`.
+///
+/// On any failure after moving `live_dir` aside, `old_dir` is restored back to
+/// `live_dir`. On success, `old_dir` is removed on a best-effort basis.
+pub(crate) fn swap_pack_directory<F>(
+    live_dir: &Path,
+    staging_dir: &Path,
+    old_dir: &Path,
+    verify_live: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let live_exists = live_dir.exists();
+    if live_exists {
+        std::fs::rename(live_dir, old_dir)
+            .map_err(|error| format!("failed to move the current pack directory aside: {error}"))?;
+    }
+    if let Err(error) = std::fs::rename(staging_dir, live_dir) {
+        if live_exists {
+            let _ = std::fs::rename(old_dir, live_dir);
+        }
+        return Err(format!("failed to activate the staged pack directory: {error}"));
+    }
+    if let Err(error) = verify_live() {
+        let _ = std::fs::remove_dir_all(live_dir);
+        if live_exists {
+            let _ = std::fs::rename(old_dir, live_dir);
+        }
+        return Err(error);
+    }
+    if let Err(error) = crate::core::utils::remove_superseded_dir(old_dir) {
+        warn!(
+            "failed to delete superseded site list database at {}: {}",
+            old_dir.display(),
+            error
+        );
+    }
+    Ok(())
 }
 
 fn backup_error(error: impl std::fmt::Display) -> SitePackImportError {

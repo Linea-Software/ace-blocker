@@ -7,6 +7,7 @@ use diesel::r2d2::Pool;
 use diesel::r2d2::PooledConnection;
 use diesel_migrations::{EmbeddedMigrations, embed_migrations};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // Migrations for the site pack content databases.
 // This lives in its own folder (migrations_site_packs/) so it is never
@@ -35,6 +36,11 @@ impl std::fmt::Debug for SitePackDB {
 /// hashing convention stays consistent.
 pub fn hash_host(host: &str) -> UriHash {
     UriHash::from_text(host)
+}
+
+/// XXH3-64 hash of a host name converted to SQLite's signed `INTEGER` representation.
+pub fn hash_host_i64(host: &str) -> i64 {
+    uri_hash_to_db(&hash_host(host))
 }
 
 impl SitePackDB {
@@ -170,33 +176,64 @@ impl SitePackDB {
     /// Inserts host hashes into `entries`, ignoring duplicates (via
     /// `INSERT OR IGNORE`).
     pub fn insert_entries(&self, host_hashes: &[UriHash]) -> Result<(), DBError> {
-        use crate::schema_site_packs::entries;
-
         let rows: Vec<EntryModel> = host_hashes
             .iter()
             .map(|host_hash| EntryModel {
                 host_hash: uri_hash_to_db(host_hash),
             })
             .collect();
+        self.insert_entry_models(&rows)
+    }
+
+    /// Inserts pre-built [`EntryModel`] rows into `entries` in a single
+    /// transaction, ignoring duplicates. Avoids redundant per-batch allocations
+    /// when the caller already produces `EntryModel`s.
+    pub fn insert_entry_models(&self, rows: &[EntryModel]) -> Result<(), DBError> {
+        let never_cancelled = AtomicBool::new(false);
+        let _ = self.insert_entry_models_cancellable(rows, &never_cancelled)?;
+        Ok(())
+    }
+
+    /// Like [`Self::insert_entry_models`], but checks `cancel` between 500-row
+    /// SQLite statements so a cancelled import aborts promptly instead of
+    /// flushing an entire 50k-row batch. Returns `Ok(false)` when cancelled.
+    pub fn insert_entry_models_cancellable(
+        &self,
+        rows: &[EntryModel],
+        cancel: &AtomicBool,
+    ) -> Result<bool, DBError> {
+        use crate::schema_site_packs::entries;
+
+        if cancel.load(Ordering::Acquire) {
+            return Ok(false);
+        }
 
         // SQLite limits bound variables per statement (999 on older builds).
         // Group multiple 500-row INSERTs in one transaction rather than
         // autocommitting each SQL statement.
         const ROWS_PER_STATEMENT: usize = 500;
         let conn = &mut self.get_db_connection()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let mut was_cancelled = false;
+        let outcome = conn.transaction::<_, diesel::result::Error, _>(|conn| {
             for chunk in rows.chunks(ROWS_PER_STATEMENT) {
+                if cancel.load(Ordering::Acquire) {
+                    was_cancelled = true;
+                    return Err(diesel::result::Error::RollbackTransaction);
+                }
                 diesel::insert_or_ignore_into(entries::table)
                     .values(chunk)
                     .execute(conn)?;
             }
             Ok(())
-        })
-        .map_err(|error| DBError::InsertionError {
-            table: "entries".to_string(),
-            message: error.to_string(),
-        })?;
-        Ok(())
+        });
+        match outcome {
+            Ok(()) => Ok(true),
+            Err(diesel::result::Error::RollbackTransaction) if was_cancelled => Ok(false),
+            Err(error) => Err(DBError::InsertionError {
+                table: "entries".to_string(),
+                message: error.to_string(),
+            }),
+        }
     }
 
     /// Number of rows currently stored in `entries`.
@@ -218,15 +255,16 @@ impl SitePackDB {
         use crate::schema_site_packs::entries;
 
         let conn = &mut self.get_db_connection()?;
-        let matches: i64 = entries::table
+        let found: Option<i64> = entries::table
+            .select(entries::host_hash)
             .filter(entries::host_hash.eq(uri_hash_to_db(uri_hash)))
-            .count()
             .first(conn)
+            .optional()
             .map_err(|error| DBError::DataFetchError {
                 table: "entries".to_string(),
                 message: error.to_string(),
             })?;
-        Ok(if matches > 0 {
+        Ok(if found.is_some() {
             BlockingResult::Blocked
         } else {
             BlockingResult::NotBlocked

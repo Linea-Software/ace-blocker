@@ -134,6 +134,22 @@ impl Drop for StagedPackCleanup {
     }
 }
 
+/// Delete downloaded temporary archive files on success, failure, or cancellation.
+struct TempFileCleanup(PathBuf);
+
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(
+                "failed to remove temporary site pack archive {}: {error}",
+                self.0.display()
+            );
+        }
+    }
+}
+
 /// The sole local-import coordinator. Keep the live pack in service while its
 /// replacement is parsed, then emit COMPLETED only after the database swap.
 fn run_local_import(
@@ -152,11 +168,23 @@ fn run_local_import(
         ));
         let _stage_cleanup = StagedPackCleanup(stage_dir.clone());
 
-        let staged_db = match SitePackDB::from_staging(&stage_dir.join("pack.db")) {
-            Ok(db) => db,
-            Err(error) => {
+        let staged_db_path = stage_dir.join("pack.db");
+        let staged_db = match tokio::task::spawn_blocking(move || {
+            SitePackDB::from_staging(&staged_db_path)
+        })
+        .await
+        {
+            Ok(Ok(db)) => db,
+            Ok(Err(error)) => {
                 yield SitePackCreationStatus::Failed {
                     error: error.to_string(),
+                    phase: Some(SitePackImportPhase::Initializing),
+                };
+                return;
+            }
+            Err(error) => {
+                yield SitePackCreationStatus::Failed {
+                    error: format!("failed to initialize staging database: {error}"),
                     phase: Some(SitePackImportPhase::Initializing),
                 };
                 return;
@@ -189,39 +217,66 @@ fn run_local_import(
         }
 
         // The importer writes pack_meta last. Validate it and close every
-        // staging connection before renaming the file on Windows.
-        let validation = staged_db.get_entry_count().and_then(|_| {
-            staged_db.finish_staging(&stage_dir.join("pack.db"))
-        });
-        drop(staged_db);
-        if let Err(error) = validation {
-            yield SitePackCreationStatus::Failed {
-                error: error.to_string(),
-                phase: Some(SitePackImportPhase::Finalizing),
-            };
-            return;
+        // staging connection off the async executor before renaming the file.
+        let stage_db_for_finish = stage_dir.join("pack.db");
+        let validation = tokio::task::spawn_blocking(move || {
+            let result = staged_db
+                .get_entry_count()
+                .and_then(|_| staged_db.finish_staging(&stage_db_for_finish));
+            drop(staged_db);
+            result
+        })
+        .await;
+        match validation {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                yield SitePackCreationStatus::Failed {
+                    error: error.to_string(),
+                    phase: Some(SitePackImportPhase::Finalizing),
+                };
+                return;
+            }
+            Err(error) => {
+                yield SitePackCreationStatus::Failed {
+                    error: format!("failed to finalize staging database: {error}"),
+                    phase: Some(SitePackImportPhase::Finalizing),
+                };
+                return;
+            }
         }
 
-        let activation = match site_pack.write() {
-            Ok(mut pack) => pack.install_staged_db(&stage_dir).map(|()| {
-                let now = Local::now();
-                pack.set_last_updated_at(now);
-                if let Err(error) = main_db.update_site_pack_last_updated(&site_pack_id, &now) {
-                    warn!("failed to persist site pack update timestamp: {error}");
-                }
-            }),
-            Err(_) => Err(SitePackImportError::DatabaseFailure {
-                message: "failed to lock the site pack during activation".to_string(),
-            }),
+        let activation = {
+            let site_pack = site_pack.clone();
+            let stage_dir = stage_dir.clone();
+            let main_db = main_db.clone();
+            let site_pack_id = site_pack_id.clone();
+            tokio::task::spawn_blocking(move || match site_pack.write() {
+                Ok(mut pack) => pack.install_staged_db(&stage_dir).map(|()| {
+                    let now = Local::now();
+                    pack.set_last_updated_at(now);
+                    if let Err(error) = main_db.update_site_pack_last_updated(&site_pack_id, &now) {
+                        warn!("failed to persist site pack update timestamp: {error}");
+                    }
+                }),
+                Err(_) => Err(SitePackImportError::DatabaseFailure {
+                    message: "failed to lock the site pack during activation".to_string(),
+                }),
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(SitePackImportError::DatabaseFailure {
+                    message: format!("site pack activation task failed: {error}"),
+                })
+            })
         };
 
         match activation {
             Ok(()) => {
                 invalidate_caches(&related_caches);
                 yield SitePackCreationStatus::Completed {
-                site_pack_id,
-                progress: Percentage::new(100.0),
-                phase: SitePackImportPhase::Completed,
+                    site_pack_id,
+                    progress: Percentage::new(100.0),
+                    phase: SitePackImportPhase::Completed,
                 };
             }
             Err(error) => yield SitePackCreationStatus::Failed {
@@ -457,8 +512,10 @@ impl NetworkManager {
                 }
             })?;
 
+        // Start unsynced without creating an empty `pack.db` on disk: only a
+        // completed staged import marks the new local pack as synced.
         let db_path = Settings::get_site_pack_path(&site_pack_id);
-        let site_pack_arc = Arc::new(RwLock::new(SitePack::from(
+        let site_pack_arc = Arc::new(RwLock::new(SitePack::from_unsynced(
             site_pack_id.clone(),
             None,
             pack_name.to_string(),
@@ -469,7 +526,7 @@ impl NetworkManager {
             &db_path,
             stored_sources.clone(),
             None,
-        )?));
+        )));
         self.site_packs
             .insert(site_pack_id.clone(), site_pack_arc.clone());
 
@@ -605,12 +662,18 @@ impl NetworkManager {
 
             let import_stream = Box::pin(stream! {
                 let _guard = guard;
+                let _zip_cleanup = TempFileCleanup(zip_path.clone());
+
+                yield SitePackCreationStatus::Started {
+                    site_pack_id: site_pack_id.clone(),
+                    progress: Percentage::new(0.0),
+                    phase: SitePackImportPhase::Initializing,
+                };
 
                 // Phase 0: resolve the backup URL. This is network I/O that
                 // must not run under the manager write lock, and its failure
                 // (e.g. the Ace server answering 404 "Site pack not found")
-                // must reach the client as a terminal FAILED event — never as
-                // a terminal FAILED event emitted over the RPC stream.
+                // must reach the client as a terminal FAILED event over the RPC stream.
                 let client = AceServerClient::new_http_client(api_key.as_ref());
                 let url = match client.get_site_pack_backup(&remote_id).await {
                     Ok(response) => response.url,
@@ -623,16 +686,21 @@ impl NetworkManager {
                     }
                 };
 
-                // Phase 1: Download (0-40%)
+                // Phase 1: Download (0-40%), throttled to whole percentage points.
                 let dl = file_download::download_file(url.as_str(), zip_path.clone());
+                let mut last_download_percent = 0_u32;
                 for await status in dl {
                     match status {
                         Ok(percentage) => {
-                            yield SitePackCreationStatus::InProgress {
-                                site_pack_id: site_pack_id.clone(),
-                                progress: percentage * Percentage::new(40.0),
-                                phase: SitePackImportPhase::Downloading,
-                            };
+                            let scaled = (percentage * Percentage::new(40.0)).into_inner().floor() as u32;
+                            if scaled > last_download_percent {
+                                last_download_percent = scaled;
+                                yield SitePackCreationStatus::InProgress {
+                                    site_pack_id: site_pack_id.clone(),
+                                    progress: Percentage::new(f64::from(scaled)),
+                                    phase: SitePackImportPhase::Downloading,
+                                };
+                            }
                         }
                         Err(error) => {
                             yield SitePackCreationStatus::Failed {
@@ -644,30 +712,78 @@ impl NetworkManager {
                     }
                 }
 
-                // Phase 2: Restore (40-100%) — the archive contains the
-                // SQLite database file directly, no extraction needed.
+                // Phase 2: Stage and validate off the async executor and WITHOUT
+                // holding the SitePack write lock so live lookups stay responsive.
                 yield SitePackCreationStatus::InProgress {
                     site_pack_id: site_pack_id.clone(),
                     progress: Percentage::new(40.0),
                     phase: SitePackImportPhase::Restoring,
                 };
 
-                // Perform restore without holding lock across yield
-                let restore_result = {
-                    if let Ok(mut list) = site_pack_arc_clone.write() {
-                        let result = list.restore_from_backup(zip_path.clone());
-                        if result.is_ok() {
-                            let now = Local::now();
-                            let _ =
-                                db_clone.update_site_pack_last_updated(&site_pack_id, &now);
-                            list.set_last_updated_at(now);
-                        }
-                        result
-                    } else {
-                        Err(SitePackImportError::IoFailure {
-                            message: "failed to lock the site pack".to_string(),
+                let live_db_path = site_pack_arc_clone
+                    .read()
+                    .ok()
+                    .map(|pack| pack.get_db_path().clone());
+                let Some(live_db_path) = live_db_path else {
+                    yield SitePackCreationStatus::Failed {
+                        error: "Failed to restore site list from backup: failed to lock the site pack".to_string(),
+                        phase: Some(SitePackImportPhase::Restoring),
+                    };
+                    return;
+                };
+
+                let stage_result = {
+                    let zip_path = zip_path.clone();
+                    let pack_id = site_pack_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        SitePack::stage_and_validate_backup(&zip_path, &live_db_path, &pack_id)
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(SitePackImportError::BackupFailure {
+                            message: format!("backup staging task failed: {error}"),
                         })
+                    })
+                };
+
+                let staging_dir = match stage_result {
+                    Ok(dir) => dir,
+                    Err(error) => {
+                        yield SitePackCreationStatus::Failed {
+                            error: format!("Failed to restore site list from backup: {}", error),
+                            phase: Some(SitePackImportPhase::Restoring),
+                        };
+                        return;
                     }
+                };
+                let _stage_cleanup = StagedPackCleanup(staging_dir.clone());
+
+                // Hold the site-pack write lock ONLY for the atomic directory swap.
+                let restore_result = {
+                    let site_pack_arc = site_pack_arc_clone.clone();
+                    let db = db_clone.clone();
+                    let pack_id = site_pack_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Ok(mut list) = site_pack_arc.write() {
+                            let result = list.install_staged_db(&staging_dir);
+                            if result.is_ok() {
+                                let now = Local::now();
+                                let _ = db.update_site_pack_last_updated(&pack_id, &now);
+                                list.set_last_updated_at(now);
+                            }
+                            result
+                        } else {
+                            Err(SitePackImportError::IoFailure {
+                                message: "failed to lock the site pack".to_string(),
+                            })
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(SitePackImportError::BackupFailure {
+                            message: format!("backup activation task failed: {error}"),
+                        })
+                    })
                 };
 
                 if restore_result.is_ok() {
@@ -999,8 +1115,7 @@ impl NetworkManager {
             return Ok(());
         }
 
-        // 2. Validate the staged database once more (cheap; it was already
-        // validated at staging time).
+        // 2. Validate the staged database once more in O(1) via pack_meta.
         {
             let staged_db_path = staged.staging_dir.join("pack.db");
             let staged_db = SitePackDB::from(&staged_db_path).map_err(|error| {
@@ -1008,60 +1123,31 @@ impl NetworkManager {
                     message: format!("staged site list database failed to open: {}", error),
                 }
             })?;
-            let count =
-                staged_db
-                    .count_entries()
-                    .map_err(|error| NetworkManagerOpErr::InternalError {
-                        message: format!("staged site list database is unreadable: {}", error),
-                    })?;
-            if count == 0 {
+            let count = staged_db
+                .get_entry_count()
+                .map(i64::from)
+                .or_else(|_| staged_db.count_entries())
+                .map_err(|error| NetworkManagerOpErr::InternalError {
+                    message: format!("staged site list database is unreadable: {}", error),
+                })?;
+            if count <= 0 {
                 return Err(NetworkManagerOpErr::InternalError {
                     message: "staged site list database is empty".to_string(),
                 });
             }
         }
 
-        // 3. Atomic directory swap with rollback.
-        let mut site_pack = site_pack_arc.write().unwrap();
-        let live_dir = site_pack.get_db_path().clone();
-        let parent = live_dir
-            .parent()
-            .ok_or_else(|| NetworkManagerOpErr::InternalError {
-                message: "site list has no parent directory".to_string(),
-            })?
-            .to_path_buf();
-        let unique = Uuid::new_v4();
-        let old_dir = parent.join(format!(".{}.old-{}", site_pack_id, unique));
-
-        site_pack.close_db();
-        let live_exists = live_dir.exists();
-        if live_exists && let Err(error) = std::fs::rename(&live_dir, &old_dir) {
-            let _ = site_pack.reload_db();
-            return Err(NetworkManagerOpErr::InternalError {
-                message: format!("failed to move the current site list database aside: {error}"),
-            });
+        // 3. Atomic directory swap with rollback via the canonical SitePack helper.
+        {
+            let mut site_pack = site_pack_arc
+                .write()
+                .map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+            site_pack
+                .install_staged_db(&staged.staging_dir)
+                .map_err(|error| NetworkManagerOpErr::InternalError {
+                    message: format!("failed to activate the updated site list: {error}"),
+                })?;
         }
-        if let Err(error) = std::fs::rename(&staged.staging_dir, &live_dir) {
-            if live_exists {
-                let _ = std::fs::rename(&old_dir, &live_dir);
-            }
-            let _ = site_pack.reload_db();
-            return Err(NetworkManagerOpErr::InternalError {
-                message: format!("failed to activate the updated site list: {error}"),
-            });
-        }
-        if let Err(error) = site_pack.reload_db() {
-            // Roll the swap back: the new database did not open.
-            let _ = std::fs::remove_dir_all(&live_dir);
-            if live_exists {
-                let _ = std::fs::rename(&old_dir, &live_dir);
-            }
-            let _ = site_pack.reload_db();
-            return Err(NetworkManagerOpErr::InternalError {
-                message: format!("failed to reload the updated site list: {error}"),
-            });
-        }
-        drop(site_pack);
         self.invalidate_pack_decisions(&site_pack_id);
 
         // 4. Persist version + timestamp on the SAME row, then update memory.
@@ -1087,18 +1173,6 @@ impl NetworkManager {
         site_pack.set_version(staged.new_version.clone());
         site_pack.set_last_updated_at(now);
         drop(site_pack);
-
-        // Best-effort cleanup of the superseded directory. `NotFound`
-        // (os error 2) is an expected outcome of the idempotent swap — the
-        // `.old-*` dir only exists when a live dir was renamed aside — so it
-        // is handled silently; genuine failures still warn below.
-        if let Err(error) = crate::core::utils::remove_superseded_dir(&old_dir) {
-            warn!(
-                "failed to delete superseded site list database at {}: {}",
-                old_dir.display(),
-                error
-            );
-        }
 
         tracing::info!(
             "Successfully updated site list {} to version {} (in place)",
@@ -2482,6 +2556,63 @@ mod tests {
             ctx.manager.site_packs.len(),
             before_count,
             "failed DB insert must never leave a ghost pack in memory"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_new_local_import_stays_unsynced_without_empty_pack_db() {
+        use futures::StreamExt;
+
+        let mut ctx = setup_test_manager();
+        let missing_file = ctx._temp_dir.path().join("does-not-exist.txt");
+        let source = local_source(
+            &SitePackId::try_new("provisional".to_string()).unwrap(),
+            &missing_file,
+        );
+        let mut stream = ctx
+            .manager
+            .import_site_pack("Unpopulated Pack", None, None, vec![source])
+            .await
+            .unwrap();
+
+        let mut pack_id = None;
+        let mut saw_failed = false;
+        while let Some(status) = stream.next().await {
+            match status {
+                SitePackCreationStatus::Started { site_pack_id, .. } => {
+                    pack_id = Some(site_pack_id);
+                }
+                SitePackCreationStatus::Failed { .. } => {
+                    saw_failed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_failed);
+        let pack_id = pack_id.expect("started event should include site pack id");
+        let pack = ctx.manager.get_site_pack(&pack_id).unwrap();
+        assert!(
+            !pack.is_synced(),
+            "a newly created local pack whose initial import failed must stay unsynced"
+        );
+        assert!(
+            !pack.get_db_path().join("pack.db").exists(),
+            "no empty pack.db should exist on disk before a valid import completes"
+        );
+    }
+
+    #[test]
+    fn temp_file_cleanup_removes_archive_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("temp_archive.zip");
+        std::fs::write(&zip_path, b"dummy").unwrap();
+        assert!(zip_path.exists());
+        {
+            let _cleanup = TempFileCleanup(zip_path.clone());
+        }
+        assert!(
+            !zip_path.exists(),
+            "TempFileCleanup must delete temporary archive on drop"
         );
     }
 }
