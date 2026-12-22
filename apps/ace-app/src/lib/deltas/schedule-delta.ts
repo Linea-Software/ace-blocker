@@ -15,7 +15,7 @@ import {
     editScheduleEntry,
     type ScheduleEntrySchema,
 } from "$engine-client";
-import { Result } from "typescript-result";
+import { err, ok, type Result } from "../result";
 import {
     isStrictlyMoreRestrictiveThan,
     isSupportedSchedulePeriod,
@@ -130,7 +130,7 @@ export class ScheduleChanges {
                 timeToString(endTime),
             )
         ) {
-            return Result.error({
+            return err({
                 type: "invalid_time_format",
                 message:
                     "Unsupported schedule interval: end before start (except midnight)",
@@ -159,7 +159,7 @@ export class ScheduleChanges {
                 endTime: timeToString(endTime),
             },
         ];
-        return Result.ok();
+        return ok();
     }
 
     /**
@@ -183,7 +183,7 @@ export class ScheduleChanges {
      */
     removeScheduleEntry(scheduleId: string): Result<void, ScheduleChangeError> {
         if (this.isNetworkBlockLocked) {
-            return Result.error({
+            return err({
                 type: "shallower_changes_not_allowed",
                 message:
                     "Cannot remove schedule entry because the list is locked",
@@ -199,7 +199,7 @@ export class ScheduleChanges {
         this.currentState = this.currentState.filter(
             (entry) => entry.id !== scheduleId,
         );
-        return Result.ok();
+        return ok();
     }
 
     /**
@@ -219,7 +219,7 @@ export class ScheduleChanges {
                 timeToString(timeInterval.endTime),
             )
         ) {
-            return Result.error({
+            return err({
                 type: "invalid_time_format",
                 message:
                     "Unsupported schedule interval: end before start (except midnight)",
@@ -246,7 +246,7 @@ export class ScheduleChanges {
             }
             return entry;
         });
-        return Result.ok();
+        return ok();
     }
 
     /**
