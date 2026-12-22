@@ -3,7 +3,9 @@
 //! the pipe owner (LocalSystem in production); RPC capabilities authorize writes.
 use super::AppState;
 use super::rpc::{EngineControlServerShared, EngineRpc};
-pub use ace_engine_protocol::transport::{connect, ENGINE_SOCKET_PATH};
+pub use ace_engine_protocol::transport::connect;
+#[cfg(target_os = "linux")]
+pub use ace_engine_protocol::transport::ENGINE_SOCKET_PATH;
 #[cfg(windows)]
 pub use ace_engine_protocol::transport::ENGINE_PIPE_PATH;
 use eyre::Result;
