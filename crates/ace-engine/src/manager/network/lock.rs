@@ -135,25 +135,6 @@ impl NetworkManager {
 
         Ok(())
     }
-
-    pub(crate) fn load_lock_of(
-        db: &crate::db::EngineDB,
-        network_block_id: &uuid::Uuid,
-    ) -> Result<Lock, NetworkManagerOpErr> {
-        let model = db.get_lock_of(network_block_id).map_err(|error| {
-            NetworkManagerOpErr::DatabaseError {
-                message: error.to_string(),
-            }
-        })?;
-
-        let cl_lock = Lock::from_raw(model.lock_state, model.lock_end).map_err(|error| {
-            NetworkManagerOpErr::InternalError {
-                message: error.to_string(),
-            }
-        })?;
-
-        Ok(cl_lock)
-    }
 }
 
 #[cfg(test)]

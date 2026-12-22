@@ -410,4 +410,172 @@ mod migration_seed_tests {
             assert_eq!(periods, 0);
         }
     }
+
+    #[test]
+    fn main_db_enables_foreign_keys_wal_and_busy_timeout_and_cascades_deletes() {
+        use crate::core::{UserDefinedRule, UserDefinedRuleType};
+        use crate::schema_main_db::{
+            network_block_exceptions, network_block_locks, network_block_schedule_entries,
+            network_block_to_site_pack, user_defined_rules,
+        };
+
+        #[derive(diesel::QueryableByName)]
+        struct IntPragma {
+            #[diesel(sql_type = diesel::sql_types::Integer)]
+            value: i32,
+        }
+        #[derive(diesel::QueryableByName)]
+        struct TextPragma {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            value: String,
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = EngineDB::from(&temp.path().join("pragmas.sqlite")).unwrap();
+        let mut conn = db.get_db_connection().unwrap();
+
+        let fk: IntPragma = diesel::sql_query("SELECT foreign_keys AS value FROM pragma_foreign_keys")
+            .get_result(&mut conn)
+            .unwrap();
+        assert_eq!(fk.value, 1, "PRAGMA foreign_keys must be ON");
+
+        let mode: TextPragma =
+            diesel::sql_query("SELECT journal_mode AS value FROM pragma_journal_mode")
+                .get_result(&mut conn)
+                .unwrap();
+        assert_eq!(mode.value.to_ascii_lowercase(), "wal");
+
+        let timeout: IntPragma =
+            diesel::sql_query("SELECT timeout AS value FROM pragma_busy_timeout")
+                .get_result(&mut conn)
+                .unwrap();
+        assert_eq!(timeout.value, 5000);
+        drop(conn);
+
+        let block = db.add_network_block("Cascade Test".into()).unwrap();
+        let block_uuid = uuid::Uuid::parse_str(&block.id).unwrap();
+        db.add_user_defined_rules(
+            &block_uuid,
+            &[UserDefinedRule::new(
+                "example.com".into(),
+                UserDefinedRuleType::Domain,
+            )],
+        )
+        .unwrap();
+        db.add_exceptions(&block_uuid, &vec!["allow\\.example\\.com".into()])
+            .unwrap();
+        db.add_network_block_to_site_pack(&block_uuid, ADULT_PACK)
+            .unwrap();
+        db.replace_schedule_entries(
+            &block_uuid,
+            vec![NetworkBlockScheduleEntryModel {
+                id: uuid::Uuid::now_v7().to_string(),
+                network_block_id: block.id.clone(),
+                start_time: "09:00:00".into(),
+                end_time: "17:00:00".into(),
+                schedule_days_bitmask: 1,
+            }],
+        )
+        .unwrap();
+
+        db.delete_network_block(&block_uuid).unwrap();
+
+        let mut conn = db.get_db_connection().unwrap();
+        assert_eq!(
+            user_defined_rules::table
+                .filter(user_defined_rules::network_block_id.eq(&block.id))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            network_block_exceptions::table
+                .filter(network_block_exceptions::network_block_id.eq(&block.id))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            network_block_schedule_entries::table
+                .filter(network_block_schedule_entries::network_block_id.eq(&block.id))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            network_block_locks::table
+                .filter(network_block_locks::network_block_id.eq(&block.id))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            network_block_to_site_pack::table
+                .filter(network_block_to_site_pack::network_block_id.eq(&block.id))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn restore_network_block_over_existing_block_replaces_child_rows_cleanly() {
+        use crate::core::{SitePackId, UserDefinedRule, UserDefinedRuleType};
+        use crate::db::backup_restore_repo::RestoredNetworkBlock;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = EngineDB::from(&temp.path().join("restore-existing.sqlite")).unwrap();
+        let block = db.add_network_block("Original".into()).unwrap();
+        let block_uuid = uuid::Uuid::parse_str(&block.id).unwrap();
+        let rule = UserDefinedRule::new("example.com".into(), UserDefinedRuleType::Domain);
+        db.add_user_defined_rules(&block_uuid, std::slice::from_ref(&rule))
+            .unwrap();
+        db.add_network_block_to_site_pack(&block_uuid, ADULT_PACK)
+            .unwrap();
+        db.replace_schedule_entries(
+            &block_uuid,
+            vec![NetworkBlockScheduleEntryModel {
+                id: uuid::Uuid::now_v7().to_string(),
+                network_block_id: block.id.clone(),
+                start_time: "08:00:00".into(),
+                end_time: "10:00:00".into(),
+                schedule_days_bitmask: 1,
+            }],
+        )
+        .unwrap();
+
+        let restored_schedule = vec![NetworkBlockScheduleEntryModel {
+            id: uuid::Uuid::now_v7().to_string(),
+            network_block_id: block.id.clone(),
+            start_time: "11:00:00".into(),
+            end_time: "12:00:00".into(),
+            schedule_days_bitmask: 2,
+        }];
+        let pack_ids = vec![SitePackId::try_new(ADULT_PACK).unwrap()];
+        db.restore_network_block(RestoredNetworkBlock {
+            id: block_uuid,
+            name: "Restored",
+            enabled: true,
+            schedule_mode: "scheduled",
+            safe_search: false,
+            icon: None,
+            schedule_timezone: "Etc/UTC",
+            schedules: &restored_schedule,
+            user_rules: std::slice::from_ref(&rule),
+            site_pack_ids: &pack_ids,
+        })
+        .unwrap();
+
+        let schedules = db.get_schedule_entry_models_of(&block_uuid).unwrap();
+        assert_eq!(schedules.len(), 1);
+        assert_eq!(schedules[0].start_time, "11:00:00");
+        let rules = db.get_user_defined_rules_of(&block_uuid).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(db.get_lock_of(&block_uuid).unwrap().lock_state, "inactive");
+    }
 }

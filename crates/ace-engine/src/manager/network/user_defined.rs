@@ -1,4 +1,4 @@
-use crate::core::{NetworkBlockId, UserDefinedRule, UserDefinedRuleType, UserDefinedRules};
+use crate::core::{NetworkBlockId, UserDefinedRule, UserDefinedRuleType};
 use crate::db::models::UserDefinedRuleModel;
 
 use super::{NetworkManager, error::NetworkManagerOpErr};
@@ -126,33 +126,6 @@ impl NetworkManager {
             })?;
 
         Ok(())
-    }
-
-    pub(crate) fn load_user_defined_rules_of(
-        db: &crate::db::EngineDB,
-        network_block_id: &uuid::Uuid,
-    ) -> Result<UserDefinedRules, NetworkManagerOpErr> {
-        let rules = db
-            .get_user_defined_rules_of(network_block_id)
-            .map_err(|error| NetworkManagerOpErr::DatabaseError {
-                message: error.to_string(),
-            })?
-            .into_iter()
-            .map(|model| {
-                let rule_type =
-                    model
-                        .rule_type
-                        .parse::<UserDefinedRuleType>()
-                        .map_err(|error| NetworkManagerOpErr::InternalError {
-                            message: error.to_string(),
-                        })?;
-                Ok(UserDefinedRule::new(model.rule, rule_type))
-            })
-            .collect::<Result<Vec<_>, NetworkManagerOpErr>>()?;
-
-        UserDefinedRules::new(rules).map_err(|error| NetworkManagerOpErr::InternalError {
-            message: error.to_string(),
-        })
     }
 }
 

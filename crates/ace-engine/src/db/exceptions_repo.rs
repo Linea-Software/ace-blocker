@@ -6,9 +6,30 @@ use crate::{
     schema_main_db::{network_block_exceptions, network_blocks},
 };
 use diesel::prelude::*;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 impl EngineDB {
+    pub fn get_all_exceptions(&self) -> Result<HashMap<String, Vec<ExceptionModel>>, DBError> {
+        let conn = &mut self.get_db_connection()?;
+        let rows = network_block_exceptions::table
+            .select(ExceptionModel::as_select())
+            .load::<ExceptionModel>(conn)
+            .map_err(|error| DBError::DataFetchError {
+                table: "network_block_exceptions".to_string(),
+                message: error.to_string(),
+            })?;
+
+        let mut grouped: HashMap<String, Vec<ExceptionModel>> = HashMap::new();
+        for row in rows {
+            grouped
+                .entry(row.network_block_id.clone())
+                .or_default()
+                .push(row);
+        }
+        Ok(grouped)
+    }
+
     pub fn get_exceptions_of(
         &self,
         network_block_id: &Uuid,

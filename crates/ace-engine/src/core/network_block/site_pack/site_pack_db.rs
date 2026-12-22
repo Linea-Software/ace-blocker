@@ -46,7 +46,12 @@ impl SitePackDB {
             })?;
         }
 
-        let pool = crate::db::sqlite_pool::open_pool_with_size(db_path, MIGRATIONS, Some(2))?;
+        let pool = crate::db::sqlite_pool::open_pool_with_profile(
+            db_path,
+            MIGRATIONS,
+            Some(2),
+            crate::db::sqlite_pool::PoolProfile::SitePack,
+        )?;
         Ok(SitePackDB { db_pool: pool })
     }
 
@@ -63,7 +68,12 @@ impl SitePackDB {
                 message: format!("failed to create staging directory: {error}"),
             })?;
         }
-        let db_pool = crate::db::sqlite_pool::open_pool_with_size(db_path, MIGRATIONS, Some(1))?;
+        let db_pool = crate::db::sqlite_pool::open_pool_with_profile(
+            db_path,
+            MIGRATIONS,
+            Some(1),
+            crate::db::sqlite_pool::PoolProfile::Staging,
+        )?;
         let db = SitePackDB { db_pool };
         let connection = &mut db.get_db_connection()?;
         diesel::sql_query("PRAGMA journal_mode = MEMORY")

@@ -6,8 +6,31 @@ use crate::{
     schema_main_db::{network_blocks, user_defined_rules},
 };
 use diesel::prelude::*;
+use std::collections::HashMap;
 
 impl EngineDB {
+    pub fn get_all_user_defined_rules(
+        &self,
+    ) -> Result<HashMap<String, Vec<UserDefinedRuleModel>>, DBError> {
+        let conn = &mut self.get_db_connection()?;
+        let rows = user_defined_rules::table
+            .select(UserDefinedRuleModel::as_select())
+            .load::<UserDefinedRuleModel>(conn)
+            .map_err(|error| DBError::DataFetchError {
+                table: "user_defined_rules".to_string(),
+                message: error.to_string(),
+            })?;
+
+        let mut grouped: HashMap<String, Vec<UserDefinedRuleModel>> = HashMap::new();
+        for row in rows {
+            grouped
+                .entry(row.network_block_id.clone())
+                .or_default()
+                .push(row);
+        }
+        Ok(grouped)
+    }
+
     pub fn get_user_defined_rules_of(
         &self,
         network_block_id: &uuid::Uuid,

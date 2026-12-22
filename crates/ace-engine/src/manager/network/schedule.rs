@@ -200,25 +200,48 @@ impl NetworkManager {
             *mask |= 1 << interval.day;
         }
 
-        // Convert back to ScheduleEntryModel
-        let mut final_models = Vec::new();
+        // Convert back to both DB models and core entries using the same generated IDs
+        // so we don't need a redundant DB round-trip after persistence.
+        let mut final_models = Vec::with_capacity(grouped.len());
+        let mut schedule_entries_core = Vec::with_capacity(grouped.len());
         for ((start, end), mask) in grouped {
             let start_h = start / 60;
             let start_m = start % 60;
             let end_h = end / 60;
             let end_m = end % 60;
 
-            let start_str = format!("{:02}:{:02}:00", start_h, start_m);
+            let start_time = chrono::NaiveTime::from_hms_opt(start_h, start_m, 0).ok_or_else(
+                || NetworkManagerOpErr::InternalError {
+                    message: format!("invalid canonical start minute {start}"),
+                },
+            )?;
             // If 24:00, use 00:00
-            let end_str = format!("{:02}:{:02}:00", end_h % 24, end_m);
+            let end_time = chrono::NaiveTime::from_hms_opt(end_h % 24, end_m, 0).ok_or_else(
+                || NetworkManagerOpErr::InternalError {
+                    message: format!("invalid canonical end minute {end}"),
+                },
+            )?;
+            let entry_id = ScheduleEntryId::from(uuid::Uuid::now_v7());
+            let weekday_set = crate::core::common::schedule::bitmask_to_weekday_set(mask);
+            let core_entry = ScheduleEntry::from(
+                entry_id.clone(),
+                network_block_id.clone(),
+                start_time,
+                end_time,
+                weekday_set,
+            )
+            .map_err(|error| NetworkManagerOpErr::InternalError {
+                message: error.to_string(),
+            })?;
 
             final_models.push(NetworkBlockScheduleEntryModel {
-                id: uuid::Uuid::now_v7().to_string(), // Replaced by the repository during insertion
+                id: entry_id.to_string(),
                 network_block_id: (*network_block_id).to_string(),
-                start_time: start_str,
-                end_time: end_str,
+                start_time: format!("{:02}:{:02}:00", start_h, start_m),
+                end_time: format!("{:02}:{:02}:00", end_h % 24, end_m),
                 schedule_days_bitmask: mask,
             });
+            schedule_entries_core.push(core_entry);
         }
 
         self.db
@@ -227,63 +250,11 @@ impl NetworkManager {
                 message: format!("failed to replace schedule entries: {}", error),
             })?;
 
-        // Update In-Memory ContentList
-        let reloaded_models = self
-            .db
-            .get_schedule_entry_models_of(network_block_id)
-            .map_err(|error| NetworkManagerOpErr::DatabaseError {
-                message: format!("failed to reload schedule entries: {}", error),
-            })?;
-
-        let mut schedule_entries_core = Vec::new();
-        for model in reloaded_models {
-            schedule_entries_core.push(
-                ScheduleEntry::from_raw(
-                    model.id,
-                    model.network_block_id,
-                    &model.start_time,
-                    &model.end_time,
-                    model.schedule_days_bitmask,
-                )
-                .map_err(|error| NetworkManagerOpErr::InternalError {
-                    message: error.to_string(),
-                })?,
-            );
-        }
-
         if let Some(content_list) = self.get_mut_network_block_from(network_block_id) {
             content_list.set_schedule(schedule_entries_core);
         }
 
         Ok(())
-    }
-
-    pub(crate) fn load_schedule_entries_of(
-        db: &crate::db::EngineDB,
-        network_block_id: &uuid::Uuid,
-    ) -> Result<Vec<ScheduleEntry>, NetworkManagerOpErr> {
-        let models = db
-            .get_schedule_entry_models_of(network_block_id)
-            .map_err(|error| NetworkManagerOpErr::DatabaseError {
-                message: error.to_string(),
-            })?;
-        let mut sched_entries = Vec::<ScheduleEntry>::new();
-
-        for model in models.into_iter() {
-            let sched_entry = ScheduleEntry::from_raw(
-                model.id,
-                model.network_block_id,
-                &model.start_time,
-                &model.end_time,
-                model.schedule_days_bitmask,
-            )
-            .map_err(|error| NetworkManagerOpErr::InternalError {
-                message: error.to_string(),
-            })?;
-            sched_entries.push(sched_entry);
-        }
-
-        Ok(sched_entries)
     }
 }
 

@@ -118,26 +118,6 @@ impl NetworkManager {
 
         Ok(())
     }
-
-    pub(crate) fn load_exceptions_of(
-        db: &crate::db::EngineDB,
-        network_block_id: &uuid::Uuid,
-    ) -> Result<crate::core::RegexRules, NetworkManagerOpErr> {
-        let models = db.get_exceptions_of(network_block_id).map_err(|error| {
-            NetworkManagerOpErr::DatabaseError {
-                message: error.to_string(),
-            }
-        })?;
-
-        let patterns = models.into_iter().map(|m| m.rule).collect();
-        let rules = crate::core::RegexRules::new(patterns).map_err(|error| {
-            NetworkManagerOpErr::InternalError {
-                message: error.to_string(),
-            }
-        })?;
-
-        Ok(rules)
-    }
 }
 
 #[cfg(test)]

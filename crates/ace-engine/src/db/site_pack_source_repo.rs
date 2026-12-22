@@ -1,7 +1,32 @@
 use crate::db::{DBError, EngineDB, models::SitePackSourceModel};
 use diesel::prelude::*;
+use std::collections::HashMap;
 
 impl EngineDB {
+    pub fn get_all_site_pack_sources(
+        &self,
+    ) -> Result<HashMap<String, Vec<SitePackSourceModel>>, DBError> {
+        use crate::schema_main_db::site_pack_sources::dsl::*;
+        let conn = &mut self.get_db_connection()?;
+
+        let rows = site_pack_sources
+            .select(SitePackSourceModel::as_select())
+            .load::<SitePackSourceModel>(conn)
+            .map_err(|error| DBError::DataFetchError {
+                table: "site_pack_sources".to_string(),
+                message: error.to_string(),
+            })?;
+
+        let mut grouped: HashMap<String, Vec<SitePackSourceModel>> = HashMap::new();
+        for row in rows {
+            grouped
+                .entry(row.site_pack_id.clone())
+                .or_default()
+                .push(row);
+        }
+        Ok(grouped)
+    }
+
     pub fn get_site_pack_sources(
         &self,
         pack_id: &str,

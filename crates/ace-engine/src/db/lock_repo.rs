@@ -3,11 +3,27 @@ use crate::{
     schema_main_db::network_block_locks,
 };
 use diesel::prelude::*;
+use std::collections::HashMap;
 
 use super::EngineDB;
 
 impl EngineDB {
     // --- Net List Locks ---
+
+    pub fn get_all_locks(&self) -> Result<HashMap<String, NetworkBlockLockModel>, DBError> {
+        let conn = &mut self.get_db_connection()?;
+        let rows = network_block_locks::table
+            .select(NetworkBlockLockModel::as_select())
+            .load::<NetworkBlockLockModel>(conn)
+            .map_err(|error| DBError::DataFetchError {
+                table: "network_block_locks".to_string(),
+                message: error.to_string(),
+            })?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.network_block_id.clone(), row))
+            .collect())
+    }
 
     pub fn get_lock_of(
         &self,

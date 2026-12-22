@@ -331,6 +331,11 @@ impl NetworkManager {
                 .map_err(|error| NetworkManagerOpErr::InternalError {
                     message: format!("DB Error fetching site packs: {:?}", error),
                 })?;
+        let mut all_sources =
+            db.get_all_site_pack_sources()
+                .map_err(|error| NetworkManagerOpErr::DatabaseError {
+                    message: format!("Cannot load site-pack sources: {error}"),
+                })?;
 
         tracing::info!("Loading {} site packs from database", hl_models.len());
 
@@ -341,14 +346,7 @@ impl NetworkManager {
                 }
             })?;
 
-            let source_models = db.get_site_pack_sources(&model.id).map_err(|error| {
-                NetworkManagerOpErr::DatabaseError {
-                    message: format!(
-                        "Cannot load site-pack sources for {}: {error}",
-                        site_pack_id
-                    ),
-                }
-            })?;
+            let source_models = all_sources.remove(&model.id).unwrap_or_default();
 
             tracing::info!(
                 "Loading site pack: {} ({}) with {} sources",
@@ -478,11 +476,39 @@ impl NetworkManager {
             })
             .collect::<Result<HashMap<_, _>, NetworkManagerOpErr>>()?;
 
+        let mut all_schedules =
+            db.get_all_schedule_entry_models()
+                .map_err(|error| NetworkManagerOpErr::InternalError {
+                    message: format!("Failed to load schedules: {:?}", error),
+                })?;
+        let mut all_user_rules =
+            db.get_all_user_defined_rules()
+                .map_err(|error| NetworkManagerOpErr::InternalError {
+                    message: format!("Failed to load user rules: {:?}", error),
+                })?;
+        let mut all_locks = db
+            .get_all_locks()
+            .map_err(|error| NetworkManagerOpErr::InternalError {
+                message: format!("Failed to load locks: {:?}", error),
+            })?;
+        let mut all_exceptions =
+            db.get_all_exceptions()
+                .map_err(|error| NetworkManagerOpErr::InternalError {
+                    message: format!("Failed to load exceptions: {:?}", error),
+                })?;
+
         for model in net_list_models {
+            let schedule_models = all_schedules.remove(&model.id).unwrap_or_default();
+            let user_rule_models = all_user_rules.remove(&model.id).unwrap_or_default();
+            let lock_model = all_locks.remove(&model.id);
+            let exception_models = all_exceptions.remove(&model.id).unwrap_or_default();
             // Delegate the complexity of building a single list to another function
             let net_list = Self::build_single_net_list(
-                db,
                 model,
+                schedule_models,
+                user_rule_models,
+                lock_model,
+                exception_models,
                 &net_list_to_site_pack_assignments,
                 site_packs,
             )?;
@@ -494,8 +520,11 @@ impl NetworkManager {
     }
 
     fn build_single_net_list(
-        db: &Arc<EngineDB>,
         model: models::NetworkBlockModel,
+        schedule_models: Vec<models::NetworkBlockScheduleEntryModel>,
+        user_rule_models: Vec<models::UserDefinedRuleModel>,
+        lock_model: Option<models::NetworkBlockLockModel>,
+        exception_models: Vec<models::ExceptionModel>,
         assignments: &HashMap<NetworkBlockId, Vec<SitePackId>>,
         loaded_site_packs: &HashMap<SitePackId, Arc<RwLock<SitePack>>>,
     ) -> Result<NetworkBlock, NetworkManagerOpErr> {
@@ -505,25 +534,48 @@ impl NetworkManager {
             }
         })?;
 
-        // Propagate errors using '?' instead of unwrap
-        let schedule_entries = Self::load_schedule_entries_of(db, &block_id).map_err(|error| {
-            NetworkManagerOpErr::InternalError {
-                message: format!("Failed to load schedule: {:?}", error),
-            }
-        })?;
+        let schedule_entries = schedule_models
+            .into_iter()
+            .map(|entry| {
+                crate::core::ScheduleEntry::from_raw(
+                    entry.id,
+                    entry.network_block_id,
+                    &entry.start_time,
+                    &entry.end_time,
+                    entry.schedule_days_bitmask,
+                )
+                .map_err(|error| NetworkManagerOpErr::InternalError {
+                    message: format!("Failed to load schedule: {error}"),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
+        let parsed_rules = user_rule_models
+            .into_iter()
+            .map(|entry| {
+                let rule_type = entry
+                    .rule_type
+                    .parse::<crate::core::UserDefinedRuleType>()
+                    .map_err(|error| NetworkManagerOpErr::InternalError {
+                        message: format!("Failed to load rules: {error}"),
+                    })?;
+                Ok(crate::core::UserDefinedRule::new(entry.rule, rule_type))
+            })
+            .collect::<Result<Vec<_>, NetworkManagerOpErr>>()?;
         let user_def_entries =
-            Self::load_user_defined_rules_of(db, &block_id).map_err(|error| {
+            crate::core::UserDefinedRules::new(parsed_rules).map_err(|error| {
                 NetworkManagerOpErr::InternalError {
-                    message: format!("Failed to load rules: {:?}", error),
+                    message: format!("Failed to load rules: {error}"),
                 }
             })?;
 
-        let lock = Self::load_lock_of(db, &block_id).map_err(|error| {
-            NetworkManagerOpErr::InternalError {
-                message: format!("Failed to load lock: {:?}", error),
-            }
+        let lock_model = lock_model.ok_or_else(|| NetworkManagerOpErr::InternalError {
+            message: format!("Failed to load lock: missing lock row for {}", model.id),
         })?;
+        let lock = crate::core::Lock::from_raw(lock_model.lock_state, lock_model.lock_end)
+            .map_err(|error| NetworkManagerOpErr::InternalError {
+                message: format!("Failed to load lock: {error}"),
+            })?;
 
         // Resolve the assigned SitePacks. A dangling reference (pack row
         // deleted/never downloaded while the join row survived) must NOT fail
@@ -549,9 +601,10 @@ impl NetworkManager {
             })
             .unwrap_or_default();
 
-        let exceptions = Self::load_exceptions_of(db, &block_id).map_err(|error| {
+        let exception_patterns = exception_models.into_iter().map(|entry| entry.rule).collect();
+        let exceptions = crate::core::RegexRules::new(exception_patterns).map_err(|error| {
             NetworkManagerOpErr::InternalError {
-                message: format!("Failed to load exceptions: {:?}", error),
+                message: format!("Failed to load exceptions: {error}"),
             }
         })?;
 

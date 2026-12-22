@@ -6,11 +6,34 @@ use crate::{
     schema_main_db::{network_block_schedule_entries, network_blocks},
 };
 use diesel::prelude::*;
+use std::collections::HashMap;
 
 use tracing::{debug, error};
 
 impl EngineDB {
     // --- Net Schedule Entries ---
+
+    pub fn get_all_schedule_entry_models(
+        &self,
+    ) -> Result<HashMap<String, Vec<NetworkBlockScheduleEntryModel>>, DBError> {
+        let conn = &mut self.get_db_connection()?;
+        let rows = network_block_schedule_entries::table
+            .select(NetworkBlockScheduleEntryModel::as_select())
+            .load::<NetworkBlockScheduleEntryModel>(conn)
+            .map_err(|error| DBError::DataFetchError {
+                table: "network_block_schedule_entries".to_string(),
+                message: error.to_string(),
+            })?;
+
+        let mut grouped: HashMap<String, Vec<NetworkBlockScheduleEntryModel>> = HashMap::new();
+        for row in rows {
+            grouped
+                .entry(row.network_block_id.clone())
+                .or_default()
+                .push(row);
+        }
+        Ok(grouped)
+    }
 
     pub fn get_schedule_entry_models_of(
         &self,
@@ -87,7 +110,7 @@ impl EngineDB {
                     .into_iter()
                     .map(|entry| {
                         (
-                            dsl::id.eq(uuid::Uuid::now_v7().to_string()),
+                            dsl::id.eq(entry.id),
                             dsl::network_block_id.eq(entry.network_block_id),
                             dsl::start_time.eq(entry.start_time),
                             dsl::end_time.eq(entry.end_time),
