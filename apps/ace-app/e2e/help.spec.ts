@@ -28,7 +28,7 @@ test.describe("Help", () => {
 
         await expect(
             page.getByRole("heading", {
-                name: "Important Notice Regarding Locks",
+                name: "Support cannot unlock active locks",
             }),
         ).toBeVisible();
         await expect(
