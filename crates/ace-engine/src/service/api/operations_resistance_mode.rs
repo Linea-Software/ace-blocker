@@ -3,31 +3,7 @@ use crate::service::api::{AppState, error::ApiError, schemas::*};
 
 pub(super) async fn get_resistance_mode_settings(state: AppState) -> ResistanceModeSettings {
     let manager = state.network_manager.read().await;
-    let engine = manager.get_resistance_mode();
-
-    let entries = engine.script_tree.get_all_script_entries();
-    let scripts_total = entries.len() as u32;
-    let is_pro = manager.is_pro_user_cached();
-    let scripts_enabled = entries
-        .iter()
-        .filter(|entry| entry.enabled && (is_pro || !entry.requires_pro))
-        .count() as u32;
-
-    ResistanceModeSettings {
-        enabled: engine.enabled,
-        is_locked: engine.is_locked(),
-        lock_state: engine.lock.get_state().into(),
-        lock_end: engine
-            .lock
-            .get_end_time()
-            .map(|dt: chrono::DateTime<chrono::Local>| dt.to_rfc3339()),
-        scripts_version: engine.scripts_version.clone(),
-        scripts_loaded: !entries.is_empty(),
-        scripts_total,
-        scripts_enabled,
-        pro_eligible: is_pro,
-        enforcement_status: manager.resistance_enforcement_status(),
-    }
+    manager.resistance_mode_settings_schema()
 }
 
 pub(super) async fn set_resistance_mode_enabled(

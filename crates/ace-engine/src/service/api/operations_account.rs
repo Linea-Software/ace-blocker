@@ -1,4 +1,5 @@
 use crate::core::ApiKey;
+use crate::manager::account::AccountError;
 
 use crate::service::api::{
     AppState,
@@ -42,7 +43,7 @@ pub(super) async fn accept_tos(state: AppState) -> Result<(), ApiError> {
         .account_manager
         .accept_tos()
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
     Ok(())
 }
 
@@ -61,12 +62,11 @@ pub(super) async fn set_api_key(
         .account_manager
         .import_api_key(api_key)
         .await
-        .map_err(|error| {
-            if error.contains("HTTP 401") || error.contains("HTTP 403") {
+        .map_err(|error| match error {
+            AccountError::Unauthorized(_) => {
                 ApiError::Unauthorized("The account key was rejected. Sign in again.".to_owned())
-            } else {
-                ApiError::ProStatusCheckFailed(error)
             }
+            other => ApiError::ProStatusCheckFailed(other.to_string()),
         })?;
 
     Ok(())
@@ -81,7 +81,7 @@ pub(super) async fn logout(state: AppState) -> Result<(), ApiError> {
         .account_manager
         .update_account(None, None)
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
 
     Ok(())
 }

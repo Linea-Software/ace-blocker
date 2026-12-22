@@ -53,7 +53,7 @@ impl ResistanceModeManager {
 
     /// Sets the lock state. Returns an error if the new lock is not stricter.
     pub fn set_lock(&mut self, lock: Lock) -> Result<(), &'static str> {
-        if self.is_locked() && !lock_is_stricter_than(&lock, &self.lock) {
+        if self.is_locked() && !lock.is_stricter_than(&self.lock) {
             return Err("Cannot weaken an active lock");
         }
         self.lock = lock;
@@ -64,41 +64,6 @@ impl ResistanceModeManager {
 impl Default for ResistanceModeManager {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Helper function to check if a new lock is stricter than the current one.
-fn lock_is_stricter_than(new_lock: &Lock, current_lock: &Lock) -> bool {
-    use crate::core::LockState;
-
-    match (current_lock.get_state(), new_lock.get_state()) {
-        // Inactive is the least strict
-        (LockState::Inactive, _) => true,
-        (_, LockState::Inactive) => false,
-
-        // SoftUnlockable sits between Inactive and ActiveDuringSchedule
-        (LockState::SoftUnlockable, LockState::SoftUnlockable) => false,
-        (
-            LockState::SoftUnlockable,
-            LockState::ActiveDuringSchedule | LockState::ActiveUntilLockEnd { .. },
-        ) => true,
-        (
-            LockState::ActiveDuringSchedule | LockState::ActiveUntilLockEnd { .. },
-            LockState::SoftUnlockable,
-        ) => false,
-
-        // ActiveUntilLockEnd is stricter than ActiveDuringSchedule if it's still active
-        (LockState::ActiveDuringSchedule, LockState::ActiveUntilLockEnd { .. }) => true,
-        (LockState::ActiveUntilLockEnd { .. }, LockState::ActiveDuringSchedule) => false,
-
-        // Same types: compare end times
-        (
-            LockState::ActiveUntilLockEnd { end: current_end },
-            LockState::ActiveUntilLockEnd { end: new_end },
-        ) => new_end > current_end,
-
-        // Same type, no change
-        (LockState::ActiveDuringSchedule, LockState::ActiveDuringSchedule) => false,
     }
 }
 

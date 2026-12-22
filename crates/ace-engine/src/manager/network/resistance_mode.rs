@@ -36,6 +36,35 @@ impl NetworkManager {
         self.resistance_mode.enabled
     }
 
+    /// Canonical API snapshot of Resistance Mode settings shared by both the
+    /// dashboard and the dedicated resistance-settings endpoint.
+    pub fn resistance_mode_settings_schema(&self) -> crate::service::api::schemas::ResistanceModeSettings {
+        let engine = self.get_resistance_mode();
+        let entries = engine.script_tree.get_all_script_entries();
+        let scripts_total = entries.len() as u32;
+        let is_pro = self.is_pro_user_cached();
+        let scripts_enabled = entries
+            .iter()
+            .filter(|entry| entry.enabled && (is_pro || !entry.requires_pro))
+            .count() as u32;
+
+        crate::service::api::schemas::ResistanceModeSettings {
+            enabled: engine.enabled,
+            is_locked: engine.is_locked(),
+            lock_state: engine.lock.get_state().into(),
+            lock_end: engine
+                .lock
+                .get_end_time()
+                .map(|dt: chrono::DateTime<chrono::Local>| dt.to_rfc3339()),
+            scripts_version: engine.scripts_version.clone(),
+            scripts_loaded: !entries.is_empty(),
+            scripts_total,
+            scripts_enabled,
+            pro_eligible: is_pro,
+            enforcement_status: self.resistance_enforcement_status(),
+        }
+    }
+
     pub fn has_scripts_of(&self, host: &str) -> bool {
         self.resistance_mode.enabled
             && self
@@ -186,9 +215,7 @@ impl NetworkManager {
             });
         }
 
-        if self.resistance_mode.is_locked()
-            && !lock_is_stricter_than(&lock, &self.resistance_mode.lock)
-        {
+        if self.resistance_mode.is_locked() && !lock.is_stricter_than(&self.resistance_mode.lock) {
             return Err(NetworkManagerOpErr::ResistanceModeIsLocked);
         }
 
@@ -375,41 +402,6 @@ impl NetworkManager {
         }
 
         Ok(tree)
-    }
-}
-
-/// Helper function to check if a new lock is stricter than the current one.
-fn lock_is_stricter_than(new_lock: &crate::core::Lock, current_lock: &crate::core::Lock) -> bool {
-    use crate::core::LockState;
-
-    match (current_lock.get_state(), new_lock.get_state()) {
-        // Inactive is the least strict
-        (LockState::Inactive, _) => true,
-        (_, LockState::Inactive) => false,
-
-        // SoftUnlockable sits between Inactive and ActiveDuringSchedule
-        (LockState::SoftUnlockable, LockState::SoftUnlockable) => false,
-        (
-            LockState::SoftUnlockable,
-            LockState::ActiveDuringSchedule | LockState::ActiveUntilLockEnd { .. },
-        ) => true,
-        (
-            LockState::ActiveDuringSchedule | LockState::ActiveUntilLockEnd { .. },
-            LockState::SoftUnlockable,
-        ) => false,
-
-        // ActiveUntilLockEnd is stricter than ActiveDuringSchedule if it's still active
-        (LockState::ActiveDuringSchedule, LockState::ActiveUntilLockEnd { .. }) => true,
-        (LockState::ActiveUntilLockEnd { .. }, LockState::ActiveDuringSchedule) => false,
-
-        // Same types: compare end times
-        (
-            LockState::ActiveUntilLockEnd { end: current_end },
-            LockState::ActiveUntilLockEnd { end: new_end },
-        ) => new_end > current_end,
-
-        // Same type, no change
-        (LockState::ActiveDuringSchedule, LockState::ActiveDuringSchedule) => false,
     }
 }
 

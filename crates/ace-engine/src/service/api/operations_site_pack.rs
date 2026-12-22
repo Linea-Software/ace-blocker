@@ -64,12 +64,7 @@ pub(super) async fn create_site_pack(
     }
 
     if !state.is_pro_account_entitled().await {
-        return Err(
-            crate::manager::network::error::NetworkManagerOpErr::InternalError {
-                message: "Failed to add site list".to_string(),
-            }
-            .into(),
-        );
+        return Err(ApiError::ProPlanRequired);
     }
 
     let stream = {
@@ -209,7 +204,28 @@ pub(super) async fn delete_site_pack_source(
 
 pub(super) async fn re_enable_remote_site_packs(state: AppState) -> Result<(), ApiError> {
     let allow_pro = state.is_pro_account_entitled().await;
+    {
+        let mut manager = state.policy_write().await?;
+        manager.re_enable_ignored_remote_site_packs_local(allow_pro)?;
+    }
+
+    // Fetch latest remote metadata OUTSIDE the policy write lock (SVC-02).
+    let (mut content_service, gate) = state.content_update_service.lock().await.detached();
+    let _single_flight = gate.lock().await;
+    let latest = content_service
+        .fetch_latest_releases()
+        .await
+        .map_err(|error| ApiError::Internal(format!("Failed to re-fetch remote site lists: {error}")))?;
+    state
+        .content_update_service
+        .lock()
+        .await
+        .publish_metadata_from(&content_service);
+
     let mut manager = state.policy_write().await?;
-    manager.re_enable_all_remote_site_packs(allow_pro).await?;
+    content_service
+        .register_remote_site_packs_from_info(&latest, &mut manager)
+        .await
+        .map_err(|error| ApiError::Internal(format!("Failed to register remote site lists: {error}")))?;
     Ok(())
 }

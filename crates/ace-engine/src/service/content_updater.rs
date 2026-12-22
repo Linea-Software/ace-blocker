@@ -521,23 +521,13 @@ impl ContentUpdateService {
         Ok(updates_needed)
     }
 
-    /// Fetches all available remote site lists from the server and adds them locally
-    /// if they don't exist. Does not download the actual site list data.
-    /// Skips site lists that have been marked as ignored by the user.
-    /// Uses get_latest_releases_version_data for metadata.
-    pub async fn fetch_and_register_remote_site_packs(
-        &mut self,
+    /// Registers remote site lists from already-fetched release metadata
+    /// without performing any network I/O under the manager write lock.
+    pub(crate) async fn register_remote_site_packs_from_info(
+        &self,
+        latest: &LatestReleasesInfo,
         network_manager: &mut NetworkManager,
     ) -> Result<(), SitePackUpdateError> {
-        info!("Fetching remote site lists metadata from server...");
-
-        // Get the latest releases info which contains site lists metadata
-        let latest = self.get_latest_info().await.map_err(|error| {
-            SitePackUpdateError::FetchError(format!("Failed to fetch releases metadata: {error}"))
-        })?;
-
-        let site_packs_info = latest.site_packs;
-
         // Get list of ignored remote IDs
         let ignored_ids: std::collections::HashSet<RemoteSitePackId> = self
             .db
@@ -555,23 +545,24 @@ impl ContentUpdateService {
                 ))
             })?;
 
-        for remote_list in site_packs_info {
-            let remote_id = RemoteSitePackId::try_new(remote_list.id).map_err(|error| {
+        for remote_list in &latest.site_packs {
+            let remote_id = RemoteSitePackId::try_new(remote_list.id.clone()).map_err(|error| {
                 SitePackUpdateError::UpdateError(format!("invalid remote site-pack ID: {error}"))
             })?;
-            let version = SitePackVersion::try_new(remote_list.version).map_err(|error| {
-                SitePackUpdateError::UpdateError(format!(
-                    "invalid remote site-pack version: {error}"
-                ))
-            })?;
+            let version =
+                SitePackVersion::try_new(remote_list.version.clone()).map_err(|error| {
+                    SitePackUpdateError::UpdateError(format!(
+                        "invalid remote site-pack version: {error}"
+                    ))
+                })?;
 
             if ignored_ids.contains(&remote_id) {
                 info!("Site list {} is ignored, skipping", remote_id);
                 continue;
             }
 
-            match self.db.get_site_pack_by_remote_id(&remote_id) {
-                Ok(model) => {
+            match self.db.find_site_pack_by_remote_id(&remote_id) {
+                Ok(Some(model)) => {
                     if model.is_ignored {
                         info!("Site list {} exists but is ignored, skipping", remote_id);
                         continue;
@@ -582,7 +573,12 @@ impl ContentUpdateService {
                     );
                     continue;
                 }
-                Err(_) => info!("Site list {} not found locally, adding...", remote_id),
+                Ok(None) => info!("Site list {} not found locally, adding...", remote_id),
+                Err(error) => {
+                    return Err(SitePackUpdateError::FetchError(format!(
+                        "Failed to check local site pack {remote_id}: {error}"
+                    )));
+                }
             }
 
             info!(
@@ -604,8 +600,30 @@ impl ContentUpdateService {
             }
         }
 
-        info!("Finished fetching and registering remote site lists");
+        info!("Finished registering remote site lists");
         Ok(())
+    }
+
+    /// Fetches the latest release metadata (network I/O) without holding any
+    /// manager lock.
+    pub(crate) async fn fetch_latest_releases(&mut self) -> Result<LatestReleasesInfo, SitePackUpdateError> {
+        self.get_latest_info().await.map_err(|error| {
+            SitePackUpdateError::FetchError(format!("Failed to fetch releases metadata: {error}"))
+        })
+    }
+
+    /// Fetches all available remote site lists from the server and adds them locally
+    /// if they don't exist. Does not download the actual site list data.
+    /// Skips site lists that have been marked as ignored by the user.
+    /// Uses get_latest_releases_version_data for metadata.
+    pub async fn fetch_and_register_remote_site_packs(
+        &mut self,
+        network_manager: &mut NetworkManager,
+    ) -> Result<(), SitePackUpdateError> {
+        info!("Fetching remote site lists metadata from server...");
+        let latest = self.fetch_latest_releases().await?;
+        self.register_remote_site_packs_from_info(&latest, network_manager)
+            .await
     }
 
     /// Re-enables all ignored remote site lists and re-fetches their metadata.
@@ -736,10 +754,11 @@ pub(crate) async fn run_update_pass(
     // 2. Stage all pending downloads/extractions — no manager lock.
     // Free simulation must also strip the real Pro API key from requests to
     // Ace Server. The persisted account and credential remain unchanged.
+    let latest_releases = service.fetch_latest_releases().await?;
     let (send_credentials, is_pro) = {
         let mut manager = network_manager.write().await;
         service
-            .fetch_and_register_remote_site_packs(&mut manager)
+            .register_remote_site_packs_from_info(&latest_releases, &mut manager)
             .await?;
         (
             manager.sends_registered_credentials(),
@@ -750,7 +769,7 @@ pub(crate) async fn run_update_pass(
         account_manager
             .get_api_key()
             .await
-            .map_err(SitePackUpdateError::FetchError)?
+            .map_err(|error| SitePackUpdateError::FetchError(error.to_string()))?
     } else {
         None
     };

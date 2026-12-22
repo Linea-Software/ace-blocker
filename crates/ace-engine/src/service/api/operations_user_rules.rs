@@ -6,7 +6,7 @@ pub(super) async fn get_user_rules(
     state: AppState,
     network_block_id: uuid::Uuid,
 ) -> Result<GetUserDefinedRulesResponse, ApiError> {
-    let mut manager = state.policy_write().await?;
+    let manager = state.network_manager.read().await;
 
     let list_id = NetworkBlockId::from(network_block_id);
     let rules = manager.get_user_defined_entries_of(&list_id)?;

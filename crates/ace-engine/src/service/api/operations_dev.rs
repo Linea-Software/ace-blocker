@@ -104,6 +104,6 @@ pub(super) async fn reset_tos(app_state: AppState) -> Result<(), ApiError> {
         .account_manager
         .reset_tos()
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
     Ok(())
 }

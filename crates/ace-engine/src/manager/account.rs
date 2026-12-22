@@ -10,8 +10,26 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
+
+/// Typed error for account persistence, credential validation, and entitlement refresh.
+#[derive(Debug, Clone, Error)]
+pub enum AccountError {
+    #[error("account unauthorized: {0}")]
+    Unauthorized(String),
+    #[error("invalid persisted API key: {0}")]
+    InvalidApiKey(String),
+    #[error("entitlement verification failed: {0}")]
+    Entitlement(String),
+    #[error("account database error: {0}")]
+    Database(String),
+    #[error("account transport error: {0}")]
+    Transport(String),
+    #[error("{0}")]
+    Internal(String),
+}
 
 /// How often an authenticated engine re-verifies its Pro status against the
 /// Ace server when the *periodic* refresh loop runs. The lazy `is_pro()`
@@ -52,8 +70,10 @@ pub struct AccountManager {
 }
 
 impl AccountManager {
-    pub fn from(db: Arc<EngineDB>) -> Result<AccountManager, String> {
-        let account = db.get_account().map_err(|error| error.to_string())?;
+    pub fn from(db: Arc<EngineDB>) -> Result<AccountManager, AccountError> {
+        let account = db
+            .get_account()
+            .map_err(|error| AccountError::Database(error.to_string()))?;
         // An old SQLite is_pro flag is never proof of payment. Only a
         // verified, API-key-bound, non-expired server signature grants Pro.
         let now = Utc::now().timestamp();
@@ -84,7 +104,7 @@ impl AccountManager {
         })
     }
 
-    pub async fn get_api_key(&self) -> Result<Option<ApiKey>, String> {
+    pub async fn get_api_key(&self) -> Result<Option<ApiKey>, AccountError> {
         self.account
             .read()
             .await
@@ -92,7 +112,7 @@ impl AccountManager {
             .clone()
             .map(ApiKey::try_new)
             .transpose()
-            .map_err(|_| "invalid persisted API key: value must not be empty".to_string())
+            .map_err(|_| AccountError::InvalidApiKey("value must not be empty".to_string()))
     }
 
     pub async fn is_pro(&self) -> bool {
@@ -159,10 +179,9 @@ impl AccountManager {
                 is_pro
             }
             Err(error) => {
-                let error_msg = error.to_string();
                 warn!(
                     "[ACCOUNT MANAGER] Failed to verify pro status: {}. Switching to Free.",
-                    error_msg
+                    error
                 );
 
                 // Do not let an old request downgrade a newly imported account.
@@ -174,7 +193,7 @@ impl AccountManager {
                 // credential and local legal acceptance on transient outages.
                 self.cached_pro.store(false, Ordering::Release);
                 self.cached_until.store(0, Ordering::Release);
-                if error_msg.contains("HTTP 401") || error_msg.contains("HTTP 403") {
+                if matches!(error, AccountError::Unauthorized(_)) {
                     if let Ok(updated) = self.db.set_api_key(None) {
                         *account = updated;
                     }
@@ -249,12 +268,16 @@ impl AccountManager {
     /// Verify a new account key and its signed Pro entitlement *before*
     /// replacing the local credential. A failed import leaves the previous
     /// account intact and propagates the failure to the protocol receiver.
-    pub async fn import_api_key(&self, api_key: ApiKey) -> Result<(), String> {
+    pub async fn import_api_key(&self, api_key: ApiKey) -> Result<(), AccountError> {
         self.import_api_key_from(api_key, Self::entitlement_server_origin())
             .await
     }
 
-    async fn import_api_key_from(&self, api_key: ApiKey, base_url: &str) -> Result<(), String> {
+    async fn import_api_key_from(
+        &self,
+        api_key: ApiKey,
+        base_url: &str,
+    ) -> Result<(), AccountError> {
         let _guard = self.verify_lock.lock().await;
         let (token, public_key, until) =
             Self::fetch_verified_entitlement(&api_key, base_url).await?;
@@ -263,7 +286,7 @@ impl AccountManager {
         let updated = self
             .db
             .commit_verified_account(api_key.into_inner(), now.to_rfc3339(), token, public_key)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         self.retry_after.store(0, Ordering::Release);
         self.cached_until.store(until, Ordering::Release);
@@ -289,7 +312,7 @@ impl AccountManager {
     async fn fetch_verified_entitlement(
         api_key: &ApiKey,
         base_url: &str,
-    ) -> Result<(Option<String>, Option<String>, i64), String> {
+    ) -> Result<(Option<String>, Option<String>, i64), AccountError> {
         #[derive(Deserialize)]
         struct Reply {
             token: Option<String>,
@@ -299,25 +322,35 @@ impl AccountManager {
         let response = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .build()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| AccountError::Transport(error.to_string()))?
             .get(format!("{base_url}/api/v1/account/entitlement"))
             .header("x-api-key", api_key.as_ref())
             .send()
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| AccountError::Transport(error.to_string()))?;
         if !response.status().is_success() {
-            return Err(format!(
-                "Pro entitlement endpoint returned HTTP {}",
-                response.status()
-            ));
+            let status = response.status();
+            let message = format!("Pro entitlement endpoint returned HTTP {status}");
+            return Err(
+                if status == reqwest::StatusCode::UNAUTHORIZED
+                    || status == reqwest::StatusCode::FORBIDDEN
+                {
+                    AccountError::Unauthorized(message)
+                } else {
+                    AccountError::Transport(message)
+                },
+            );
         }
-        let reply: Reply = response.json().await.map_err(|error| error.to_string())?;
+        let reply: Reply = response
+            .json()
+            .await
+            .map_err(|error| AccountError::Entitlement(error.to_string()))?;
         let now = Utc::now();
         // Reject missing/malformed keys, even on Free accounts. The public
         // key is delivered in the authenticated server response (HTTPS in
         // release, loopback in development), never through desktop IPC.
         signed_entitlement::validate_public_key(&reply.public_key)
-            .map_err(|error| format!("invalid entitlement public key: {error}"))?;
+            .map_err(|error| AccountError::Entitlement(format!("invalid entitlement public key: {error}")))?;
         let until = match reply.token.as_deref() {
             Some(token) => signed_entitlement::verify_lease(
                 token,
@@ -325,7 +358,7 @@ impl AccountManager {
                 now.timestamp(),
                 &reply.public_key,
             )
-            .map_err(|error| format!("invalid entitlement: {error}"))?,
+            .map_err(|error| AccountError::Entitlement(format!("invalid entitlement: {error}")))?,
             None => 0,
         };
         Ok((reply.token, Some(reply.public_key), until))
@@ -335,14 +368,16 @@ impl AccountManager {
         &self,
         api_key: &ApiKey,
         base_url: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, AccountError> {
         let (token, public_key, until) =
             Self::fetch_verified_entitlement(api_key, base_url).await?;
         let now = Utc::now();
         // A renewal must not overwrite a key that changed during the request.
         let mut account = self.account.write().await;
         if account.api_key.as_deref() != Some(api_key.as_ref()) {
-            return Err("API key changed while refreshing entitlement".to_owned());
+            return Err(AccountError::Internal(
+                "API key changed while refreshing entitlement".to_owned(),
+            ));
         }
         let updated = self
             .db
@@ -352,7 +387,7 @@ impl AccountManager {
                 token,
                 public_key,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         self.retry_after.store(0, Ordering::Release);
         self.cached_until.store(until, Ordering::Release);
@@ -363,10 +398,10 @@ impl AccountManager {
         Ok(active)
     }
 
-    pub(crate) fn update_is_pro_status(&self, is_pro: bool) -> Result<(), String> {
+    pub(crate) fn update_is_pro_status(&self, is_pro: bool) -> Result<(), AccountError> {
         self.db
             .update_pro_status(is_pro)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| AccountError::Database(error.to_string()))?;
         self.cached_pro.store(
             is_pro && self.cached_until.load(Ordering::Acquire) >= Utc::now().timestamp(),
             Ordering::Release,
@@ -378,13 +413,13 @@ impl AccountManager {
         &self,
         api_key: Option<ApiKey>,
         last_pro_check: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AccountError> {
         let api_key = api_key.map(|key| key.into_inner());
         let mut account = self.account.write().await;
         let updated = self
             .db
             .update_account(api_key, last_pro_check)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         self.cached_pro.store(false, Ordering::Release);
         self.cached_until.store(0, Ordering::Release);
@@ -392,13 +427,13 @@ impl AccountManager {
         Ok(())
     }
 
-    pub async fn set_api_key(&self, api_key: Option<ApiKey>) -> Result<(), String> {
+    pub async fn set_api_key(&self, api_key: Option<ApiKey>) -> Result<(), AccountError> {
         let api_key = api_key.map(|key| key.into_inner());
         let mut account = self.account.write().await;
         let updated = self
             .db
             .set_api_key(api_key)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         self.cached_pro.store(false, Ordering::Release);
         self.cached_until.store(0, Ordering::Release);
@@ -410,17 +445,25 @@ impl AccountManager {
         self.account.read().await.tos_accepted_at.is_some()
     }
 
-    pub async fn accept_tos(&self) -> Result<(), String> {
+    pub async fn accept_tos(&self) -> Result<(), AccountError> {
         let now = chrono::Utc::now().to_rfc3339();
-        let updated = self.db.accept_tos(now).map_err(|error| error.to_string())?;
-        *self.account.write().await = updated;
+        let mut account = self.account.write().await;
+        let updated = self
+            .db
+            .accept_tos(now)
+            .map_err(|error| AccountError::Database(error.to_string()))?;
+        *account = updated;
         Ok(())
     }
 
     #[cfg(debug_assertions)]
-    pub async fn reset_tos(&self) -> Result<(), String> {
-        let updated = self.db.reset_tos().map_err(|error| error.to_string())?;
-        *self.account.write().await = updated;
+    pub async fn reset_tos(&self) -> Result<(), AccountError> {
+        let mut account = self.account.write().await;
+        let updated = self
+            .db
+            .reset_tos()
+            .map_err(|error| AccountError::Database(error.to_string()))?;
+        *account = updated;
         Ok(())
     }
 }
@@ -565,7 +608,8 @@ mod license_import_tests {
             )
             .await
             .unwrap_err();
-        assert!(error.contains("HTTP 401"));
+        assert!(matches!(error, AccountError::Unauthorized(_)));
+        assert!(error.to_string().contains("HTTP 401"));
         assert_eq!(
             manager.get_api_key().await.unwrap().unwrap().as_ref(),
             "previous-working-key"
@@ -594,7 +638,8 @@ mod license_import_tests {
             )
             .await
             .unwrap_err();
-        assert!(error.contains("invalid entitlement"));
+        assert!(matches!(error, AccountError::Entitlement(_)));
+        assert!(error.to_string().contains("invalid entitlement"));
         assert_eq!(
             manager.get_api_key().await.unwrap().unwrap().as_ref(),
             "previous-working-key"

@@ -5,7 +5,7 @@ use super::{NetworkManager, error::NetworkManagerOpErr};
 
 impl NetworkManager {
     pub fn get_exceptions_of(
-        &mut self,
+        &self,
         network_block_id: &NetworkBlockId,
     ) -> Result<Vec<String>, NetworkManagerOpErr> {
         let list = self.get_network_block_from(network_block_id).ok_or(

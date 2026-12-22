@@ -241,6 +241,41 @@ pub struct BaseScheduleEntrySchema {
     pub sunday: bool,
 }
 
+impl BaseScheduleEntrySchema {
+    pub fn to_weekday_set(&self) -> chrono::WeekdaySet {
+        use chrono::{Weekday, WeekdaySet};
+        let mut set = WeekdaySet::EMPTY;
+        for (present, day) in [
+            (self.monday, Weekday::Mon),
+            (self.tuesday, Weekday::Tue),
+            (self.wednesday, Weekday::Wed),
+            (self.thursday, Weekday::Thu),
+            (self.friday, Weekday::Fri),
+            (self.saturday, Weekday::Sat),
+            (self.sunday, Weekday::Sun),
+        ] {
+            if present {
+                set.insert(day);
+            }
+        }
+        set
+    }
+
+    pub fn to_schedule_entry(
+        &self,
+        entry_id: crate::core::ScheduleEntryId,
+        network_block_id: crate::core::NetworkBlockId,
+    ) -> Result<crate::core::ScheduleEntry, crate::core::common::schedule::ScheduleEntryError> {
+        crate::core::ScheduleEntry::from(
+            entry_id,
+            network_block_id,
+            self.start_time,
+            self.end_time,
+            self.to_weekday_set(),
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEntrySchema {

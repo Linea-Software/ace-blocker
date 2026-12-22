@@ -225,7 +225,9 @@ impl NetworkManager {
         self.account_manager
             .update_account(Some(key), None)
             .await
-            .map_err(|error| NetworkManagerOpErr::InternalError { message: error })
+            .map_err(|error| NetworkManagerOpErr::InternalError {
+                message: error.to_string(),
+            })
     }
 
     /// Evaluates every enabled and scheduled block; any positive match wins.

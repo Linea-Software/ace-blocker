@@ -121,26 +121,7 @@ pub(super) async fn get_dashboard_snapshot(
     }
 
     // ── Resistance mode settings ──
-    let resistance_mode_settings = {
-        let engine = manager.get_resistance_mode();
-        let entries = engine.script_tree.get_all_script_entries();
-
-        Some(ResistanceModeSettings {
-            enabled: engine.enabled,
-            is_locked: engine.is_locked(),
-            lock_state: engine.lock.get_state().into(),
-            lock_end: engine
-                .lock
-                .get_end_time()
-                .map(|dt: chrono::DateTime<chrono::Local>| dt.naive_local().to_string()),
-            scripts_version: engine.scripts_version.clone(),
-            scripts_loaded: !entries.is_empty(),
-            scripts_total: entries.len() as u32,
-            scripts_enabled: entries.iter().filter(|entry| entry.enabled).count() as u32,
-            pro_eligible: manager.is_pro_user_cached(),
-            enforcement_status: manager.resistance_enforcement_status(),
-        })
-    };
+    let resistance_mode_settings = Some(manager.resistance_mode_settings_schema());
 
     // Database I/O happens after releasing the policy lock entirely.
     drop(manager);
@@ -190,6 +171,70 @@ mod tests {
         assert!(
             lock.is_active,
             "Always schedule locks stay active continuously"
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboard_and_resistance_endpoint_agree_on_settings_schema() {
+        use crate::db::EngineDB;
+        use crate::manager::{AccountManager, NetworkManager};
+        use crate::service::api::operations_resistance_mode::get_resistance_mode_settings;
+        use std::sync::{Arc, atomic::AtomicBool};
+        use tokio::sync::{Mutex, RwLock, watch};
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(EngineDB::from(&temp_dir.path().join("test.sqlite")).unwrap());
+        let account_manager = AccountManager::from(db.clone()).unwrap();
+        let mut manager = NetworkManager::from(db.clone(), account_manager.clone()).unwrap();
+        #[cfg(debug_assertions)]
+        manager.set_debug_pro_policy(crate::manager::network::DebugProPolicy::Pro);
+        manager.set_resistance_mode_enabled(true).unwrap();
+        let lock_end = Local::now() + chrono::Duration::hours(2);
+        manager
+            .set_resistance_mode_lock(Lock::from(LockState::ActiveUntilLockEnd { end: lock_end }))
+            .unwrap();
+
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        let state = AppState {
+            network_manager: Arc::new(RwLock::new(manager)),
+            account_manager,
+            content_update_service: Arc::new(Mutex::new(
+                crate::service::content_updater::ContentUpdateService::from(db),
+            )),
+            update_check_interval: Arc::new(RwLock::new(std::time::Duration::from_secs(3600))),
+            shutdown_tx,
+            shutdown_committed: Arc::new(AtomicBool::new(false)),
+            require_watchdog_maintenance: false,
+            unlock_challenges: Arc::new(Mutex::new(HashMap::new())),
+            capability_token: None,
+            enforce_capability: false,
+        };
+        let dashboard = get_dashboard_snapshot(state.clone()).await.unwrap();
+        let resistance = get_resistance_mode_settings(state).await;
+
+        let dashboard_resistance = dashboard
+            .resistance_mode_settings
+            .expect("dashboard must include resistance settings");
+        assert_eq!(dashboard_resistance.enabled, resistance.enabled);
+        assert_eq!(dashboard_resistance.lock_state, resistance.lock_state);
+        assert_eq!(dashboard_resistance.lock_end, resistance.lock_end);
+        assert_eq!(
+            dashboard_resistance.scripts_enabled,
+            resistance.scripts_enabled
+        );
+        assert_eq!(
+            dashboard_resistance.scripts_total,
+            resistance.scripts_total
+        );
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(
+                dashboard_resistance
+                    .lock_end
+                    .as_deref()
+                    .expect("timed lock should format lock_end")
+            )
+            .is_ok(),
+            "lock_end must be valid RFC 3339"
         );
     }
 }

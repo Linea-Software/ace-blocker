@@ -5,7 +5,7 @@ use super::{NetworkManager, error::NetworkManagerOpErr};
 
 impl NetworkManager {
     pub fn get_user_defined_entries_of(
-        &mut self,
+        &self,
         network_block_id: &NetworkBlockId,
     ) -> Result<Vec<UserDefinedRuleModel>, NetworkManagerOpErr> {
         let rules = self

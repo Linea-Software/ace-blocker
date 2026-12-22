@@ -1,5 +1,4 @@
-use crate::core::{NetworkBlockId, ScheduleEntry as CoreScheduleEntry, ScheduleEntryId};
-use chrono::Weekday;
+use crate::core::{NetworkBlockId, ScheduleEntryId};
 
 use crate::service::api::{AppState, error::ApiError, schemas::*};
 
@@ -24,45 +23,16 @@ pub(super) async fn add_schedule_entries(
     payload: AddScheduleEntriesRequest,
 ) -> Result<(), ApiError> {
     let mut manager = state.policy_write().await?;
+    let list_id = NetworkBlockId::from(network_block_id);
 
-    let mut core_entries = Vec::new();
+    let mut core_entries = Vec::with_capacity(payload.schedule_entries.len());
     for entry in payload.schedule_entries {
-        let mut days = 0;
-        if entry.monday {
-            days |= 1 << Weekday::Mon as u8;
-        }
-        if entry.tuesday {
-            days |= 1 << Weekday::Tue as u8;
-        }
-        if entry.wednesday {
-            days |= 1 << Weekday::Wed as u8;
-        }
-        if entry.thursday {
-            days |= 1 << Weekday::Thu as u8;
-        }
-        if entry.friday {
-            days |= 1 << Weekday::Fri as u8;
-        }
-        if entry.saturday {
-            days |= 1 << Weekday::Sat as u8;
-        }
-        if entry.sunday {
-            days |= 1 << Weekday::Sun as u8;
-        }
-
-        let schedule_entry = CoreScheduleEntry::from_raw(
-            uuid::Uuid::now_v7().to_string(), // New entry
-            network_block_id.to_string(),
-            &entry.start_time.format("%H:%M:%S").to_string(),
-            &entry.end_time.format("%H:%M:%S").to_string(),
-            days,
-        )
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
-
+        let schedule_entry = entry
+            .to_schedule_entry(ScheduleEntryId::from(uuid::Uuid::now_v7()), list_id.clone())
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
         core_entries.push(schedule_entry);
     }
 
-    let list_id = NetworkBlockId::from(network_block_id);
     manager.add_schedule_entries(&list_id, core_entries)?;
     Ok(())
 }
@@ -74,37 +44,12 @@ pub(super) async fn edit_schedule_entry(
 ) -> Result<(), ApiError> {
     let mut manager = state.policy_write().await?;
 
-    let mut days = 0;
-    if entry.monday {
-        days |= 1 << Weekday::Mon as u8;
-    }
-    if entry.tuesday {
-        days |= 1 << Weekday::Tue as u8;
-    }
-    if entry.wednesday {
-        days |= 1 << Weekday::Wed as u8;
-    }
-    if entry.thursday {
-        days |= 1 << Weekday::Thu as u8;
-    }
-    if entry.friday {
-        days |= 1 << Weekday::Fri as u8;
-    }
-    if entry.saturday {
-        days |= 1 << Weekday::Sat as u8;
-    }
-    if entry.sunday {
-        days |= 1 << Weekday::Sun as u8;
-    }
-
-    let schedule_entry = CoreScheduleEntry::from_raw(
-        schedule_entry_id.to_string(),
-        uuid::Uuid::nil().to_string(),
-        &entry.start_time.format("%H:%M:%S").to_string(),
-        &entry.end_time.format("%H:%M:%S").to_string(),
-        days,
-    )
-    .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let schedule_entry = entry
+        .to_schedule_entry(
+            ScheduleEntryId::from(schedule_entry_id),
+            NetworkBlockId::from(uuid::Uuid::nil()),
+        )
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
 
     manager.edit_schedule_entry(schedule_entry)?;
     Ok(())

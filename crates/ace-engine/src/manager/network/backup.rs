@@ -75,7 +75,7 @@ pub struct EngineBackup {
 use chrono::Weekday;
 
 impl NetworkManager {
-    pub fn export_backup(&mut self) -> Result<EngineBackup, NetworkManagerOpErr> {
+    pub fn export_backup(&self) -> Result<EngineBackup, NetworkManagerOpErr> {
         let mut backup_custom_site_packs: Vec<BackupSitePack> = Vec::new();
 
         /////////////////
@@ -183,6 +183,19 @@ impl NetworkManager {
             return Err(NetworkManagerOpErr::InvalidBackupVersion {
                 message: "expected version 1.0".to_string(),
             });
+        }
+        // Refuse backup restore while any site-pack import/resync stream is in
+        // flight: reloading `self.site_packs` would orphan the active stream's
+        // `Arc<RwLock<SitePack>>` handle and race with its on-disk swap.
+        if let Some(busy_id) = self
+            .in_flight_site_pack_syncs
+            .lock()
+            .map_err(|_| NetworkManagerOpErr::RwLockPoison)?
+            .iter()
+            .next()
+            .cloned()
+        {
+            return Err(NetworkManagerOpErr::SitePackBusy { id: busy_id });
         }
 
         let result = self.persist_backup_units(backup);
@@ -836,5 +849,30 @@ mod tests {
         assert_eq!(block.get_name(), "Protected");
         assert_eq!(block.get_lock().get_state(), LockState::SoftUnlockable);
         assert!(block.is_locked(&chrono::Local::now()));
+    }
+
+    #[tokio::test]
+    async fn backup_restore_refuses_while_site_pack_sync_is_in_flight() {
+        let (mut manager, _temp) = setup_manager();
+        let site_pack_id = crate::core::SitePackId::try_new("in-flight-pack").unwrap();
+        manager
+            .in_flight_site_pack_syncs
+            .lock()
+            .unwrap()
+            .insert(site_pack_id);
+
+        let backup = EngineBackup {
+            version: "1.0".to_string(),
+            custom_site_packs: vec![],
+            network_blocks: vec![],
+            deactivated_resistance_scripts: vec![],
+            activated_resistance_scripts: vec![],
+        };
+
+        let result = manager.import_backup(backup).await;
+        assert!(
+            matches!(result, Err(NetworkManagerOpErr::SitePackBusy { .. })),
+            "backup restore must refuse while a site pack sync is in flight, got: {result:?}"
+        );
     }
 }

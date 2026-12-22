@@ -31,7 +31,7 @@ fn schedule_restored_site_pack_recovery(state: &AppState) {
 pub(super) async fn export_backup(
     state: AppState,
 ) -> Result<crate::manager::network::backup::EngineBackup, ApiError> {
-    let mut manager = state.policy_write().await?;
+    let manager = state.network_manager.read().await;
     let backup = manager.export_backup()?;
     Ok(backup)
 }
@@ -131,10 +131,10 @@ pub(super) async fn export_backup_to_cloud(state: AppState) -> Result<(), ApiErr
         .account_manager
         .get_api_key()
         .await
-        .map_err(ApiError::Internal)?
+        .map_err(|error| ApiError::Internal(error.to_string()))?
         .ok_or_else(|| ApiError::Unauthorized("Not logged in".into()))?;
     let backup = {
-        let mut manager = state.policy_write().await?;
+        let manager = state.network_manager.read().await;
         manager.export_backup()?
     };
     upload_cloud_backup(&api_key, &backup).await
@@ -148,7 +148,7 @@ pub(super) async fn import_backup_from_cloud(state: AppState) -> Result<(), ApiE
         .account_manager
         .get_api_key()
         .await
-        .map_err(ApiError::Internal)?
+        .map_err(|error| ApiError::Internal(error.to_string()))?
         .ok_or_else(|| ApiError::Unauthorized("Not logged in".into()))?;
     let backup = download_cloud_backup(&api_key)
         .await?

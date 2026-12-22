@@ -411,9 +411,7 @@ impl NetworkManager {
         sources: Vec<SitePackSource>,
     ) -> Result<SitePackImportStream<'static>, NetworkManagerOpErr> {
         if !self.is_pro_user().await {
-            return Err(NetworkManagerOpErr::InternalError {
-                message: "Failed to add site list".to_string(),
-            });
+            return Err(NetworkManagerOpErr::ProPlanRequired);
         }
 
         self.import_site_pack_for_verified_pro(pack_name, description, icon, sources)
@@ -469,7 +467,7 @@ impl NetworkManager {
             None,
             icon,
             &db_path,
-            stored_sources,
+            stored_sources.clone(),
             None,
         )?));
         self.site_packs
@@ -481,7 +479,7 @@ impl NetworkManager {
         let related_caches = self.caches_for_pack(&site_pack_id);
         Ok(run_local_import(
             site_pack_arc,
-            sources,
+            stored_sources,
             site_pack_id,
             self.db.clone(),
             guard,
@@ -504,12 +502,6 @@ impl NetworkManager {
             });
         }
 
-        self.db.delete_site_pack(site_pack_id).map_err(|error| {
-            NetworkManagerOpErr::DatabaseError {
-                message: format!("failed to delete site list {}: {}", site_pack_id, error),
-            }
-        })?;
-
         let db_path = self
             .site_packs
             .get(site_pack_id)
@@ -517,9 +509,15 @@ impl NetworkManager {
                 id: site_pack_id.clone(),
             })?
             .read()
-            .unwrap()
+            .map_err(|_| NetworkManagerOpErr::RwLockPoison)?
             .get_db_path()
             .clone();
+
+        self.db.delete_site_pack(site_pack_id).map_err(|error| {
+            NetworkManagerOpErr::DatabaseError {
+                message: format!("failed to delete site list {}: {}", site_pack_id, error),
+            }
+        })?;
 
         self.site_packs.remove(site_pack_id);
 
@@ -588,7 +586,9 @@ impl NetworkManager {
                 self.account_manager
                     .get_api_key()
                     .await
-                    .map_err(|message| NetworkManagerOpErr::InternalError { message })?
+                    .map_err(|error| NetworkManagerOpErr::InternalError {
+                        message: error.to_string(),
+                    })?
             } else {
                 None
             };
@@ -856,36 +856,25 @@ impl NetworkManager {
         // DB row agree immediately (the API serves pack icons from memory).
         let icon = crate::db::site_pack_repo::derive_icon_from_name(name);
 
-        let site_pack = SitePack::from(
-            site_pack_id.clone(),
-            Some(remote_id.clone()),
-            name.to_string(),
-            description.clone(),
-            requires_pro,
-            Some(version.clone()),
-            icon,
-            &db_path,
-            sources.clone(),
-            None,
-        )?;
+        // Persist to database BEFORE publishing into memory so a DB failure
+        // never leaves ghost state in `self.site_packs`.
+        let persisted_sources: Vec<SitePackSource> = sources
+            .iter()
+            .map(|source| SitePackSource {
+                id: SitePackSourceId::from(Uuid::now_v7()),
+                site_pack_id: site_pack_id.clone(),
+                source: source.source.clone(),
+                source_type: source.source_type,
+                format: source.format,
+            })
+            .collect();
 
-        self.site_packs
-            .insert(site_pack_id.clone(), Arc::new(RwLock::new(site_pack)));
-
-        let site_pack_arc =
-            self.site_packs
-                .get(&site_pack_id)
-                .ok_or(NetworkManagerOpErr::InternalError {
-                    message: "Couldn't fetch just inserted site list somehow".to_string(),
-                })?;
-
-        // Add to database
         self.db
             .add_remote_site_pack(
                 &site_pack_id,
                 remote_id,
                 name,
-                description,
+                description.clone(),
                 requires_pro,
                 version,
             )
@@ -896,12 +885,10 @@ impl NetworkManager {
                 }
             })?;
 
-        // Add sources to database
-        for source in &sources {
-            let source_id = SitePackSourceId::from(Uuid::now_v7());
+        for source in &persisted_sources {
             self.db
                 .add_site_pack_source(
-                    &source_id,
+                    &source.id,
                     &site_pack_id,
                     &source.source,
                     &source.source_type.to_string(),
@@ -909,13 +896,29 @@ impl NetworkManager {
                 )
                 .map_err(|error| {
                     error!("Failed to add site list source: {}", error);
+                    let _ = self.db.delete_site_pack(&site_pack_id);
                     NetworkManagerOpErr::InternalError {
                         message: "Failed to add site list source".to_string(),
                     }
                 })?;
         }
 
-        Ok(site_pack_arc.clone())
+        let site_pack = SitePack::from(
+            site_pack_id.clone(),
+            Some(remote_id.clone()),
+            name.to_string(),
+            description,
+            requires_pro,
+            Some(version.clone()),
+            icon,
+            &db_path,
+            persisted_sources,
+            None,
+        )?;
+        let site_pack_arc = Arc::new(RwLock::new(site_pack));
+        self.site_packs.insert(site_pack_id, site_pack_arc.clone());
+
+        Ok(site_pack_arc)
     }
 
     /// Commits a staged remote site-pack update **in place** (same site pack
@@ -1188,29 +1191,13 @@ impl NetworkManager {
         // DB row agree immediately (the API serves pack icons from memory).
         let icon = crate::db::site_pack_repo::derive_icon_from_name(name);
 
-        let site_pack = SitePack::from(
-            site_pack_id.clone(),
-            Some(remote_id.clone()),
-            name.to_string(),
-            description.clone(),
-            requires_pro,
-            Some(version.clone()),
-            icon,
-            &db_path,
-            Vec::new(), // No sources yet
-            None,
-        )?;
-
-        self.site_packs
-            .insert(site_pack_id.clone(), Arc::new(RwLock::new(site_pack)));
-
-        // Add to database
+        // Persist to database BEFORE publishing into memory.
         self.db
             .add_remote_site_pack(
                 &site_pack_id,
                 remote_id,
                 name,
-                description,
+                description.clone(),
                 requires_pro,
                 version,
             )
@@ -1220,6 +1207,22 @@ impl NetworkManager {
                     message: "Failed to add remote site list".to_string(),
                 }
             })?;
+
+        let site_pack = SitePack::from(
+            site_pack_id.clone(),
+            Some(remote_id.clone()),
+            name.to_string(),
+            description,
+            requires_pro,
+            Some(version.clone()),
+            icon,
+            &db_path,
+            Vec::new(), // No sources yet
+            None,
+        )?;
+
+        self.site_packs
+            .insert(site_pack_id, Arc::new(RwLock::new(site_pack)));
 
         info!("Registered remote site list: {} ({})", name, remote_id);
         Ok(())
@@ -1260,21 +1263,20 @@ impl NetworkManager {
         Ok(())
     }
 
-    /// Re-enables all ignored remote site lists and re-fetches their metadata.
-    pub async fn re_enable_all_remote_site_packs(
+    /// Re-enables all ignored remote site lists locally (DB + memory) without
+    /// performing any network I/O under the manager write lock.
+    pub fn re_enable_ignored_remote_site_packs_local(
         &mut self,
         allow_pro: bool,
     ) -> Result<(), NetworkManagerOpErr> {
-        info!("Re-enabling all ignored remote site lists...");
+        info!("Re-enabling all ignored remote site lists locally...");
 
-        // Get all ignored remote site lists
         let ignored_lists = self.db.get_ignored_remote_site_packs().map_err(|error| {
             NetworkManagerOpErr::DatabaseError {
                 message: format!("Failed to get ignored site lists: {}", error),
             }
         })?;
 
-        // Re-enable each one in DB and load into memory
         for model in &ignored_lists {
             if model.requires_pro && !allow_pro {
                 continue;
@@ -1285,14 +1287,12 @@ impl NetworkManager {
                 }
             })?;
 
-            // Set is_ignored to false in DB
             self.db
                 .set_site_pack_ignored(&site_pack_id, false)
                 .map_err(|error| NetworkManagerOpErr::DatabaseError {
                     message: format!("Failed to re-enable site list: {}", error),
                 })?;
 
-            // Load into memory if not already there
             if !self.site_packs.contains_key(&site_pack_id) {
                 let source_models =
                     self.db
@@ -1393,18 +1393,6 @@ impl NetworkManager {
             }
         }
 
-        // Fetch and register any new remote site lists from server
-        let mut content_service =
-            crate::service::content_updater::ContentUpdateService::from(self.db.clone());
-
-        content_service
-            .fetch_and_register_remote_site_packs(self)
-            .await
-            .map_err(|error| NetworkManagerOpErr::InternalError {
-                message: format!("Failed to re-fetch remote site lists: {}", error),
-            })?;
-
-        info!("Finished re-enabling remote site lists");
         Ok(())
     }
 }
@@ -2461,5 +2449,39 @@ mod tests {
         let db = EngineDB::from(&count).unwrap();
         let rows = db.get_site_pack_by_remote_id("remote-1").unwrap();
         assert_eq!(rows.remote_id.as_deref(), Some("remote-1"));
+    }
+
+    #[tokio::test]
+    async fn add_remote_site_pack_db_failure_does_not_publish_memory() {
+        use diesel::connection::SimpleConnection;
+
+        let mut ctx = setup_test_manager();
+        let mut connection = ctx.manager.db.get_db_connection().unwrap();
+        connection
+            .batch_execute(
+                "CREATE TRIGGER reject_remote_pack BEFORE INSERT ON site_packs
+                 BEGIN SELECT RAISE(ABORT, 'injected remote pack write failure'); END;",
+            )
+            .unwrap();
+        drop(connection);
+
+        let before_count = ctx.manager.site_packs.len();
+        let result = ctx
+            .manager
+            .add_remote_site_pack_from_updater(
+                &typed_remote_id("remote-fail"),
+                "Remote Fail",
+                None,
+                false,
+                &typed_version("1.0.0"),
+            )
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(
+            ctx.manager.site_packs.len(),
+            before_count,
+            "failed DB insert must never leave a ghost pack in memory"
+        );
     }
 }

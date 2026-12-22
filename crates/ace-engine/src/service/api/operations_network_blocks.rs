@@ -43,18 +43,11 @@ pub(super) async fn create_network_block(
         manager.set_network_block_icon(&block_id, Some(icon.clone()))?;
     }
 
+    let block = manager
+        .get_network_block_from(&block_id)
+        .expect("newly created block must exist in manager");
     Ok(CreateNetworkBlockResponse {
-        network_block: NetworkBlockSchema {
-            id: *block_id,
-            name: payload.block_name,
-            enabled: true,
-            schedule_mode: crate::core::ScheduleMode::Always,
-            is_active: false,
-            is_locked: false,
-            lock_state: crate::core::LockState::default().into(),
-            safe_search: false,
-            icon: payload.icon.clone(),
-        },
+        network_block: NetworkBlockSchema::from((block, &Local::now())),
     })
 }
 
@@ -103,9 +96,8 @@ pub(super) async fn save_network_block(
     state: AppState,
     payload: SaveNetworkBlockRequest,
 ) -> Result<SaveNetworkBlockResponse, ApiError> {
-    use crate::core::{ScheduleEntry, SitePackId};
+    use crate::core::{ScheduleEntryId, SitePackId};
     use crate::manager::network::save_network_block::NetworkBlockDraft;
-    use chrono::Weekday;
 
     if payload.schedule_mode == crate::core::ScheduleMode::Scheduled
         && payload.schedule_entries.is_empty()
@@ -118,38 +110,15 @@ pub(super) async fn save_network_block(
     // Entitlement may perform remote I/O: never hold the manager write lock
     // while checking it.
     let entitled = state.is_pro_account_entitled().await;
+    let draft_block_id = NetworkBlockId::from(payload.id.unwrap_or(uuid::Uuid::nil()));
     let mut schedule = Vec::with_capacity(payload.schedule_entries.len());
     for entry in payload.schedule_entries {
-        let mut days = 0;
-        if entry.monday {
-            days |= 1 << Weekday::Mon as u8;
-        }
-        if entry.tuesday {
-            days |= 1 << Weekday::Tue as u8;
-        }
-        if entry.wednesday {
-            days |= 1 << Weekday::Wed as u8;
-        }
-        if entry.thursday {
-            days |= 1 << Weekday::Thu as u8;
-        }
-        if entry.friday {
-            days |= 1 << Weekday::Fri as u8;
-        }
-        if entry.saturday {
-            days |= 1 << Weekday::Sat as u8;
-        }
-        if entry.sunday {
-            days |= 1 << Weekday::Sun as u8;
-        }
-        let proposed = ScheduleEntry::from_raw(
-            uuid::Uuid::now_v7().to_string(),
-            payload.id.unwrap_or(uuid::Uuid::nil()).to_string(),
-            &entry.start_time.format("%H:%M:%S").to_string(),
-            &entry.end_time.format("%H:%M:%S").to_string(),
-            days,
-        )
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        let proposed = entry
+            .to_schedule_entry(
+                ScheduleEntryId::from(uuid::Uuid::now_v7()),
+                draft_block_id.clone(),
+            )
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
         schedule.push(proposed);
     }
     let site_pack_ids = payload
