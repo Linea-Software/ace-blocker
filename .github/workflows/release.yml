@@ -74,6 +74,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          cache-on-failure: true
       - name: Install locked frontend dependencies
         working-directory: apps/ace-app
         run: bun install --frozen-lockfile
@@ -196,6 +197,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v7
         with:
@@ -203,7 +206,7 @@ jobs:
       - name: Install Tauri Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev desktop-file-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential lld curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev desktop-file-utils
       - name: Validate Linux installer and desktop metadata
         run: |
           bash -n installer/linux/install.sh
@@ -219,6 +222,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          cache-on-failure: true
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.0"

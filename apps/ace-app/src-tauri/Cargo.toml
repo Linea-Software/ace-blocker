@@ -11,8 +11,9 @@ edition = "2021"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+# Desktop-only build: omit staticlib/cdylib (only needed for Tauri mobile targets).
 name = "ace_app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 # Enable embedded frontend assets for direct Cargo release builds.
 [features]
