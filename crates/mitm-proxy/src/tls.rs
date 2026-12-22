@@ -43,7 +43,7 @@ pub fn client_config(verify: bool, alpn: &[&[u8]]) -> Result<Arc<ClientConfig>, 
     } else {
         let provider = CryptoProvider::get_default()
             .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
@@ -112,7 +112,7 @@ mod tests {
     use crate::cert_resolver::DynamicCertResolver;
 
     fn init_crypto() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
 
     fn make_resolver() -> Arc<DynamicCertResolver> {

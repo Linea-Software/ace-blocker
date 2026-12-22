@@ -25,7 +25,6 @@ async fn main() -> Result<()> {
         "regex",
         "windows",
         "app_dirs2",
-        "certkit",
     ];
 
     let output_dir = Path::new("docs/libs");

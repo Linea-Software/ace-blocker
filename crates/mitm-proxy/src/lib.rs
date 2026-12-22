@@ -218,5 +218,5 @@ pub fn noop_inspector() -> Arc<NoopInspector> {
 /// one is already installed. Safe to call more than once.
 fn install_crypto_provider() {
     // Ignore the error: it only means a provider was already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

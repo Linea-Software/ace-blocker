@@ -2726,7 +2726,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordinary_connect_tunnel_stays_opaque() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let (origin_addr, origin_ca_pem) = spawn_https_echo_origin().await;
         let ca_dir = tempfile::tempdir().expect("ca tempdir");
@@ -2777,7 +2777,7 @@ mod tests {
     /// wiring regresses — that would silently disable ALL HTTPS blocking.
     #[tokio::test]
     async fn connect_tunnel_is_mitm_intercepted() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let (origin_addr, _origin_ca_pem) = spawn_https_echo_origin().await;
         let ca_dir = tempfile::tempdir().expect("ca tempdir");
@@ -2841,7 +2841,7 @@ mod tests {
     /// interception and would catch a regressed engine wiring.
     #[tokio::test]
     async fn connect_tunnel_without_interception_fails_tls() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let (origin_addr, _origin_ca_pem) = spawn_https_echo_origin().await;
         let ca_dir = tempfile::tempdir().expect("ca tempdir");
