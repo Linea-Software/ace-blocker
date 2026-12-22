@@ -3,7 +3,7 @@
 Status: **experimental Midnight & Porcelain branch** for the next Ace desktop frontend.
 
 This document defines the local visual and interaction rules for `ace-app`.
-It adds to the project-level brief at `../docs/ai/UI_IDENTITY.md`.
+For text and copywriting rules, follow `../../docs/LLM_LOCALIZATION_WORKFLOW.md` and `../../docs/ITALIAN_TERMINOLOGY.md`.
 
 ## 1. Objective
 
@@ -344,16 +344,11 @@ Respect reduced-motion settings.
 
 ## 13. Copy and terminology
 
-Use clear terms before unusual brand language.
+Use plain, direct language instead of branded jargon. Follow `../../docs/LLM_LOCALIZATION_WORKFLOW.md` for tone, button rules, and anti-patterns.
 
-These repeated terms are possible product vocabulary:
-
-- Armed — possible global enforcement state;
-- Engage resistance — possible Resistance action;
-- Hold to lock — commitment action.
-
-Do not rename familiar actions only to make them sound special.
-Use “Save changes” instead of an unclear branded verb.
+- One sentence, one point. Cut filler intros.
+- Use familiar action verbs (`Save changes`, `Protect`, `Download`) instead of invented brand labels.
+- Keep one term per concept across the app and website. See the approved glossaries (`ITALIAN_TERMINOLOGY.md`, `GERMAN_TERMINOLOGY.md`).
 
 ## 14. Anti-patterns
 
@@ -437,8 +432,7 @@ Required:
 
 Before you complete a major visual task:
 
-- run the applicable Svelte checks;
-- run the Svelte autofixer on changed Svelte files;
+- run `bun run check:port`, `bun run check`, and `bun run i18n:audit` (when text changed);
 - inspect the rendered result;
 - review representative light and dark states;
 - test active, inactive, locked, error, and offline states when the component supports them.

@@ -1,50 +1,52 @@
-<a id="ace-blocker--glossario-italiano-e-controllo-editoriale"></a>
+# Italian Glossary & Style Rules (it-IT)
 
-# Ace Blocker — Italian terminology and editorial review
+> Mirror of the canonical Italian glossary in `ace-blocker-site/docs/ITALIAN_TERMINOLOGY.md`. Keep both files aligned.
+> Pair with [`LLM_LOCALIZATION_WORKFLOW.md`](LLM_LOCALIZATION_WORKFLOW.md) for desktop writing rules and checks.
 
-**Review date:** November 6, 2026. **Locale:** Italian (Italy). The EN/IT comparison used two passes: fidelity and editorial quality.
-This review is not legal advice or approval by a human reviewer.
+## Register & Tone
 
-| English concept               | Italian choice                                                                      | Meaning and use                                                                                                                                                    |
-| ----------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Network Block                 | **blocco di rete**                                                                  | Configuration that links sites and categories to enforcement times. Use «Blocco» when the context is clear.                                                        |
-| Lock / time-lock              | **protezione delle regole**, **protezione delle modifiche**, **protezione a tempo** | Prevents changes that weaken rules while active. It does not add sites or extend filtering times. For actions use «Proteggi»; for status use «Modifiche bloccate». |
-| Schedule                      | **programmazione**, **orari programmati**                                           | Days and periods when a Network Block enforces rules. Without schedules, the filter does not apply.                                                                |
-| Resistance Mode               | **modalità Resistenza**; **Resistenza** nella navigazione                           | Pro feature that changes supported site experiences, such as feeds, videos, interfaces, and delays. It is not a Network Block.                                     |
-| Categories                    | **categorie predefinite**, **categorie**                                            | Lists supplied by Ace. Some are Free; the full catalog requires Pro. «Selezionate» can describe editorial selection.                                               |
-| Custom Lists                  | **liste personalizzate**                                                            | User-imported domain lists. This is a Pro feature.                                                                                                                 |
-| Downloaded vs enabled         | **scaricata** vs **collegata al blocco**                                            | Downloading a list makes its data available but does not activate blocking. Add it to a Network Block with active hours.                                           |
-| Free / Pro                    | **Free**, **Pro**                                                                   | Keep these product names. Free includes basic blocking. Pro includes Resistance, all categories, custom lists, and cloud backup.                                   |
-| Recurring payment             | **pagamento ricorrente**                                                            | Do not use «prezzo ricorrente». Distinguish charges, renewal, price, and cancellation.                                                                             |
-| Authenticated product release | **versione verificata**                                                             | Avoid «release autenticate». A verified release is not necessarily installable.                                                                                    |
-| Settings                      | **Impostazioni**                                                                    | Use this term consistently in section names, navigation, tooltips, and instructions.                                                                               |
-| Private by Design             | **Privacy fin dalla progettazione**                                                 | Privacy is built into product design. It is not an optional user choice.                                                                                           |
+- **Always use informal `tu` (`ti`, `tuo`, `puoi`)** across app, site, FAQ, and emails. Never switch to `Lei`.
+- Write natural, everyday Italian—short sentences, active verbs, zero bureaucratic filler.
+- Never use generic `blocco` for both **Network Block** and **Lock** when it could confuse the user.
 
-<a id="plurali-dinamici"></a>
+## Approved Terminology
 
-## Dynamic plurals
+| English concept               | Italian term                                     | Action / state / usage notes                                                                                                    |
+| ----------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| Network Block                 | **blocco di rete**                               | Sites/categories linked to a schedule. Use **blocco** alone only when the context is clearly website filtering.                 |
+| Lock / time-lock              | **protezione** (context: **protezione a tempo**) | Prevents disabling or weakening active rules. Does **not** add sites or extend hours. Action: **Proteggi**. State: **Protetto**. |
+| Schedule                      | **programmazione** / **orari**                   | Days and times when a block applies. Prefer **orari** in tight UI space.                                                        |
+| Resistance Mode               | **modalità Resistenza**; short: **Resistenza**   | Reduces distractions on supported sites (feeds, video, colors, delays). Not a Network Block.                                    |
+| Categories                    | **categorie**                                    | Curated lists provided by Ace (some Free, full catalog Pro).                                                                    |
+| Custom Lists                  | **liste personalizzate**                         | User-imported domain lists (Pro).                                                                                               |
+| Downloaded vs enabled         | **scaricata** vs **aggiunta al blocco**          | Downloading a list does not enforce it. Add it to a Network Block with active hours.                                            |
+| Blocking attempts             | **tentativi bloccati**                           | Counts blocked access attempts, not unique domains.                                                                             |
+| Settings                      | **Impostazioni**                                 | Same label everywhere: nav, headings, tooltips, instructions.                                                                   |
+| Free / Pro                    | **Free**, **Pro**                                | Keep plan names unchanged.                                                                                                      |
+| Recurring payment             | **pagamento ricorrente**                         | Never *prezzo ricorrente*. Distinguish charge, renewal, price, and cancellation.                                                |
+| Authenticated product release | **versione verificata**                          | Never *release autenticate*. Verified does not automatically mean installable.                                                  |
+| Private by Design             | **Progettato per la privacy**                    | Avoid the stiff legal calque *Privacy fin dalla progettazione* in UI/marketing; keep exact legal wording only in Privacy/Terms. |
 
-For counters that require grammatical agreement, select complete phrases for **0, 1, and >1**.
-Use `countMessage` or explicit branches for trial-day counts.
-Examples: «Nessun blocco», «1 blocco», «2 blocchi»; «Nessuna visita», «1 visita», «2 visite».
-Do not invent plurals for invariable terms such as «record» and «account».
-Keep existing keys and placeholders unchanged.
-Add new keys only for the necessary variants.
+## Plurals & Agreement
 
-<a id="da-verificare-prima-della-pubblicazione"></a>
+Provide complete strings for **zero, one, and many** using `countMessage` (or explicit keys):
 
-## Checks required before publication
+- `Nessun blocco`, `1 blocco`, `2 blocchi`
+- `Nessun tentativo`, `1 tentativo`, `2 tentativi`
+- `Nessuna visita`, `1 visita`, `2 visite`
 
-- **Independent legal review:** Verify Pro usage-data claims, optional error reports, backup and encryption, third parties, retention, consent to changes, liability limits, and access suspension. The Italian translation must not change the substantive English terms.
-- **English sources that need clarification:** On the website, `faq_a1` and `home_what_is_description` can imply that locks keep filters active outside scheduled hours. In the app, `category_apply_note` incorrectly describes a list as «bloccata» instead of its included sites. `onboarding_resistance_toggle_hint` promises intensity changes at any time, even under Lock. `onboarding_welcome_body` does not state that Resistance requires Pro. `tour_blocked_attempts_body` says «sites blocked», although the metric counts attempts. Review the English sources separately. Do not silently correct English claims only in Italian.
-- **Claims to confirm again:** Review the FAQ and privacy claims, supported platforms, setup time («meno di un minuto»), category availability, and updates. The editorial audit does not constitute legal or commercial verification.
+Do not inflect invariable loanwords (`record`, `account`, `backup`).
 
-<a id="verifica"></a>
+## Known English-Source Ambiguities
+
+Fix these in `apps/ace-app/messages/en.json` first rather than patching them only in Italian:
+
+- `category_apply_note` — clarify that a downloaded list is not active until added to a Network Block with a schedule.
+- `onboarding_resistance_toggle_hint` — remove obsolete reference to adjustable intensity levels.
+- `onboarding_welcome_body` — state accurately what requires Pro (or avoid implying Resistance is Free).
+- `tour_blocked_attempts_body` — clarify that the counter tracks blocked **attempts**, not unique sites.
 
 ## Verification
 
-The Italian catalog was compared in full with the English catalog.
-Preserve URLs, keys, parameters, and commercial references in each change.
-Run Paraglide compilation, checks, and tests.
-Inspect the text visually on the actual screens.
-Do not change correct phrases based only on word preference.
+- Obtain independent legal review for Privacy, Terms, encryption, backup, and data-retention claims before publication.
+- Check placeholders, run `bun run i18n:audit` and `bun run check`, and inspect real light/dark and narrow-width screenshots.
