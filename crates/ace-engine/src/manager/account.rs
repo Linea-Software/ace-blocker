@@ -6,6 +6,8 @@ use crate::{
 use chrono::{DateTime, Local, Utc};
 use serde::Deserialize;
 use std::sync::atomic::AtomicI64;
+#[cfg(debug_assertions)]
+use std::sync::atomic::AtomicU8;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -13,6 +15,33 @@ use std::sync::{
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
+
+/// Development-only entitlement override shared atomically via [`AccountManager`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DebugProPolicy {
+    Pro,
+    Free,
+    Default,
+}
+
+#[cfg(debug_assertions)]
+impl DebugProPolicy {
+    const fn to_u8(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::Pro => 1,
+            Self::Free => 2,
+        }
+    }
+
+    const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Pro,
+            2 => Self::Free,
+            _ => Self::Default,
+        }
+    }
+}
 
 /// Typed error for account persistence, credential validation, and entitlement refresh.
 #[derive(Debug, Clone, Error)]
@@ -67,6 +96,8 @@ pub struct AccountManager {
     /// overlapping requests against the Ace server.
     verify_lock: Arc<tokio::sync::Mutex<()>>,
     retry_after: Arc<AtomicI64>,
+    #[cfg(debug_assertions)]
+    debug_pro_policy: Arc<AtomicU8>,
 }
 
 impl AccountManager {
@@ -101,7 +132,47 @@ impl AccountManager {
             clock_high_watermark: Arc::new(AtomicI64::new(clock_high_watermark)),
             verify_lock: Arc::new(tokio::sync::Mutex::new(())),
             retry_after: Arc::new(AtomicI64::new(0)),
+            #[cfg(debug_assertions)]
+            debug_pro_policy: Arc::new(AtomicU8::new(DebugProPolicy::Default.to_u8())),
         })
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_debug_pro_policy(&self, policy: DebugProPolicy) {
+        self.debug_pro_policy
+            .store(policy.to_u8(), Ordering::Release);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn get_debug_pro_policy(&self) -> DebugProPolicy {
+        DebugProPolicy::from_u8(self.debug_pro_policy.load(Ordering::Acquire))
+    }
+
+    /// Debug Free must behave as a signed-out client for outbound content
+    /// requests, even when a genuine Pro API key is saved locally. Never
+    /// modify or remove the saved credential for a simulation.
+    pub fn sends_registered_credentials(&self) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            !matches!(self.get_debug_pro_policy(), DebugProPolicy::Free)
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            true
+        }
+    }
+
+    fn debug_pro_override(&self) -> Option<bool> {
+        if cfg!(feature = "no-license") {
+            return Some(true);
+        }
+        #[cfg(debug_assertions)]
+        match self.get_debug_pro_policy() {
+            DebugProPolicy::Pro => return Some(true),
+            DebugProPolicy::Free => return Some(false),
+            DebugProPolicy::Default => {}
+        }
+        None
     }
 
     pub async fn get_api_key(&self) -> Result<Option<ApiKey>, AccountError> {
@@ -116,12 +187,12 @@ impl AccountManager {
     }
 
     pub async fn is_pro(&self) -> bool {
-        // Opt-in development build: local Pro gates do not require a license.
-        if cfg!(feature = "no-license") {
-            return true;
+        if let Some(override_value) = self.debug_pro_override() {
+            return override_value;
         }
         // The proxy hot path uses the long cache window.
-        self.verify_pro_if_stale(chrono::Duration::days(1)).await
+        let verified = self.verify_pro_if_stale(chrono::Duration::days(1)).await;
+        self.debug_pro_override().unwrap_or(verified)
     }
 
     async fn verify_pro_if_stale(&self, max_age: chrono::Duration) -> bool {
@@ -228,16 +299,18 @@ impl AccountManager {
     /// Concurrent calls remain single-flight; failed verification uses Free
     /// without discarding the account credential on transient errors.
     pub async fn refresh_pro_status(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
+        if let Some(override_value) = self.debug_pro_override() {
+            return override_value;
         }
-        self.verify_pro_if_stale(chrono::Duration::seconds(30))
-            .await
+        let verified = self
+            .verify_pro_if_stale(chrono::Duration::seconds(30))
+            .await;
+        self.debug_pro_override().unwrap_or(verified)
     }
 
     pub fn get_cached_pro_status(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
+        if let Some(override_value) = self.debug_pro_override() {
+            return override_value;
         }
         let now = Utc::now().timestamp();
         self.cached_pro.load(Ordering::Acquire)
@@ -259,8 +332,8 @@ impl AccountManager {
     /// logged-out account is never shown as Pro, even if its settings row
     /// still contains a cached entitlement from an earlier session.
     pub async fn get_cached_pro_entitlement(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
+        if let Some(override_value) = self.debug_pro_override() {
+            return override_value;
         }
         matches!(self.get_api_key().await, Ok(Some(_))) && self.get_cached_pro_status()
     }
@@ -415,7 +488,8 @@ impl AccountManager {
         let mut account = self.account.write().await;
         let updated = self
             .db
-            .update_account(api_key, last_pro_check)
+            .run(move |db| db.update_account(api_key, last_pro_check))
+            .await
             .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         self.cached_pro.store(false, Ordering::Release);
@@ -429,7 +503,8 @@ impl AccountManager {
         let mut account = self.account.write().await;
         let updated = self
             .db
-            .set_api_key(api_key)
+            .run(move |db| db.set_api_key(api_key))
+            .await
             .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         self.cached_pro.store(false, Ordering::Release);
@@ -447,7 +522,8 @@ impl AccountManager {
         let mut account = self.account.write().await;
         let updated = self
             .db
-            .accept_tos(now)
+            .run(move |db| db.accept_tos(now))
+            .await
             .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         Ok(())
@@ -458,7 +534,8 @@ impl AccountManager {
         let mut account = self.account.write().await;
         let updated = self
             .db
-            .reset_tos()
+            .run(|db| db.reset_tos())
+            .await
             .map_err(|error| AccountError::Database(error.to_string()))?;
         *account = updated;
         Ok(())
@@ -724,6 +801,28 @@ mod license_import_tests {
             "valid-free-key"
         );
         assert!(!manager.get_cached_pro_status());
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn debug_pro_policy_is_shared_atomically_across_clones() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(EngineDB::from(&dir.path().join("policy.sqlite")).unwrap());
+        let primary = AccountManager::from(db).unwrap();
+        let clone = primary.clone();
+
+        assert_eq!(clone.get_debug_pro_policy(), DebugProPolicy::Default);
+        assert!(clone.sends_registered_credentials());
+
+        primary.set_debug_pro_policy(DebugProPolicy::Pro);
+        assert_eq!(clone.get_debug_pro_policy(), DebugProPolicy::Pro);
+        assert!(clone.get_cached_pro_status());
+        assert!(clone.get_cached_pro_entitlement().await);
+
+        primary.set_debug_pro_policy(DebugProPolicy::Free);
+        assert_eq!(clone.get_debug_pro_policy(), DebugProPolicy::Free);
+        assert!(!clone.get_cached_pro_status());
+        assert!(!clone.sends_registered_credentials());
     }
 }
 

@@ -123,10 +123,12 @@ pub(super) async fn get_dashboard_snapshot(
     // ── Resistance mode settings ──
     let resistance_mode_settings = Some(manager.resistance_mode_settings_schema());
 
-    // Database I/O happens after releasing the policy lock entirely.
+    // Database I/O happens off the async executor after releasing the policy lock.
     drop(manager);
+    let today = chrono::Utc::now().date_naive();
     let blocked_attempts = db
-        .get_blocked_attempts_for_date(chrono::Utc::now().date_naive())
+        .run(move |db| db.get_blocked_attempts_for_date(today))
+        .await
         .unwrap_or(0);
 
     Ok(DashboardSnapshotResponse {

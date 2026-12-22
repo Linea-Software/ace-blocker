@@ -68,6 +68,21 @@ pub mod error;
 pub use error::DBError;
 
 impl EngineDB {
+    /// Executes a synchronous SQLite closure on Tokio's blocking thread pool so
+    /// async API/manager paths do not stall network I/O worker threads.
+    pub async fn run<F, T>(self: &std::sync::Arc<Self>, operation: F) -> Result<T, DBError>
+    where
+        F: FnOnce(&EngineDB) -> Result<T, DBError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || operation(&db))
+            .await
+            .map_err(|error| DBError::DatabaseConnectionError {
+                message: format!("database worker task failed: {error}"),
+            })?
+    }
+
     pub fn from(db_path: &Path) -> Result<EngineDB, DBError> {
         let pool = sqlite_pool::open_pool(db_path, MIGRATIONS)?;
         let db = EngineDB { db_pool: pool };

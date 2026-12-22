@@ -22,16 +22,14 @@ fn get_important_files() -> Vec<PathBuf> {
 pub(super) async fn get_debug_pro_policy(
     app_state: AppState,
 ) -> Result<crate::manager::network::DebugProPolicy, ApiError> {
-    let manager = app_state.network_manager.read().await;
-    Ok(manager.get_debug_pro_policy())
+    Ok(app_state.account_manager.get_debug_pro_policy())
 }
 
 pub(super) async fn set_debug_pro_policy(
     app_state: AppState,
     policy: crate::manager::network::DebugProPolicy,
 ) -> Result<(), ApiError> {
-    let mut manager = app_state.network_manager.write().await;
-    manager.set_debug_pro_policy(policy);
+    app_state.account_manager.set_debug_pro_policy(policy);
     Ok(())
 }
 

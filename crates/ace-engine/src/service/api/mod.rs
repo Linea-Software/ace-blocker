@@ -3,8 +3,6 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::core::{NetworkBlockId, common::unlock_challenge::UnlockChallenge};
-#[cfg(debug_assertions)]
-use crate::manager::network::DebugProPolicy;
 use crate::manager::{AccountManager, NetworkManager};
 
 pub mod bridge;
@@ -77,53 +75,16 @@ impl AppState {
     /// acceptance and the desktop shell are local state. Background/explicit
     /// refresh remains responsible for remote entitlement validation.
     async fn cached_pro_account_entitled(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
-        }
-        #[cfg(debug_assertions)]
-        match self.network_manager.read().await.get_debug_pro_policy() {
-            DebugProPolicy::Pro => return true,
-            DebugProPolicy::Free => return false,
-            DebugProPolicy::Default => {}
-        }
-
         self.account_manager.get_cached_pro_entitlement().await
     }
 
     /// Verify Pro entitlement without holding the policy lock across remote I/O.
-    /// Debug overrides are read before and after verification so concurrent
-    /// changes to an override cannot return an outdated effective policy.
     async fn is_pro_account_entitled(&self) -> bool {
-        self.pro_account_entitled(false).await
+        self.account_manager.is_pro().await
     }
 
     /// Use the shorter, rate-limited refresh path on return from checkout.
     async fn refresh_pro_account_entitled(&self) -> bool {
-        self.pro_account_entitled(true).await
-    }
-
-    async fn pro_account_entitled(&self, refresh: bool) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
-        }
-        #[cfg(debug_assertions)]
-        match self.network_manager.read().await.get_debug_pro_policy() {
-            DebugProPolicy::Pro => return true,
-            DebugProPolicy::Free => return false,
-            DebugProPolicy::Default => {}
-        }
-
-        let verified = if refresh {
-            self.account_manager.refresh_pro_status().await
-        } else {
-            self.account_manager.is_pro().await
-        };
-        #[cfg(debug_assertions)]
-        match self.network_manager.read().await.get_debug_pro_policy() {
-            DebugProPolicy::Pro => return true,
-            DebugProPolicy::Free => return false,
-            DebugProPolicy::Default => {}
-        }
-        verified
+        self.account_manager.refresh_pro_status().await
     }
 }

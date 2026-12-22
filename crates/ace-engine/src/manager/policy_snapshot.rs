@@ -4,14 +4,12 @@ use std::sync::{Arc, RwLock as StdRwLock};
 use crate::core::common::injectable_scripts::InjectableScriptTree;
 use crate::core::{BlockingResult, NetworkBlock, SafeSearchEnforcement, SitePackId};
 use crate::manager::AccountManager;
-#[cfg(debug_assertions)]
-use crate::manager::network::DebugProPolicy;
 
 /// Immutable, proxy-ready snapshot of all live enforcement policy.
 ///
 /// Rebuilt and swapped atomically by [`crate::manager::NetworkManager`]
-/// whenever any block, rule, schedule, site-pack link, Resistance Mode state,
-/// or debug Pro override changes.
+/// whenever any block, rule, schedule, site-pack link, or Resistance Mode
+/// setting changes.
 ///
 /// Hot-path proxy hooks (CONNECT, HTTP request/response inspection,
 /// `ProxyInterceptDecider`, and QUIC/HTTP3 SNI admission) load an
@@ -24,8 +22,6 @@ pub struct PolicySnapshot {
     resistance_enabled: bool,
     script_tree: Arc<InjectableScriptTree>,
     account_manager: AccountManager,
-    #[cfg(debug_assertions)]
-    debug_pro_policy: DebugProPolicy,
 }
 
 impl std::fmt::Debug for PolicySnapshot {
@@ -45,7 +41,6 @@ impl PolicySnapshot {
         resistance_enabled: bool,
         script_tree: Arc<InjectableScriptTree>,
         account_manager: AccountManager,
-        #[cfg(debug_assertions)] debug_pro_policy: DebugProPolicy,
     ) -> Self {
         Self {
             network_blocks,
@@ -53,21 +48,10 @@ impl PolicySnapshot {
             resistance_enabled,
             script_tree,
             account_manager,
-            #[cfg(debug_assertions)]
-            debug_pro_policy,
         }
     }
 
     pub fn is_pro_cached(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
-        }
-        #[cfg(debug_assertions)]
-        match self.debug_pro_policy {
-            DebugProPolicy::Pro => return true,
-            DebugProPolicy::Free => return false,
-            DebugProPolicy::Default => {}
-        }
         self.account_manager.get_cached_pro_status()
     }
 

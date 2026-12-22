@@ -40,12 +40,7 @@ use crate::{
 use error::NetworkManagerOpErr;
 use tracing::warn;
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub enum DebugProPolicy {
-    Pro,
-    Free,
-    Default,
-}
+pub use crate::manager::account::DebugProPolicy;
 
 /// Owns the live policy shared by the local API and proxy.
 ///
@@ -68,8 +63,6 @@ pub struct NetworkManager {
     account_manager: AccountManager,
     safe_search_enforcements: Arc<HashMap<String, SafeSearchEnforcement>>,
     policy_snapshot: Arc<crate::manager::PolicySnapshotCell>,
-    #[cfg(debug_assertions)]
-    debug_pro_policy: DebugProPolicy,
 }
 
 impl NetworkManager {
@@ -80,8 +73,6 @@ impl NetworkManager {
             self.resistance_mode.enabled,
             Arc::new(self.resistance_mode.script_tree.clone()),
             self.account_manager.clone(),
-            #[cfg(debug_assertions)]
-            self.debug_pro_policy,
         )
     }
 
@@ -138,8 +129,6 @@ impl NetworkManager {
             resistance_mode.enabled,
             Arc::new(resistance_mode.script_tree.clone()),
             account_manager.clone(),
-            #[cfg(debug_assertions)]
-            DebugProPolicy::Default,
         );
 
         let manager = NetworkManager {
@@ -151,8 +140,6 @@ impl NetworkManager {
             account_manager,
             safe_search_enforcements,
             policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
-            #[cfg(debug_assertions)]
-            debug_pro_policy: DebugProPolicy::Default,
         };
 
         // Keep pack metadata registered, but release SQLite pools for packs
@@ -185,8 +172,6 @@ impl NetworkManager {
             resistance_mode.enabled,
             Arc::new(resistance_mode.script_tree.clone()),
             account_manager.clone(),
-            #[cfg(debug_assertions)]
-            DebugProPolicy::Default,
         );
         NetworkManager {
             network_blocks: HashMap::new(),
@@ -197,8 +182,6 @@ impl NetworkManager {
             account_manager,
             safe_search_enforcements,
             policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
-            #[cfg(debug_assertions)]
-            debug_pro_policy: DebugProPolicy::Default,
         }
     }
 
@@ -230,52 +213,26 @@ impl NetworkManager {
 
     #[cfg(debug_assertions)]
     pub fn set_debug_pro_policy(&mut self, policy: DebugProPolicy) {
-        self.debug_pro_policy = policy;
-        self.publish_snapshot();
+        self.account_manager.set_debug_pro_policy(policy);
     }
 
     #[cfg(debug_assertions)]
     pub fn get_debug_pro_policy(&self) -> DebugProPolicy {
-        self.debug_pro_policy
+        self.account_manager.get_debug_pro_policy()
     }
 
     /// Debug Free must behave as a signed-out client for outbound content
     /// requests, even when a genuine Pro API key is saved locally. Never
     /// modify or remove the saved credential for a simulation.
     pub(crate) fn sends_registered_credentials(&self) -> bool {
-        #[cfg(debug_assertions)]
-        {
-            !matches!(self.debug_pro_policy, DebugProPolicy::Free)
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            true
-        }
+        self.account_manager.sends_registered_credentials()
     }
 
     pub fn is_pro_user_cached(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
-        }
-        #[cfg(debug_assertions)]
-        match self.debug_pro_policy {
-            DebugProPolicy::Pro => return true,
-            DebugProPolicy::Free => return false,
-            DebugProPolicy::Default => {}
-        }
         self.account_manager.get_cached_pro_status()
     }
 
     pub async fn is_pro_user(&self) -> bool {
-        if cfg!(feature = "no-license") {
-            return true;
-        }
-        #[cfg(debug_assertions)]
-        match self.debug_pro_policy {
-            DebugProPolicy::Pro => return true,
-            DebugProPolicy::Free => return false,
-            DebugProPolicy::Default => {}
-        }
         self.account_manager.is_pro().await
     }
 

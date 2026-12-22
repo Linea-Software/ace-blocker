@@ -364,6 +364,59 @@ impl EngineRpc {
             _ => Err(RpcError::forbidden()),
         }
     }
+
+    async fn run_authorized<T, E, F, Fut>(
+        &self,
+        capability: Option<String>,
+        requires_write: bool,
+        operation: F,
+    ) -> Result<RpcResult<T>, CallError>
+    where
+        E: Into<RpcError>,
+        F: FnOnce(AppState) -> Fut,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        if let Err(error) = self.check_capability(capability.as_deref(), requires_write) {
+            return Ok(Err(error));
+        }
+        Ok(operation(self.state.clone()).await.map_err(Into::into))
+    }
+
+    async fn run_authorized_unit<T, E, F, Fut>(
+        &self,
+        capability: Option<String>,
+        requires_write: bool,
+        operation: F,
+    ) -> Result<RpcResult<()>, CallError>
+    where
+        E: Into<RpcError>,
+        F: FnOnce(AppState) -> Fut,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        if let Err(error) = self.check_capability(capability.as_deref(), requires_write) {
+            return Ok(Err(error));
+        }
+        Ok(operation(self.state.clone())
+            .await
+            .map(|_| ())
+            .map_err(Into::into))
+    }
+
+    async fn run_authorized_infallible<T, F, Fut>(
+        &self,
+        capability: Option<String>,
+        requires_write: bool,
+        operation: F,
+    ) -> Result<RpcResult<T>, CallError>
+    where
+        F: FnOnce(AppState) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        if let Err(error) = self.check_capability(capability.as_deref(), requires_write) {
+            return Ok(Err(error));
+        }
+        Ok(Ok(operation(self.state.clone()).await))
+    }
 }
 
 fn forward_import_stream<S>(
@@ -403,36 +456,29 @@ impl EngineControl for EngineRpc {
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<AccountInfoResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(super::operations_account::get_account_info(
-            self.state.clone(),
+        self.run_authorized_infallible(
+            capability,
+            false,
+            super::operations_account::get_account_info,
         )
-        .await))
+        .await
     }
 
     async fn refresh_account(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<AccountInfoResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(super::operations_account::refresh_account(
-            self.state.clone(),
+        self.run_authorized_infallible(
+            capability,
+            true,
+            super::operations_account::refresh_account,
         )
-        .await))
+        .await
     }
 
     async fn accept_tos(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_account::accept_tos(self.state.clone())
+        self.run_authorized_unit(capability, true, super::operations_account::accept_tos)
             .await
-            .map(|_| ())
-            .map_err(Into::into))
     }
 
     async fn set_api_key(
@@ -440,25 +486,15 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: SetApiKeyRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_account::set_api_key(self.state.clone(), payload)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_account::set_api_key(state, payload)
+        })
+        .await
     }
 
     async fn logout(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_account::logout(self.state.clone())
+        self.run_authorized_unit(capability, true, super::operations_account::logout)
             .await
-            .map(|_| ())
-            .map_err(Into::into))
     }
 
     async fn export_backup(
@@ -467,42 +503,32 @@ impl EngineControl for EngineRpc {
     ) -> Result<RpcResult<crate::manager::network::backup::EngineBackup>, CallError> {
         // Export includes policy names, rules and schedules; this is a
         // sensitive read, not a public health/status endpoint.
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_backup::export_backup(self.state.clone())
+        self.run_authorized(capability, true, super::operations_backup::export_backup)
             .await
-            .map_err(Into::into))
     }
 
     async fn export_backup_to_cloud(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_backup::export_backup_to_cloud(self.state.clone())
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
+        self.run_authorized_unit(
+            capability,
+            true,
+            super::operations_backup::export_backup_to_cloud,
         )
+        .await
     }
 
     async fn import_backup_from_cloud(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_backup::import_backup_from_cloud(self.state.clone())
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
+        self.run_authorized_unit(
+            capability,
+            true,
+            super::operations_backup::import_backup_from_cloud,
         )
+        .await
     }
 
     async fn import_backup(
@@ -510,29 +536,22 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: crate::manager::network::backup::EngineBackup,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_backup::import_backup(self.state.clone(), payload)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_backup::import_backup(state, payload)
+        })
+        .await
     }
 
     async fn get_dashboard_snapshot(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<DashboardSnapshotResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_dashboard::get_dashboard_snapshot(self.state.clone())
-                .await
-                .map_err(Into::into),
+        self.run_authorized(
+            capability,
+            false,
+            super::operations_dashboard::get_dashboard_snapshot,
         )
+        .await
     }
 
     async fn get_debug_pro_policy(
@@ -547,16 +566,8 @@ impl EngineControl for EngineRpc {
             )));
         }
         #[cfg(debug_assertions)]
-        {
-            if let Err(error) = self.check_capability(capability.as_deref(), false) {
-                return Ok(Err(error));
-            }
-            Ok(
-                super::operations_dev::get_debug_pro_policy(self.state.clone())
-                    .await
-                    .map_err(Into::into),
-            )
-        }
+        self.run_authorized(capability, false, super::operations_dev::get_debug_pro_policy)
+            .await
     }
 
     async fn set_debug_pro_policy(
@@ -567,21 +578,16 @@ impl EngineControl for EngineRpc {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
+            let _ = policy;
             return Ok(Err(RpcError::internal(
                 "developer operations are not available in release builds",
             )));
         }
         #[cfg(debug_assertions)]
-        {
-            if let Err(error) = self.check_capability(capability.as_deref(), true) {
-                return Ok(Err(error));
-            }
-            Ok(
-                super::operations_dev::set_debug_pro_policy(self.state.clone(), policy)
-                    .await
-                    .map_err(Into::into),
-            )
-        }
+        self.run_authorized(capability, true, |state| {
+            super::operations_dev::set_debug_pro_policy(state, policy)
+        })
+        .await
     }
 
     async fn hide_files(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError> {
@@ -594,12 +600,8 @@ impl EngineControl for EngineRpc {
         }
         #[cfg(all(debug_assertions, target_os = "windows"))]
         {
-            if let Err(error) = self.check_capability(capability.as_deref(), true) {
-                return Ok(Err(error));
-            }
-            Ok(super::operations_dev::hide_files()
+            self.run_authorized(capability, true, |_| super::operations_dev::hide_files())
                 .await
-                .map_err(Into::into))
         }
         #[cfg(all(debug_assertions, not(target_os = "windows")))]
         {
@@ -620,12 +622,8 @@ impl EngineControl for EngineRpc {
         }
         #[cfg(all(debug_assertions, target_os = "windows"))]
         {
-            if let Err(error) = self.check_capability(capability.as_deref(), true) {
-                return Ok(Err(error));
-            }
-            Ok(super::operations_dev::show_files()
+            self.run_authorized(capability, true, |_| super::operations_dev::show_files())
                 .await
-                .map_err(Into::into))
         }
         #[cfg(all(debug_assertions, not(target_os = "windows")))]
         {
@@ -648,16 +646,12 @@ impl EngineControl for EngineRpc {
             )));
         }
         #[cfg(debug_assertions)]
-        {
-            if let Err(error) = self.check_capability(capability.as_deref(), false) {
-                return Ok(Err(error));
-            }
-            Ok(
-                super::operations_dev::get_update_check_interval(self.state.clone())
-                    .await
-                    .map_err(Into::into),
-            )
-        }
+        self.run_authorized(
+            capability,
+            false,
+            super::operations_dev::get_update_check_interval,
+        )
+        .await
     }
 
     async fn set_update_check_interval(
@@ -668,21 +662,16 @@ impl EngineControl for EngineRpc {
         #[cfg(not(debug_assertions))]
         {
             let _ = capability;
+            let _ = seconds;
             return Ok(Err(RpcError::internal(
                 "developer operations are not available in release builds",
             )));
         }
         #[cfg(debug_assertions)]
-        {
-            if let Err(error) = self.check_capability(capability.as_deref(), true) {
-                return Ok(Err(error));
-            }
-            Ok(
-                super::operations_dev::set_update_check_interval(self.state.clone(), seconds)
-                    .await
-                    .map_err(Into::into),
-            )
-        }
+        self.run_authorized(capability, true, |state| {
+            super::operations_dev::set_update_check_interval(state, seconds)
+        })
+        .await
     }
 
     async fn reset_tos(&self, capability: Option<String>) -> Result<RpcResult<()>, CallError> {
@@ -694,14 +683,8 @@ impl EngineControl for EngineRpc {
             )));
         }
         #[cfg(debug_assertions)]
-        {
-            if let Err(error) = self.check_capability(capability.as_deref(), true) {
-                return Ok(Err(error));
-            }
-            Ok(super::operations_dev::reset_tos(self.state.clone())
-                .await
-                .map_err(Into::into))
-        }
+        self.run_authorized(capability, true, super::operations_dev::reset_tos)
+            .await
     }
 
     async fn get_lock(
@@ -709,14 +692,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         network_block_id: uuid::Uuid,
     ) -> Result<RpcResult<GetNetworkLockResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_lock::get_lock(self.state.clone(), network_block_id)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, false, |state| {
+            super::operations_lock::get_lock(state, network_block_id)
+        })
+        .await
     }
 
     async fn set_lock(
@@ -725,14 +704,10 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: SetNetworkLockRequest,
     ) -> Result<RpcResult<SetNetworkLockResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_lock::set_lock(self.state.clone(), network_block_id, payload)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_lock::set_lock(state, network_block_id, payload)
+        })
+        .await
     }
 
     async fn get_net_block_to_site_pack_connections(
@@ -740,17 +715,13 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         network_block_id: uuid::Uuid,
     ) -> Result<RpcResult<GetNetListToSitePacksResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
+        self.run_authorized(capability, false, |state| {
             super::operations_net_blocks_to_site_packs::get_net_block_to_site_pack_connections(
-                self.state.clone(),
+                state,
                 network_block_id,
             )
-            .await
-            .map_err(Into::into),
-        )
+        })
+        .await
     }
 
     async fn add_net_block_to_site_pack_connection(
@@ -759,18 +730,14 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: AddNetListToSitePackRequest,
     ) -> Result<RpcResult<AddNetListToSitePackResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
+        self.run_authorized(capability, true, |state| {
             super::operations_net_blocks_to_site_packs::add_net_block_to_site_pack_connection(
-                self.state.clone(),
+                state,
                 network_block_id,
                 payload,
             )
-            .await
-            .map_err(Into::into),
-        )
+        })
+        .await
     }
 
     async fn remove_net_block_to_site_pack_connection(
@@ -779,18 +746,13 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         site_pack_id: String,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
+        self.run_authorized_unit(capability, true, |state| {
             super::operations_net_blocks_to_site_packs::remove_net_block_to_site_pack_connection(
-                self.state.clone(),
+                state,
                 (network_block_id, site_pack_id),
             )
-            .await
-            .map(|_| ())
-            .map_err(Into::into),
-        )
+        })
+        .await
     }
 
     async fn rename_network_block(
@@ -799,29 +761,22 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: RenameNetworkBlockRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_network_blocks::rename_network_block(
-            self.state.clone(),
-            network_block_id,
-            payload,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_network_blocks::rename_network_block(state, network_block_id, payload)
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn get_all_network_blocks(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<GetAllNetworkBlocksResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(
-            super::operations_network_blocks::get_all_network_blocks(self.state.clone()).await,
-        ))
+        self.run_authorized_infallible(
+            capability,
+            false,
+            super::operations_network_blocks::get_all_network_blocks,
+        )
+        .await
     }
 
     async fn create_network_block(
@@ -829,14 +784,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: CreateNetworkBlockRequest,
     ) -> Result<RpcResult<CreateNetworkBlockResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_network_blocks::create_network_block(self.state.clone(), payload)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_network_blocks::create_network_block(state, payload)
+        })
+        .await
     }
 
     async fn save_network_block(
@@ -844,14 +795,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: SaveNetworkBlockRequest,
     ) -> Result<RpcResult<SaveNetworkBlockResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_network_blocks::save_network_block(self.state.clone(), payload)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_network_blocks::save_network_block(state, payload)
+        })
+        .await
     }
 
     async fn delete_network_block(
@@ -859,16 +806,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         network_block_id: uuid::Uuid,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_network_blocks::delete_network_block(
-            self.state.clone(),
-            network_block_id,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_network_blocks::delete_network_block(state, network_block_id)
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn set_network_block_safe_search(
@@ -877,19 +818,14 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: SetEnabledRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
+        self.run_authorized_unit(capability, true, |state| {
             super::operations_network_blocks::set_network_block_safe_search(
-                self.state.clone(),
+                state,
                 network_block_id,
                 payload,
             )
-            .await
-            .map(|_| ())
-            .map_err(Into::into),
-        )
+        })
+        .await
     }
 
     async fn set_network_block_enabled(
@@ -898,17 +834,14 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: SetEnabledRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_network_blocks::set_network_block_enabled(
-            self.state.clone(),
-            network_block_id,
-            payload,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_network_blocks::set_network_block_enabled(
+                state,
+                network_block_id,
+                payload,
+            )
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn set_network_block_icon(
@@ -917,30 +850,26 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: SetIconRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_network_blocks::set_network_block_icon(
-            self.state.clone(),
-            network_block_id,
-            payload,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_network_blocks::set_network_block_icon(
+                state,
+                network_block_id,
+                payload,
+            )
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn get_resistance_mode_settings(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<ResistanceModeSettings>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(
-            super::operations_resistance_mode::get_resistance_mode_settings(self.state.clone())
-                .await,
-        ))
+        self.run_authorized_infallible(
+            capability,
+            false,
+            super::operations_resistance_mode::get_resistance_mode_settings,
+        )
+        .await
     }
 
     async fn set_resistance_mode_enabled(
@@ -948,18 +877,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: SetEnabledRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_resistance_mode::set_resistance_mode_enabled(
-                self.state.clone(),
-                payload,
-            )
-            .await
-            .map(|_| ())
-            .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_resistance_mode::set_resistance_mode_enabled(state, payload)
+        })
+        .await
     }
 
     async fn set_resistance_mode_lock(
@@ -967,31 +888,22 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: SetNetworkLockRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_resistance_mode::set_resistance_mode_lock(
-                self.state.clone(),
-                payload,
-            )
-            .await
-            .map(|_| ())
-            .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_resistance_mode::set_resistance_mode_lock(state, payload)
+        })
+        .await
     }
 
     async fn get_all_scripts(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<GetAllScriptsResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(super::operations_resistance_mode::get_all_scripts(
-            self.state.clone(),
+        self.run_authorized_infallible(
+            capability,
+            false,
+            super::operations_resistance_mode::get_all_scripts,
         )
-        .await))
+        .await
     }
 
     async fn get_script(
@@ -999,14 +911,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         script_id: String,
     ) -> Result<RpcResult<ScriptInfo>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_resistance_mode::get_script(self.state.clone(), script_id)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, false, |state| {
+            super::operations_resistance_mode::get_script(state, script_id)
+        })
+        .await
     }
 
     async fn set_script_enabled(
@@ -1015,32 +923,22 @@ impl EngineControl for EngineRpc {
         script_id: String,
         payload: SetEnabledRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_resistance_mode::set_script_enabled(
-            self.state.clone(),
-            script_id,
-            payload,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_resistance_mode::set_script_enabled(state, script_id, payload)
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn download_resistance_scripts(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_resistance_mode::download_resistance_scripts(self.state.clone())
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
+        self.run_authorized_unit(
+            capability,
+            true,
+            super::operations_resistance_mode::download_resistance_scripts,
         )
+        .await
     }
 
     async fn get_schedule_entries(
@@ -1048,14 +946,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         network_block_id: uuid::Uuid,
     ) -> Result<RpcResult<GetScheduleEntriesResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_schedule::get_schedule_entries(self.state.clone(), network_block_id)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, false, |state| {
+            super::operations_schedule::get_schedule_entries(state, network_block_id)
+        })
+        .await
     }
 
     async fn add_schedule_entries(
@@ -1064,17 +958,10 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: AddScheduleEntriesRequest,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_schedule::add_schedule_entries(
-            self.state.clone(),
-            network_block_id,
-            payload,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_schedule::add_schedule_entries(state, network_block_id, payload)
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn edit_schedule_entry(
@@ -1083,17 +970,10 @@ impl EngineControl for EngineRpc {
         schedule_entry_id: uuid::Uuid,
         entry: BaseScheduleEntrySchema,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_schedule::edit_schedule_entry(
-            self.state.clone(),
-            schedule_entry_id,
-            entry,
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_schedule::edit_schedule_entry(state, schedule_entry_id, entry)
+        })
         .await
-        .map(|_| ())
-        .map_err(Into::into))
     }
 
     async fn delete_schedule_entry(
@@ -1101,32 +981,22 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         schedule_entry_id: uuid::Uuid,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_schedule::delete_schedule_entry(
-                self.state.clone(),
-                schedule_entry_id,
-            )
-            .await
-            .map(|_| ())
-            .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_schedule::delete_schedule_entry(state, schedule_entry_id)
+        })
+        .await
     }
 
     async fn get_all_site_packs(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<GetAllSitePacksResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::get_all_site_packs(self.state.clone())
-                .await
-                .map_err(Into::into),
+        self.run_authorized(
+            capability,
+            false,
+            super::operations_site_pack::get_all_site_packs,
         )
+        .await
     }
 
     async fn create_site_pack(
@@ -1134,15 +1004,12 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         payload: CreateSitePackRequest,
     ) -> Result<RpcResult<remoc::rch::mpsc::Receiver<SitePackCreationStatus>>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::create_site_pack(self.state.clone(), payload)
+        self.run_authorized(capability, true, |state| async move {
+            super::operations_site_pack::create_site_pack(state, payload)
                 .await
                 .map(forward_import_stream)
-                .map_err(Into::into),
-        )
+        })
+        .await
     }
 
     async fn delete_site_pack(
@@ -1150,15 +1017,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         site_pack_id: String,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::delete_site_pack(self.state.clone(), site_pack_id)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_site_pack::delete_site_pack(state, site_pack_id)
+        })
+        .await
     }
 
     async fn resync_site_pack(
@@ -1166,15 +1028,12 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         site_pack_id: String,
     ) -> Result<RpcResult<remoc::rch::mpsc::Receiver<SitePackCreationStatus>>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::resync_site_pack(self.state.clone(), site_pack_id)
+        self.run_authorized(capability, true, |state| async move {
+            super::operations_site_pack::resync_site_pack(state, site_pack_id)
                 .await
                 .map(forward_import_stream)
-                .map_err(Into::into),
-        )
+        })
+        .await
     }
 
     async fn get_site_pack_sources(
@@ -1182,14 +1041,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         site_pack_id: String,
     ) -> Result<RpcResult<GetSitePackSourcesResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::get_site_pack_sources(self.state.clone(), site_pack_id)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, false, |state| {
+            super::operations_site_pack::get_site_pack_sources(state, site_pack_id)
+        })
+        .await
     }
 
     async fn add_site_pack_source(
@@ -1198,16 +1053,10 @@ impl EngineControl for EngineRpc {
         site_pack_id: String,
         payload: AddSitePackSourceRequest,
     ) -> Result<RpcResult<AddSitePackSourceResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_site_pack::add_site_pack_source(
-            self.state.clone(),
-            site_pack_id,
-            payload,
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_site_pack::add_site_pack_source(state, site_pack_id, payload)
+        })
         .await
-        .map_err(Into::into))
     }
 
     async fn delete_site_pack_source(
@@ -1215,87 +1064,71 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         source_id: uuid::Uuid,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::delete_site_pack_source(self.state.clone(), source_id)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_site_pack::delete_site_pack_source(state, source_id)
+        })
+        .await
     }
 
     async fn re_enable_remote_site_packs(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_site_pack::re_enable_remote_site_packs(self.state.clone())
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
+        self.run_authorized_unit(
+            capability,
+            true,
+            super::operations_site_pack::re_enable_remote_site_packs,
         )
+        .await
     }
 
     async fn ping(&self, capability: Option<String>) -> Result<RpcResult<String>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(super::operations_system::ping().await.to_string()))
+        self.run_authorized_infallible(capability, false, |_| async {
+            super::operations_system::ping().await.to_string()
+        })
+        .await
     }
 
     async fn get_version(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<VersionInfo>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(Ok(super::operations_system::get_version().await))
+        self.run_authorized_infallible(capability, false, |_| {
+            super::operations_system::get_version()
+        })
+        .await
     }
 
     async fn open_pro_page(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<String>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_system::open_pro_page()
-            .await
-            .map(str::to_owned)
-            .map_err(Into::into))
+        self.run_authorized(capability, false, |_| async {
+            super::operations_system::open_pro_page()
+                .await
+                .map(str::to_owned)
+        })
+        .await
     }
 
     async fn check_updates(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<UpdateCheckResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_system::check_updates(self.state.clone())
+        self.run_authorized(capability, false, super::operations_system::check_updates)
             .await
-            .map_err(Into::into))
     }
 
     async fn trigger_content_update(
         &self,
         capability: Option<String>,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_system::trigger_content_update(self.state.clone())
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
+        self.run_authorized_unit(
+            capability,
+            true,
+            super::operations_system::trigger_content_update,
         )
+        .await
     }
 
     async fn shutdown(
@@ -1303,15 +1136,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         reply_ack: remoc::rch::oneshot::Receiver<()>,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_system::shutdown(self.state.clone(), reply_ack)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_system::shutdown(state, reply_ack)
+        })
+        .await
     }
 
     async fn initiate_unlock(
@@ -1319,14 +1147,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         network_block_id: uuid::Uuid,
     ) -> Result<RpcResult<UnlockChallengeInitiateResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_unlock::initiate_unlock(self.state.clone(), network_block_id)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_unlock::initiate_unlock(state, network_block_id)
+        })
+        .await
     }
 
     async fn confirm_unlock(
@@ -1335,14 +1159,10 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: UnlockChallengeConfirmRequest,
     ) -> Result<RpcResult<UnlockConfirmOutcome>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_unlock::confirm_unlock(self.state.clone(), network_block_id, payload)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_unlock::confirm_unlock(state, network_block_id, payload)
+        })
+        .await
     }
 
     async fn get_user_rules(
@@ -1350,14 +1170,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         network_block_id: uuid::Uuid,
     ) -> Result<RpcResult<GetUserDefinedRulesResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), false) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_user_rules::get_user_rules(self.state.clone(), network_block_id)
-                .await
-                .map_err(Into::into),
-        )
+        self.run_authorized(capability, false, |state| {
+            super::operations_user_rules::get_user_rules(state, network_block_id)
+        })
+        .await
     }
 
     async fn add_user_rules(
@@ -1366,16 +1182,10 @@ impl EngineControl for EngineRpc {
         network_block_id: uuid::Uuid,
         payload: AddUserDefinedRulesRequest,
     ) -> Result<RpcResult<AddUserDefinedRulesResponse>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(super::operations_user_rules::add_user_rules(
-            self.state.clone(),
-            network_block_id,
-            payload,
-        )
+        self.run_authorized(capability, true, |state| {
+            super::operations_user_rules::add_user_rules(state, network_block_id, payload)
+        })
         .await
-        .map_err(Into::into))
     }
 
     async fn delete_user_rule(
@@ -1383,15 +1193,10 @@ impl EngineControl for EngineRpc {
         capability: Option<String>,
         user_rule_id: uuid::Uuid,
     ) -> Result<RpcResult<()>, CallError> {
-        if let Err(error) = self.check_capability(capability.as_deref(), true) {
-            return Ok(Err(error));
-        }
-        Ok(
-            super::operations_user_rules::delete_user_rule(self.state.clone(), user_rule_id)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-        )
+        self.run_authorized_unit(capability, true, |state| {
+            super::operations_user_rules::delete_user_rule(state, user_rule_id)
+        })
+        .await
     }
 }
 
