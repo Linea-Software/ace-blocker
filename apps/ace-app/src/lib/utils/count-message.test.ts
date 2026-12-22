@@ -27,14 +27,14 @@ it("renders accurate Italian and English network-block counts", () => {
         const expected =
             locale === "it"
                 ? [
-                      "Nessun blocco di rete sta applicando le proprie regole.",
-                      "1 blocco di rete sta applicando le proprie regole.",
-                      "2 blocchi di rete stanno applicando le proprie regole.",
+                      "Nessun blocco di rete è attivo ora.",
+                      "1 blocco di rete è attivo ora.",
+                      "2 blocchi di rete sono attivi ora.",
                   ]
                 : [
-                      "No Network Blocks are currently applying their rules.",
-                      "1 Network Block is currently applying its rules.",
-                      "2 Network Blocks are currently applying their rules.",
+                      "No Network Blocks are active now.",
+                      "1 Network Block is active now.",
+                      "2 Network Blocks are active now.",
                   ];
         for (const count of [0, 1, 2]) {
             expect(
@@ -76,9 +76,9 @@ it("uses grammatical Italian completion summaries for 0, 1 and many", () => {
 it("renders Spanish singular and plural block and rule summaries", () => {
     const locale = "es" as const;
     for (const [count, expected] of [
-        [0, "No hay bloqueos de red aplicando sus reglas."],
-        [1, "Hay 1 bloqueo de red aplicando sus reglas."],
-        [3, "Hay 3 bloqueos de red aplicando sus reglas."],
+        [0, "Ningún bloqueo de red está activo ahora."],
+        [1, "1 bloqueo de red está activo ahora."],
+        [3, "3 bloqueos de red están activos ahora."],
     ] as const) {
         expect(
             countMessage(
