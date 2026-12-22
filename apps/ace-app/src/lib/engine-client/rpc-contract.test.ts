@@ -9,7 +9,7 @@ import { rpcParameters } from "./rpc-parameters";
  * and omitted Tauri JSON fields before release.
  */
 const bridgeSource = readFileSync(
-    resolve(process.cwd(), "../../crates/ace-engine/src/service/api/bridge.rs"),
+    resolve(process.cwd(), "../../crates/ace-engine-protocol/src/bridge.rs"),
     "utf8",
 );
 const matches = [
