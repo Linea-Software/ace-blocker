@@ -84,8 +84,8 @@ dom_query = "~0.29"
 futures = "~0.3"
 
 futures-util = "~0.3"
-http = "~1.5"
-hyper = { version = "~1.12", features = ["full"] }
+http = "~1.6"
+hyper = { version = "~1.13", features = ["full"] }
 libsqlite3-sys = { version = "~0.38", features = ["bundled"] }
 openapi-to-rust = { version = "~0.24", optional = true }
 openport = { version = "~0.5", features = ["rand"] }
@@ -123,7 +123,7 @@ tracing-subscriber = { version = "~0.3", features = [
   "registry",
 ] }
 uuid = { version = "~1.29", features = ["v7", "v5", "v4", "serde"] }
-zip = { version = "~9.0", features = ["zstd"] }
+zip = { version = "~9.10", features = ["zstd"] }
 eyre = "~0.6"
 color-eyre = "~0.6"
 webbrowser = "~1.2"
