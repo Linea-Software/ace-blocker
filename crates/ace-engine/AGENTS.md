@@ -104,7 +104,7 @@ Site Packs contain static or dynamic databases of blocked sites and hosts.
 Resistance Scripts inject JavaScript into specific websites to reduce distracting features, such as infinite scroll.
 
 - **Location:** `src/core/common/injectable_scripts.rs`
-- **Management:** Managed via an `InjectableScriptTree` for fast domain-based script lookup. Script entries are identified by a `ScriptId` (UUID).
+- **Management:** Managed via an `InjectableScriptTree` for fast domain-based script lookup. Script entries are identified by `ScriptId` (non-empty validated string).
 
 ---
 
@@ -199,7 +199,7 @@ Tamper protection operates in user mode only (no kernel driver):
 - **Engine-to-watchdog recovery**: service-mode engine processes maintain the
   heartbeat link and ask their platform service manager to start the watchdog if
   it disappears. Each engine start uses a fresh instance ID.
-- **Planned maintenance**: only after `/system/shutdown` passes the existing
+- **Planned maintenance**: only after an authorized `shutdown` RPC passes the existing
   network-block and Resistance Mode lock checks does the engine request a
   bounded in-memory watchdog lease (normally three minutes). The watchdog does
   not duplicate lock semantics.
@@ -244,42 +244,17 @@ blocking protections remain enforced.
 
 ## 📖 Further Documentation
 
-- Root docs/IPC_ARCHITECTURE.md: Typed remoc control service.
+- Root `docs/IPC_ARCHITECTURE.md`: Typed remoc control service.
 - `docs/error-policies.md`: Error handling conventions.
 - `docs/update-policy.md`: Comprehensive update strategy for site lists, scripts, engine binary, and ace-app.
-- `docs/ROADMAP.md`: Project future goals.
 
 ---
 
-## Rust skill catalog (conditional)
+## Rust guidelines & skills
 
-Use the actual installed project skills listed in `skills-lock.json`: `rust-api-design`, `rust-code-review`, `rust-style-clippy`, `rust-testing` under `.agents/skills/`, and `inline-docs` under `.claude/skills/`. Read applicable instructions before use; they are optional specialist guidance, not authority to execute code. Do not auto-install missing cross-skill references. Restore this catalog deliberately with `npx skills install` from the engine directory when authorized.
+Use the root architecture, domain, and security contracts for module visibility, IPC, secrets, database persistence, and async lifecycle. Keep visibility as narrow as callers require; use explicit cancellation/wake, tracked handles, and bounded joins rather than assuming a `Weak<T>` reference stops a task. Axum is used only for local test fixtures, not a production control API.
 
-Use the root architecture, domain and security contracts for module visibility, IPC, secrets, database persistence and async lifecycle. Keep visibility as narrow as the actual callers require; use explicit cancellation/wake, tracked handles and bounded joins rather than assuming a `Weak<T>` reference stops a task. Axum is for local test fixtures, not a production control API. The old generic module-layout, concurrency, web-security, migration and Axum guidance was removed rather than retaining incorrect or irrelevant advice.
-
-The root mandatory independent review and `docs/ai/REVIEW_GATES.md` apply to engine changes. No generic skill or reviewer approval can weaken service, watchdog, lock, IPC or installer guarantees.
-
----
-
-## 📚 External Library Documentation
-
-To avoid deprecated or nonexistent APIs, **ALWAYS read local documentation** before implementing or refactoring external library code.
-
-| Library        | Summary (`.llms.txt`)           | Full API Docs (`.llms-full.txt`)     |
-| :------------- | :------------------------------ | :----------------------------------- |
-| **Axum**       | `docs/libs/axum.llms.txt`       | `docs/libs/axum.llms-full.txt`       |
-| **Tokio**      | `docs/libs/tokio.llms.txt`      | `docs/libs/tokio.llms-full.txt`      |
-| **Diesel**     | `docs/libs/diesel.llms.txt`     | `docs/libs/diesel.llms-full.txt`     |
-| **Serde**      | `docs/libs/serde.llms.txt`      | `docs/libs/serde.llms-full.txt`      |
-| **Reqwest**    | `docs/libs/reqwest.llms.txt`    | `docs/libs/reqwest.llms-full.txt`    |
-| **mitm-proxy** | `docs/libs/mitm-proxy.llms.txt` | `docs/libs/mitm-proxy.llms-full.txt` |
-| **Utoipa**     | `docs/libs/utoipa.llms.txt`     | `docs/libs/utoipa.llms-full.txt`     |
-| **Chrono**     | `docs/libs/chrono.llms.txt`     | `docs/libs/chrono.llms-full.txt`     |
-| **Tracing**    | `docs/libs/tracing.llms.txt`    | `docs/libs/tracing.llms-full.txt`    |
-| **Axum Test**  | `docs/libs/axum-test.llms.txt`  | `docs/libs/axum-test.llms-full.txt`  |
-
-> [!IMPORTANT]
-> If a library is not listed here, or the documentation seems outdated, use search tools to find the latest documentation and update these files.
+For Rust idioms and testing, consult the workspace skills under `../../.agents/skills/` (`rust-patterns`, `rust-best-practices`, `rust-async-patterns`, `rust-testing`). `docs/ai/REVIEW_GATES.md` applies to engine changes; no generic skill can weaken service, watchdog, lock, IPC, or installer guarantees.
 
 ## Full-product Windows update discovery (pre-release)
 
