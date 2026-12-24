@@ -9,6 +9,8 @@ pub use ace_engine_protocol::transport::ENGINE_SOCKET_PATH;
 #[cfg(windows)]
 pub use ace_engine_protocol::transport::ENGINE_PIPE_PATH;
 use eyre::Result;
+#[cfg(windows)]
+use eyre::WrapErr;
 use remoc::ConnectExt;
 use remoc::rtc::ServerShared;
 use std::sync::Arc;
