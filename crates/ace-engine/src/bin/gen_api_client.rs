@@ -1,4 +1,4 @@
-//! Regenerates the committed Ace Server API client (`src/ace_server_api`).
+//! Regenerates the committed Ace Server API client (`../ace-server-api/src`).
 //!
 //! The spec is fetched from the local ace-blocker-site dev server
 //! (`http://localhost:5173/api/v1/openapi.json`). This tool **fails loudly**
@@ -54,7 +54,7 @@ async fn main() {
 
     let config = GeneratorConfig {
         spec_path: std::path::PathBuf::from("openapi.json"),
-        output_dir: std::path::PathBuf::from("src/ace_server_api"),
+        output_dir: std::path::PathBuf::from("../ace-server-api/src"),
         module_name: "api".to_string(),
         enable_async_client: true,
         ..Default::default()
@@ -68,5 +68,5 @@ async fn main() {
         .write_files(&result)
         .expect("Failed to write generated files");
 
-    println!("Successfully generated OpenAPI client to src/ace_server_api");
+    println!("Successfully generated OpenAPI client to ../ace-server-api/src");
 }

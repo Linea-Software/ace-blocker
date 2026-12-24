@@ -47,6 +47,7 @@ required-features = ["dev-tools"]
 
 [dependencies]
 ace-engine-protocol = { path = "../ace-engine-protocol" }
+ace-server-api = { path = "../ace-server-api" }
 ace-watchdog-protocol = { path = "../ace-watchdog-protocol" }
 ace-update-security = { path = "../ace-update-security" }
 semver = "1.0.28"

@@ -43,6 +43,7 @@ version = "0.1.0"
 dependencies = [
  "ace-domain-blocklist",
  "ace-engine-protocol",
+ "ace-server-api",
  "ace-tun",
  "ace-update-security",
  "ace-watchdog-protocol",
@@ -133,6 +134,21 @@ dependencies = [
  "uuid",
  "windows",
  "xxhash-rust",
+]
+
+[[package]]
+name = "ace-server-api"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "reqwest",
+ "reqwest-middleware",
+ "reqwest-tracing",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

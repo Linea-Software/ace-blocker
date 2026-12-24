@@ -15,7 +15,7 @@ pub mod trusted_time;
 pub mod watchdog;
 pub mod watchdog_protocol;
 
-pub mod ace_server_api;
+pub use ace_server_api;
 
 use eyre::Result;
 use std::collections::HashMap;
