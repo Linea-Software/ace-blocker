@@ -23,8 +23,6 @@
                     "url": "https://*"
                 }
             ]
-        },
-        "wdio:default",
-        "wdio-webdriver:default"
+        }
     ]
 }

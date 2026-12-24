@@ -15,7 +15,7 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 fn ask_for_admin_permissions() -> std::io::Result<()> {
-    use winres::WindowsResource;
+    use tauri_winres::WindowsResource;
 
     let mut res = WindowsResource::new();
     res.set_manifest(

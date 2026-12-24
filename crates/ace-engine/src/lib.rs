@@ -358,11 +358,16 @@ async fn initialize_network_manager(
     (network_manager, shared_service)
 }
 
+fn pick_random_unused_port() -> std::io::Result<u16> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
 async fn spawn_proxy_service(
     network_manager: Arc<RwLock<NetworkManager>>,
 ) -> tokio::task::JoinHandle<()> {
     let listen_port: u16 =
-        openport::pick_random_unused_port().expect("No free port for the proxy. Aborting");
+        pick_random_unused_port().expect("No free port for the proxy. Aborting");
     let proxy = match proxy::AceProxy::new(network_manager.clone(), listen_port).await {
         Ok(p) => p,
         Err(error) => {

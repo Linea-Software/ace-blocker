@@ -5,7 +5,7 @@ edition = "2024"
 description = "Lightweight Remoc RPC contract, shared DTOs, and client bridge between ace-app and ace-engine"
 
 [dependencies]
-chrono = { version = "~0.4", features = ["serde"] }
+chrono = { version = "~0.4", default-features = false, features = ["clock", "std", "serde"] }
 eyre = "~0.6"
 nutype = { version = "~0.8", features = [
   "serde",

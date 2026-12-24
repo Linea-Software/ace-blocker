@@ -18,6 +18,7 @@ crate-type = ["rlib"]
 # Enable embedded frontend assets for direct Cargo release builds.
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -29,12 +30,12 @@ ace-domain-blocklist = { path = "../../../crates/ace-domain-blocklist" }
 ace-engine-protocol = { path = "../../../crates/ace-engine-protocol" }
 app_dirs2 = "2.5.5"
 tauri = { version = "2.11.6", features = [] }
-tauri-plugin-wdio = "1.5.1"
-tauri-plugin-wdio-webdriver = "1.5.1"
+tauri-plugin-wdio = { version = "1.5.1", optional = true }
+tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 # prost = "0.14.1"
 # tonic = "0.14.2"
 # tonic-prost = "0.14.1"

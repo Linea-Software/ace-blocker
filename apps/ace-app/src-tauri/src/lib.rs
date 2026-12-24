@@ -25,11 +25,11 @@ fn is_debug_mode() -> bool {
 
 #[tauri::command]
 fn webdriver_enabled() -> bool {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "e2e"))]
     {
         std::env::var_os(tauri_plugin_wdio_webdriver::PORT_ENV_VAR).is_some()
     }
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(all(debug_assertions, feature = "e2e")))]
     {
         false
     }
@@ -202,13 +202,22 @@ pub fn run() {
 
     // The existing log plugin must initialize first. Release builds never
     // register WDIO. The embedded server starts only for an automation
-    // session launched by WebdriverIO (which supplies its port automatically),
-    // not for an ordinary debug app window.
-    #[cfg(debug_assertions)]
+    // session launched with `--features e2e` by WebdriverIO (which supplies
+    // its port automatically), not for an ordinary debug app window.
+    #[cfg(all(debug_assertions, feature = "e2e"))]
     let builder = if webdriver_enabled() {
         builder
             .plugin(tauri_plugin_wdio::init())
             .plugin(tauri_plugin_wdio_webdriver::init())
+            .setup(|app| {
+                app.add_capability(
+                    tauri::ipc::CapabilityBuilder::new("wdio-e2e")
+                        .window("main")
+                        .permission("wdio:default")
+                        .permission("wdio-webdriver:default"),
+                )?;
+                Ok(())
+            })
     } else {
         builder
     };
