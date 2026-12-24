@@ -52,15 +52,70 @@ jobs:
       - name: Validate Windows/Linux release candidate artifact policy
         run: python3 -m unittest discover -s tests -p 'test_release_candidates.py'
 
-  native:
-    name: Rust checks and tests (${{ matrix.os }})
+  native-engine:
+    name: Engine and service checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux engine build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential lld
+      - name: Linux managed browser policy regression tests
+        if: runner.os == 'Linux'
+        run: |
+          bash -n installer/linux/install.sh
+          python3 -m unittest discover -s installer/linux/tests -p 'test_*.py' -v
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: native-engine
+          cache-targets: false
+          cache-on-failure: true
+      - name: Check engine and service crates
+        run: cargo check --locked --workspace --exclude ace-app --all-targets --timings
+      # Release-profile metadata does not share build products with dev/test;
+      # validate it on main and on demand instead of repeating it on every PR.
+      - name: Check release service binaries
+        if: github.event_name != 'pull_request'
+        run: cargo check --release --locked -p ace-engine -p ace-watchdog --timings
+      - name: Test engine RPC, scheduling, and watchdog
+        shell: bash
+        run: |
+          cargo test --locked -p ace-update-security -p ace-watchdog-protocol -p ace-watchdog --bins --lib
+          cargo test --locked -p ace-engine --lib -- remoc_tests staging_settings_are_transient_and_database_reopens_normally manager::network::schedule::tests
+      - name: Preserve engine compilation timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-timings-engine-${{ matrix.os }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+  native-app:
+    name: Desktop app Rust checks (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     needs: frontend
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
       RUSTC_WRAPPER: sccache
@@ -74,16 +129,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential lld curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - name: Linux managed browser policy regression tests
-        if: runner.os == 'Linux'
-        run: |
-          bash -n installer/linux/install.sh
-          python3 -m unittest discover -s installer/linux/tests -p 'test_*.py' -v
       - uses: dtolnay/rust-toolchain@stable
       - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          shared-key: native-app
           cache-targets: false
           cache-on-failure: true
       - name: Reuse verified frontend assets
@@ -91,24 +142,13 @@ jobs:
         with:
           name: desktop-frontend-dist
           path: apps/ace-app/build
-      - name: Check entire Rust workspace
-        run: cargo check --locked --workspace --all-targets --timings
-      # Release-profile metadata does not share build products with dev/test;
-      # validate it on main and on demand instead of repeating it on every PR.
-      - name: Check release service binaries
-        if: github.event_name != 'pull_request'
-        run: cargo check --release --locked -p ace-engine -p ace-watchdog --timings
-      - name: Test engine RPC, scheduling, and watchdog
-        shell: bash
-        run: |
-          cargo test --locked -p ace-update-security -p ace-watchdog-protocol -p ace-watchdog --bins --lib
-          cargo test --locked -p ace-engine --lib -- remoc_tests staging_settings_are_transient_and_database_reopens_normally manager::network::schedule::tests
-
-      - name: Preserve Cargo compilation timings
+      - name: Check desktop app Rust crate
+        run: cargo check --locked -p ace-app --all-targets --timings
+      - name: Preserve app compilation timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: cargo-timings-${{ matrix.os }}
+          name: cargo-timings-app-${{ matrix.os }}
           path: target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 7
