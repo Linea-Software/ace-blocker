@@ -5,6 +5,8 @@
 //! connections are relayed through — either an HTTP `CONNECT` proxy or a
 //! SOCKS5 proxy (optionally authenticated).
 
+use base64::Engine;
+
 /// Upstream proxy transport type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyType {
@@ -27,6 +29,8 @@ pub struct ProxyConfig {
     pub(crate) port: u16,
     pub(crate) username: Option<String>,
     pub(crate) password: Option<String>,
+    /// Precomputed `Proxy-Authorization: Basic ...\r\n` header line for HTTP CONNECT.
+    pub(crate) proxy_auth_header: Option<String>,
     /// When `true`, the destination hostname (from the DNS-snoop cache) is sent
     /// to the proxy so it resolves DNS (`socks5h` / `CONNECT domain:port`).
     /// When `false`, the resolved IP literal is sent instead.
@@ -45,6 +49,7 @@ impl ProxyConfig {
             port,
             username: None,
             password: None,
+            proxy_auth_header: None,
             send_domain_to_proxy: true,
             preserve_http_destination: false,
         }
@@ -59,6 +64,7 @@ impl ProxyConfig {
             port,
             username: None,
             password: None,
+            proxy_auth_header: None,
             send_domain_to_proxy: true,
             preserve_http_destination: false,
         }
@@ -69,8 +75,13 @@ impl ProxyConfig {
     /// For HTTP this becomes a `Proxy-Authorization: Basic` header; for SOCKS5
     /// it enables the RFC 1929 username/password auth method.
     pub fn with_auth(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
-        self.username = Some(username.into());
-        self.password = Some(password.into());
+        let username = username.into();
+        let password = password.into();
+        let token =
+            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+        self.proxy_auth_header = Some(format!("Proxy-Authorization: Basic {token}\r\n"));
+        self.username = Some(username);
+        self.password = Some(password);
         self
     }
 

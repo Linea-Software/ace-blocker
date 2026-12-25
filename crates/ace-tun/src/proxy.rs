@@ -9,7 +9,6 @@ use std::io;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::debug;
@@ -84,10 +83,10 @@ async fn connect_via_proxy_inner(cfg: &ProxyConfig, dest: &Target) -> io::Result
 // ── HTTP CONNECT ──────────────────────────────────────────────────────
 
 async fn http_connect(stream: &mut TcpStream, cfg: &ProxyConfig, dest: &Target) -> io::Result<()> {
-    let request = build_http_connect_request(
+    let request = build_http_connect_request_with_header(
         &dest.host_string(),
         dest.port(),
-        cfg.username.as_deref().zip(cfg.password.as_deref()),
+        cfg.proxy_auth_header.as_deref(),
     );
     stream.write_all(&request).await?;
 
@@ -95,17 +94,21 @@ async fn http_connect(stream: &mut TcpStream, cfg: &ProxyConfig, dest: &Target) 
     // read() may return a partial response; loop to accumulate.
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 512];
-    loop {
-        let n = stream.read(&mut tmp).await?;
-        if n == 0 {
+    let header_end = loop {
+        let bytes_read = stream.read(&mut tmp).await?;
+        if bytes_read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "proxy closed during CONNECT",
             ));
         }
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.len() >= 4 && buf[buf.len() - 4..] == *b"\r\n\r\n" {
-            break;
+        let search_start = buf.len().saturating_sub(3);
+        buf.extend_from_slice(&tmp[..bytes_read]);
+        if let Some(rel_end) = buf[search_start..]
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+        {
+            break search_start + rel_end + 4;
         }
         if buf.len() > 65536 {
             return Err(io::Error::new(
@@ -113,8 +116,14 @@ async fn http_connect(stream: &mut TcpStream, cfg: &ProxyConfig, dest: &Target) 
                 "HTTP CONNECT response headers too large",
             ));
         }
+    };
+    if header_end < buf.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected trailing bytes after HTTP CONNECT response headers",
+        ));
     }
-    let status = parse_http_status(&buf).ok_or_else(|| {
+    let status = parse_http_status(&buf[..header_end]).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP CONNECT response")
     })?;
     debug!(target = ?dest, status, "HTTP CONNECT response received");
@@ -126,23 +135,38 @@ async fn http_connect(stream: &mut TcpStream, cfg: &ProxyConfig, dest: &Target) 
     Ok(())
 }
 
-/// Build a `CONNECT host:port HTTP/1.1` request, with optional Basic auth.
-pub(crate) fn build_http_connect_request(
+/// Build a `CONNECT host:port HTTP/1.1` request using an optional precomputed
+/// `Proxy-Authorization` header line (including trailing `\r\n`).
+fn build_http_connect_request_with_header(
     host: &str,
     port: u16,
-    auth: Option<(&str, &str)>,
+    auth_header: Option<&str>,
 ) -> Vec<u8> {
     let authority = match host.parse::<IpAddr>() {
         Ok(IpAddr::V6(_)) => format!("[{host}]:{port}"),
         _ => format!("{host}:{port}"),
     };
     let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-    if let Some((user, pass)) = auth {
-        let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
-        req.push_str(&format!("Proxy-Authorization: Basic {token}\r\n"));
+    if let Some(header) = auth_header {
+        req.push_str(header);
     }
     req.push_str("Proxy-Connection: keep-alive\r\n\r\n");
     req.into_bytes()
+}
+
+/// Build a `CONNECT host:port HTTP/1.1` request, with optional Basic auth.
+#[cfg(test)]
+pub(crate) fn build_http_connect_request(
+    host: &str,
+    port: u16,
+    auth: Option<(&str, &str)>,
+) -> Vec<u8> {
+    use base64::Engine;
+    let auth_header = auth.map(|(user, pass)| {
+        let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+        format!("Proxy-Authorization: Basic {token}\r\n")
+    });
+    build_http_connect_request_with_header(host, port, auth_header.as_deref())
 }
 
 /// Parse the numeric status code from an HTTP status line.
@@ -165,7 +189,7 @@ async fn socks5_connect(
     let use_auth = cfg.username.is_some();
 
     // Greeting.
-    stream.write_all(&build_socks5_greeting(use_auth)).await?;
+    stream.write_all(build_socks5_greeting(use_auth)).await?;
     let mut method = [0u8; 2];
     stream.read_exact(&mut method).await?;
     if method[0] != SOCKS5_VERSION {
@@ -201,11 +225,14 @@ async fn socks5_connect(
     read_socks5_reply(stream).await
 }
 
-fn build_socks5_greeting(use_auth: bool) -> Vec<u8> {
+const SOCKS5_GREETING_NO_AUTH: [u8; 3] = [SOCKS5_VERSION, 0x01, SOCKS5_AUTH_NONE];
+const SOCKS5_GREETING_AUTH: [u8; 4] = [SOCKS5_VERSION, 0x02, SOCKS5_AUTH_NONE, SOCKS5_AUTH_USERPASS];
+
+fn build_socks5_greeting(use_auth: bool) -> &'static [u8] {
     if use_auth {
-        vec![SOCKS5_VERSION, 0x02, SOCKS5_AUTH_NONE, SOCKS5_AUTH_USERPASS]
+        &SOCKS5_GREETING_AUTH
     } else {
-        vec![SOCKS5_VERSION, 0x01, SOCKS5_AUTH_NONE]
+        &SOCKS5_GREETING_NO_AUTH
     }
 }
 
@@ -320,8 +347,8 @@ mod tests {
 
     #[test]
     fn socks5_greeting_bytes() {
-        assert_eq!(build_socks5_greeting(false), vec![0x05, 0x01, 0x00]);
-        assert_eq!(build_socks5_greeting(true), vec![0x05, 0x02, 0x00, 0x02]);
+        assert_eq!(build_socks5_greeting(false), &[0x05, 0x01, 0x00]);
+        assert_eq!(build_socks5_greeting(true), &[0x05, 0x02, 0x00, 0x02]);
     }
 
     #[test]
@@ -511,6 +538,25 @@ mod tests {
             let cfg = ProxyConfig::http("127.0.0.1", port);
             let dest = Target::Ip(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)), 443);
             connect_via_proxy(&cfg, &dest).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn http_connect_rejects_trailing_bytes_after_headers() {
+            let port = mock_proxy(|mut socket| {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = socket.read(&mut buf).await.unwrap();
+                    socket
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\nextra")
+                        .await
+                        .unwrap();
+                })
+            })
+            .await;
+            let cfg = ProxyConfig::http("127.0.0.1", port);
+            let dest = Target::Ip(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)), 443);
+            let error = connect_via_proxy(&cfg, &dest).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         }
 
         // ── SOCKS5 mocks ──────────────────────────────────────────────

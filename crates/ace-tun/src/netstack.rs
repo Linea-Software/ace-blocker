@@ -34,6 +34,8 @@ use crate::state::{QuicPolicy, Shared};
 /// How long a UDP flow may sit idle before we release it.
 const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Larger copy buffer for bidirectional TCP relays to reduce syscall/poll overhead.
+const TCP_RELAY_BUFFER: usize = 64 * 1024;
 /// Largest datagram we will relay. Anything bigger is already beyond the
 /// tunnel MTU and would have been fragmented upstream.
 const UDP_BUFFER: usize = 65_535;
@@ -91,6 +93,11 @@ pub(crate) struct FlowFacts<'a> {
 ///    QUIC and those applications may not have a TCP fallback.
 /// 5. Otherwise the rule set decides, defaulting to direct.
 pub(crate) fn decide(shared: &Shared, facts: &FlowFacts<'_>) -> Decision {
+    let is_protected = matches_protected_list(&shared.protected_processes, facts.process_name);
+    decide_with_protected(shared, facts, is_protected)
+}
+
+fn decide_with_protected(shared: &Shared, facts: &FlowFacts<'_>, is_protected: bool) -> Decision {
     if facts.pid == Some(shared.current_pid) {
         // Our own upstream traffic reaches the internet only because
         // `dial::tcp` pins the socket to the physical NIC, bypassing our own
@@ -125,16 +132,12 @@ pub(crate) fn decide(shared: &Shared, facts: &FlowFacts<'_>) -> Decision {
     if facts.is_udp
         && facts.dest.port() == shared.quic_port
         && shared.quic_policy == QuicPolicy::Drop
-        && (facts.process_name.is_empty()
-            || shared
-                .protected_processes
-                .iter()
-                .any(|protected| process_names_match(protected, facts.process_name)))
+        && (facts.process_name.is_empty() || is_protected)
     {
         return Decision::Block;
     }
 
-    let m = shared.rules.evaluate(
+    let matched = shared.rules.evaluate(
         facts.process_name,
         facts.dest.ip(),
         facts.dest.port(),
@@ -142,10 +145,10 @@ pub(crate) fn decide(shared: &Shared, facts: &FlowFacts<'_>) -> Decision {
         facts.domain,
     );
 
-    match m.action {
+    match matched.action {
         RuleAction::Direct => Decision::Direct,
         RuleAction::Block => Decision::Block,
-        RuleAction::Proxy => Decision::Proxy(m.proxy_config_id),
+        RuleAction::Proxy => Decision::Proxy(matched.proxy_config_id),
     }
 }
 
@@ -238,12 +241,25 @@ fn allow_direct_udp_followup(packet: &[u8], is_dns: bool, guard: bool) -> bool {
     !is_quic_initial(packet) && !is_possible_quic_non_initial(packet)
 }
 
+#[cfg(test)]
 pub(crate) fn decide_udp_packet(
     shared: &Shared,
     facts: &FlowFacts<'_>,
     first_packet: &[u8],
 ) -> Decision {
-    let base = decide(shared, facts);
+    let is_protected = matches_protected_list(&shared.protected_processes, facts.process_name);
+    let is_initial = is_quic_initial(first_packet);
+    decide_udp_packet_with_flags(shared, facts, first_packet, is_protected, is_initial)
+}
+
+fn decide_udp_packet_with_flags(
+    shared: &Shared,
+    facts: &FlowFacts<'_>,
+    first_packet: &[u8],
+    is_protected: bool,
+    initial: bool,
+) -> Decision {
+    let base = decide_with_protected(shared, facts, is_protected);
     // Preserve loop guards, local/multicast routing and explicit Block rules.
     if !facts.is_udp
         || facts.pid == Some(shared.current_pid)
@@ -260,7 +276,6 @@ pub(crate) fn decide_udp_packet(
         return Decision::Block;
     }
 
-    let initial = is_quic_initial(first_packet);
     // The QUIC invariant fixed bit can also occur in a random DNS transaction
     // ID. Legitimate browser DNS must remain usable; all following datagrams
     // on a protected DNS flow are validated as DNS by the UDP relay.
@@ -283,11 +298,7 @@ pub(crate) fn decide_udp_packet(
     if facts.pid.is_none() || facts.process_name.is_empty() {
         return Decision::Block;
     }
-    if !shared
-        .protected_processes
-        .iter()
-        .any(|name| process_names_match(name, facts.process_name))
-    {
+    if !is_protected {
         return base;
     }
     // Only a fresh Initial can be safely forwarded to the local H3 listener.
@@ -322,9 +333,16 @@ fn is_group_address(ip: IpAddr) -> bool {
 }
 
 fn process_names_match(configured: &str, observed: &str) -> bool {
-    let configured = configured.strip_suffix(".exe").unwrap_or(configured);
-    let observed = observed.strip_suffix(".exe").unwrap_or(observed);
+    let configured = crate::rule::strip_exe_suffix(configured);
+    let observed = crate::rule::strip_exe_suffix(observed);
     configured.eq_ignore_ascii_case(observed)
+}
+
+fn matches_protected_list(protected_processes: &[String], process_name: &str) -> bool {
+    !process_name.is_empty()
+        && protected_processes
+            .iter()
+            .any(|protected| process_names_match(protected, process_name))
 }
 
 // A proxied flow may own a relay socket, the local proxy's accepted socket,
@@ -369,8 +387,15 @@ pub(crate) async fn run(
     let mut last_overload_log: Option<Instant> = None;
     tracing::info!(limit, "netstack concurrent flow limit");
     loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        while let Some(completed) = flows.try_join_next() {
+            if let Err(error) = completed {
+                tracing::warn!(%error, "relay task failed");
+            }
+        }
         let stream = tokio::select! {
-            biased;
             _ = shutdown.changed() => break,
             completed = flows.join_next(), if !flows.is_empty() => {
                 if let Some(Err(error)) = completed {
@@ -477,7 +502,9 @@ async fn handle_tcp(mut stream: ipstack::IpStackTcpStream, shared: &Shared) -> s
     let src = stream.local_addr();
     let dest = stream.peer_addr();
 
-    let (pid, process_name) = attribute(src, dest, false);
+    let (pid, process_name) = tokio::task::spawn_blocking(move || attribute(src, dest, false))
+        .await
+        .unwrap_or_else(|_| (None, String::new()));
     let domain = domain_for(shared, dest.ip());
     let facts = FlowFacts {
         dest,
@@ -522,8 +549,13 @@ async fn handle_tcp(mut stream: ipstack::IpStackTcpStream, shared: &Shared) -> s
                     return Err(error);
                 }
             };
-            let (client_to_upstream, upstream_to_client) =
-                tokio::io::copy_bidirectional(&mut stream, &mut upstream).await?;
+            let (client_to_upstream, upstream_to_client) = tokio::io::copy_bidirectional_with_sizes(
+                &mut stream,
+                &mut upstream,
+                TCP_RELAY_BUFFER,
+                TCP_RELAY_BUFFER,
+            )
+            .await?;
             tracing::debug!(
                 source = %src,
                 destination = %dest,
@@ -575,7 +607,13 @@ async fn handle_tcp(mut stream: ipstack::IpStackTcpStream, shared: &Shared) -> s
                         "proxy CONNECT established"
                     );
                     let (client_to_proxy, proxy_to_client) =
-                        tokio::io::copy_bidirectional(&mut stream, &mut upstream).await?;
+                        tokio::io::copy_bidirectional_with_sizes(
+                            &mut stream,
+                            &mut upstream,
+                            TCP_RELAY_BUFFER,
+                            TCP_RELAY_BUFFER,
+                        )
+                        .await?;
                     tracing::debug!(
                         source = %src,
                         destination = %dest,
@@ -621,8 +659,13 @@ async fn handle_udp(mut stream: ipstack::IpStackUdpStream, shared: &Shared) -> s
             Ok(result) => result?,
             Err(_) => return Ok(()),
         };
+    if first_len == 0 {
+        return Ok(());
+    }
 
-    let (pid, process_name) = attribute(src, dest, true);
+    let (pid, process_name) = tokio::task::spawn_blocking(move || attribute(src, dest, true))
+        .await
+        .unwrap_or_else(|_| (None, String::new()));
     let domain = domain_for(shared, dest.ip());
     let facts = FlowFacts {
         dest,
@@ -631,12 +674,20 @@ async fn handle_udp(mut stream: ipstack::IpStackUdpStream, shared: &Shared) -> s
         process_name: &process_name,
         domain: domain.as_deref(),
     };
-    let decision = decide_udp_packet(shared, &facts, &first_packet[..first_len]);
+    let is_protected = matches_protected_list(&shared.protected_processes, &process_name);
+    let is_initial = is_quic_initial(&first_packet[..first_len]);
+    let decision = decide_udp_packet_with_flags(
+        shared,
+        &facts,
+        &first_packet[..first_len],
+        is_protected,
+        is_initial,
+    );
     report(shared, &facts, decision);
 
     match decision {
         Decision::Block => {
-            if dest.port() == shared.quic_port || is_quic_initial(&first_packet[..first_len]) {
+            if dest.port() == shared.quic_port || is_initial {
                 shared.stats.quic_dropped.fetch_add(1, Ordering::Relaxed);
             } else if is_group_address(dest.ip()) {
                 shared.stats.group_dropped.fetch_add(1, Ordering::Relaxed);
@@ -651,7 +702,8 @@ async fn handle_udp(mut stream: ipstack::IpStackUdpStream, shared: &Shared) -> s
         Decision::Proxy(_) => unreachable!("UDP Proxy decisions must fail closed"),
     }
 
-    let socket = if decision == Decision::QuicProxy {
+    let must_reach_local_proxy = decision == Decision::QuicProxy;
+    let socket = if must_reach_local_proxy {
         // Do not use the physical-interface dialer for the local proxy, and
         // never retry this flow against its original destination.
         let addr = shared
@@ -671,66 +723,74 @@ async fn handle_udp(mut stream: ipstack::IpStackUdpStream, shared: &Shared) -> s
     } else {
         dial::udp(dest, &shared.iface()).await?
     };
-    let is_dns = dest.port() == 53 && decision != Decision::QuicProxy;
+    let is_dns = dest.port() == 53 && !must_reach_local_proxy;
     let guard_direct_udp = decision == Decision::Direct
         && !dest.ip().is_loopback()
         && shared.quic_policy != QuicPolicy::Allow
-        && (process_name.is_empty()
-            || shared
-                .protected_processes
-                .iter()
-                .any(|name| process_names_match(name, &process_name)));
+        && (process_name.is_empty() || is_protected);
     relay_udp_datagrams(
         stream,
         socket,
-        &first_packet[..first_len],
+        first_packet,
+        first_len,
         shared,
         is_dns,
         guard_direct_udp,
+        must_reach_local_proxy,
     )
     .await
 }
 
 /// Carry an already-decided UDP flow bidirectionally without opening any
 /// other egress socket. The first payload was consumed to classify QUIC, so
-/// forward it once, then relay subsequent datagrams and replies as usual.
+/// forward it once, then reuse its buffer for subsequent client datagrams.
+#[allow(clippy::too_many_arguments)]
 async fn relay_udp_datagrams(
     mut stream: ipstack::IpStackUdpStream,
     socket: tokio::net::UdpSocket,
-    first_packet: &[u8],
+    mut from_client: Vec<u8>,
+    first_len: usize,
     shared: &Shared,
     is_dns: bool,
     guard_direct_udp: bool,
+    must_reach_local_proxy: bool,
 ) -> std::io::Result<()> {
     let dest = stream.peer_addr();
     // A protected browser's direct flow must retain its original non-QUIC
     // protocol for its entire lifetime. Never use a single benign datagram
     // as permanent authorization to send QUIC to the origin.
-    if !allow_direct_udp_followup(first_packet, is_dns, guard_direct_udp) {
+    if !allow_direct_udp_followup(&from_client[..first_len], is_dns, guard_direct_udp) {
         return Ok(());
     }
     // A redirected browser packet must never fall back to the origin if the
     // local QUIC proxy becomes unavailable. Direct UDP retains the existing
     // best-effort first-datagram semantics.
-    let must_reach_local_proxy = socket.peer_addr()?.ip().is_loopback() && !dest.ip().is_loopback();
-    if let Err(error) = socket.send(first_packet).await {
+    if let Err(error) = socket.send(&from_client[..first_len]).await {
         shared.stats.udp_send_errors.fetch_add(1, Ordering::Relaxed);
         if must_reach_local_proxy {
             return Err(error);
         }
     }
 
-    let mut from_client = vec![0u8; UDP_BUFFER];
     let mut from_server = vec![0u8; UDP_BUFFER];
+    let idle_sleep = tokio::time::sleep(UDP_IDLE_TIMEOUT);
+    tokio::pin!(idle_sleep);
 
     loop {
         tokio::select! {
-            read = tokio::time::timeout(UDP_IDLE_TIMEOUT, stream.read(&mut from_client)) => {
+            _ = &mut idle_sleep => break,
+            read = stream.read(&mut from_client) => {
                 match read {
-                    Err(_) => break,                       // idle timeout
-                    Ok(Ok(0)) | Ok(Err(_)) => break,       // client closed
-                    Ok(Ok(n)) => {
-                        if !allow_direct_udp_followup(&from_client[..n], is_dns, guard_direct_udp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(bytes_read) => {
+                        idle_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                        if !allow_direct_udp_followup(
+                            &from_client[..bytes_read],
+                            is_dns,
+                            guard_direct_udp,
+                        ) {
                             if is_dns {
                                 shared.stats.blocked.fetch_add(1, Ordering::Relaxed);
                             } else {
@@ -746,28 +806,32 @@ async fn relay_udp_datagrams(
                         // connection. Windows returns WSAENOBUFS here whenever
                         // the socket's send queue is momentarily full, which is
                         // routine under load and entirely recoverable.
-                        if let Err(error) = socket.send(&from_client[..n]).await {
+                        if let Err(error) = socket.send(&from_client[..bytes_read]).await {
                             shared.stats.udp_send_errors.fetch_add(1, Ordering::Relaxed);
-                            tracing::debug!("dropping {n}-byte datagram to {dest}: {error}");
+                            tracing::debug!(
+                                "dropping {bytes_read}-byte datagram to {dest}: {error}"
+                            );
                         }
                     }
                 }
             }
-            recv = tokio::time::timeout(UDP_IDLE_TIMEOUT, socket.recv(&mut from_server)) => {
+            recv = socket.recv(&mut from_server) => {
                 match recv {
-                    Err(_) => break,
                     // A receive error means this socket is done; unlike a send
                     // there is nothing to retry, so end the flow.
-                    Ok(Err(_)) => break,
-                    Ok(Ok(n)) => {
+                    Err(_) => break,
+                    Ok(bytes_read) => {
+                        idle_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
                         if is_dns {
                             // Build the IP -> hostname map that lets proxied
                             // flows be CONNECTed by name and lets domain rules
                             // match. This replaces the packet-layer DNS snoop
                             // the WinDivert build did.
-                            shared.dns_cache.snoop_response(&from_server[..n]);
+                            shared.dns_cache.snoop_response(&from_server[..bytes_read]);
                         }
-                        if stream.write_all(&from_server[..n]).await.is_err() {
+                        if stream.write_all(&from_server[..bytes_read]).await.is_err() {
                             break;
                         }
                     }
@@ -875,10 +939,12 @@ mod tests {
             relay_udp_datagrams(
                 tun_flow,
                 relay_socket,
-                &first_read[..len],
+                first_read,
+                len,
                 &shared,
                 false,
                 false,
+                true,
             )
             .await
         });
@@ -1490,6 +1556,14 @@ mod tests {
     }
 
     /// Explicit process block rules remain transport-agnostic.
+    #[test]
+    fn process_names_match_strips_exe_case_insensitively_on_both_sides() {
+        assert!(process_names_match("Chrome.EXE", "chrome"));
+        assert!(process_names_match("chrome", "Chrome.EXE"));
+        assert!(process_names_match("BRAVE.EXE", "brave.exe"));
+        assert!(!process_names_match("chrome.exe", "firefox.exe"));
+    }
+
     #[test]
     fn explicit_process_block_rule_still_works() {
         let rules = [

@@ -11,12 +11,15 @@
 // the two differ so a single annotated target type cannot be given.
 #![allow(clippy::missing_transmute_annotations)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, NO_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, GetLastError, HANDLE, NO_ERROR,
+};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
     MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -26,9 +29,22 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::core::PWSTR;
+
+const FETCH_TABLE_MAX_RETRIES: usize = 4;
+const MAX_PROCESS_CACHE_ENTRIES: usize = 1024;
+
+#[derive(Clone)]
+struct CachedProcess {
+    creation_time: u64,
+    path: String,
+}
+
+static PROCESS_CACHE: LazyLock<Mutex<HashMap<u32, CachedProcess>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Convert an IP-Helper table `dwLocalPort` field (network byte order stored in
 /// the low 16 bits) to a host-order port. Equivalent to `ntohs((UINT16)field)`.
@@ -44,55 +60,76 @@ fn ipv4_table_key(ip: Ipv4Addr) -> u32 {
     u32::from_le_bytes(ip.octets())
 }
 
-/// Resolve the PID that owns the given local endpoint, or `None` if not found.
-pub fn resolve_pid(local_ip: IpAddr, local_port: u16, is_udp: bool) -> Option<u32> {
-    match local_ip {
-        IpAddr::V4(v4) => {
+/// Resolve the PID that owns the given flow endpoints, or `None` if not found.
+pub fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -> Option<u32> {
+    match local.ip() {
+        IpAddr::V4(local_v4) => {
             if is_udp {
-                resolve_pid_udp_v4(v4, local_port).or_else(|| resolve_pid_tcp_v4(v4, local_port))
+                resolve_pid_udp_v4(local_v4, local.port())
             } else {
-                resolve_pid_tcp_v4(v4, local_port)
+                let remote_v4 = match remote.ip() {
+                    IpAddr::V4(addr) => Some((addr, remote.port())),
+                    IpAddr::V6(_) => None,
+                };
+                resolve_pid_tcp_v4(local_v4, local.port(), remote_v4)
             }
         }
-        IpAddr::V6(v6) => {
+        IpAddr::V6(local_v6) => {
             if is_udp {
-                resolve_pid_udp_v6(v6, local_port).or_else(|| resolve_pid_tcp_v6(v6, local_port))
+                resolve_pid_udp_v6(local_v6, local.port())
             } else {
-                resolve_pid_tcp_v6(v6, local_port)
+                let remote_v6 = match remote.ip() {
+                    IpAddr::V6(addr) => Some((addr, remote.port())),
+                    IpAddr::V4(_) => None,
+                };
+                resolve_pid_tcp_v6(local_v6, local.port(), remote_v6)
             }
         }
     }
 }
 
-/// Fetch a variable-length IP-Helper owner-PID table into a byte buffer.
-///
-/// `fetch` is called twice: once with a null pointer to size the buffer and
-/// once to fill it. Returns the raw bytes on success.
+/// Fetch a variable-length IP-Helper owner-PID table into an aligned buffer,
+/// retrying with headroom when the table grows between sizing and fill.
 fn fetch_table<F>(family: u16, table_class: i32, mut fetch: F) -> Option<Vec<u64>>
 where
     F: FnMut(Option<*mut c_void>, *mut u32, u32, i32) -> u32,
 {
     let mut size: u32 = 0;
-    let rc = fetch(None, &mut size, family as u32, table_class);
-    if rc != ERROR_INSUFFICIENT_BUFFER.0 {
+    let initial_rc = fetch(None, &mut size, family as u32, table_class);
+    if initial_rc != ERROR_INSUFFICIENT_BUFFER.0 {
         return None;
     }
-    // IP-Helper rows contain 32/64-bit fields. A Vec<u8> has alignment 1
-    // and casting its pointer to a MIB table pointer would be unsound.
-    let mut buf = vec![0u64; (size as usize).div_ceil(std::mem::size_of::<u64>())];
-    let rc = fetch(
-        Some(buf.as_mut_ptr() as *mut c_void),
-        &mut size,
-        family as u32,
-        table_class,
-    );
-    if rc != NO_ERROR.0 {
-        return None;
+
+    for _attempt in 0..FETCH_TABLE_MAX_RETRIES {
+        let padded_bytes = (size as usize)
+            .saturating_add(size as usize / 8)
+            .saturating_add(1024);
+        // IP-Helper rows contain 32/64-bit fields. A Vec<u8> has alignment 1
+        // and casting its pointer to a MIB table pointer would be unsound.
+        let mut buf = vec![0u64; padded_bytes.div_ceil(std::mem::size_of::<u64>())];
+        let mut capacity = (buf.len() * std::mem::size_of::<u64>()) as u32;
+        let rc = fetch(
+            Some(buf.as_mut_ptr() as *mut c_void),
+            &mut capacity,
+            family as u32,
+            table_class,
+        );
+        if rc == NO_ERROR.0 {
+            return Some(buf);
+        }
+        if rc != ERROR_INSUFFICIENT_BUFFER.0 {
+            return None;
+        }
+        size = capacity;
     }
-    Some(buf)
+    None
 }
 
-fn resolve_pid_tcp_v4(ip: Ipv4Addr, port: u16) -> Option<u32> {
+fn resolve_pid_tcp_v4(
+    ip: Ipv4Addr,
+    port: u16,
+    remote: Option<(Ipv4Addr, u16)>,
+) -> Option<u32> {
     let buf = fetch_table(
         AF_INET.0,
         TCP_TABLE_OWNER_PID_ALL.0,
@@ -107,13 +144,29 @@ fn resolve_pid_tcp_v4(ip: Ipv4Addr, port: u16) -> Option<u32> {
             )
         },
     )?;
-    let key = ipv4_table_key(ip);
+    let local_key = ipv4_table_key(ip);
+    let remote_key = remote.map(|(addr, remote_port)| (ipv4_table_key(addr), remote_port));
     // SAFETY: buffer was filled by GetExtendedTcpTable with this exact layout.
     unsafe {
         let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
         let rows = std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize);
+        if let Some((expected_remote_addr, expected_remote_port)) = remote_key {
+            for row in rows {
+                if row.dwLocalAddr == local_key
+                    && table_port_to_host(row.dwLocalPort) == port
+                    && row.dwRemoteAddr == expected_remote_addr
+                    && table_port_to_host(row.dwRemotePort) == expected_remote_port
+                {
+                    return Some(row.dwOwningPid);
+                }
+            }
+        }
         for row in rows {
-            if row.dwLocalAddr == key && table_port_to_host(row.dwLocalPort) == port {
+            if row.dwLocalAddr == local_key
+                && table_port_to_host(row.dwLocalPort) == port
+                && row.dwRemoteAddr == 0
+                && row.dwRemotePort == 0
+            {
                 return Some(row.dwOwningPid);
             }
         }
@@ -156,7 +209,11 @@ fn resolve_pid_udp_v4(ip: Ipv4Addr, port: u16) -> Option<u32> {
     None
 }
 
-fn resolve_pid_tcp_v6(ip: Ipv6Addr, port: u16) -> Option<u32> {
+fn resolve_pid_tcp_v6(
+    ip: Ipv6Addr,
+    port: u16,
+    remote: Option<(Ipv6Addr, u16)>,
+) -> Option<u32> {
     let buf = fetch_table(
         AF_INET6.0,
         TCP_TABLE_OWNER_PID_ALL.0,
@@ -171,13 +228,30 @@ fn resolve_pid_tcp_v6(ip: Ipv6Addr, port: u16) -> Option<u32> {
             )
         },
     )?;
-    let octets = ip.octets();
+    let local_octets = ip.octets();
+    let any = [0u8; 16];
+    let remote_key = remote.map(|(addr, remote_port)| (addr.octets(), remote_port));
     // SAFETY: buffer was filled by GetExtendedTcpTable with this exact layout.
     unsafe {
         let table = &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID);
         let rows = std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize);
+        if let Some((expected_remote_addr, expected_remote_port)) = remote_key {
+            for row in rows {
+                if row.ucLocalAddr == local_octets
+                    && table_port_to_host(row.dwLocalPort) == port
+                    && row.ucRemoteAddr == expected_remote_addr
+                    && table_port_to_host(row.dwRemotePort) == expected_remote_port
+                {
+                    return Some(row.dwOwningPid);
+                }
+            }
+        }
         for row in rows {
-            if row.ucLocalAddr == octets && table_port_to_host(row.dwLocalPort) == port {
+            if row.ucLocalAddr == local_octets
+                && table_port_to_host(row.dwLocalPort) == port
+                && row.ucRemoteAddr == any
+                && row.dwRemotePort == 0
+            {
                 return Some(row.dwOwningPid);
             }
         }
@@ -206,10 +280,14 @@ fn resolve_pid_udp_v6(ip: Ipv6Addr, port: u16) -> Option<u32> {
     unsafe {
         let table = &*(buf.as_ptr() as *const MIB_UDP6TABLE_OWNER_PID);
         let rows = std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize);
+        // Exact match first, then unspecified (::) bound sockets.
         for row in rows {
-            if (row.ucLocalAddr == octets || row.ucLocalAddr == any)
-                && table_port_to_host(row.dwLocalPort) == port
-            {
+            if row.ucLocalAddr == octets && table_port_to_host(row.dwLocalPort) == port {
+                return Some(row.dwOwningPid);
+            }
+        }
+        for row in rows {
+            if row.ucLocalAddr == any && table_port_to_host(row.dwLocalPort) == port {
                 return Some(row.dwOwningPid);
             }
         }
@@ -217,7 +295,19 @@ fn resolve_pid_udp_v6(ip: Ipv6Addr, port: u16) -> Option<u32> {
     None
 }
 
-/// Resolve the full executable path for a PID and return it.
+fn process_creation_time(handle: HANDLE) -> Option<u64> {
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: `handle` is a valid process handle opened with
+    // `PROCESS_QUERY_LIMITED_INFORMATION` and all FILETIME pointers are live.
+    unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user).ok()? };
+    Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+/// Resolve the full executable path for a PID and return it, using a bounded
+/// cache keyed by `(pid, creation_time)` so PID reuse cannot return a stale path.
 pub fn process_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
@@ -225,6 +315,21 @@ pub fn process_path(pid: u32) -> Option<String> {
     // SAFETY: handle is checked and always closed before returning.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let creation_time = process_creation_time(handle);
+        if let Some(created_at) = creation_time {
+            let cache = PROCESS_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = cache.get(&pid)
+                && entry.creation_time == created_at
+            {
+                let cached_path = entry.path.clone();
+                drop(cache);
+                let _ = CloseHandle(handle);
+                return Some(cached_path);
+            }
+        }
+
         // The usual path fits in 512 UTF-16 units; don't allocate 64 KiB for
         // every new flow. Retry when Windows reports a longer executable path.
         let mut path = None;
@@ -246,6 +351,26 @@ pub fn process_path(pid: u32) -> Option<String> {
             }
         }
         let _ = CloseHandle(handle);
+
+        if let (Some(created_at), Some(resolved)) = (creation_time, path.as_ref()) {
+            let mut cache = PROCESS_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !cache.contains_key(&pid) && cache.len() >= MAX_PROCESS_CACHE_ENTRIES {
+                let evict_count = MAX_PROCESS_CACHE_ENTRIES / 10;
+                let stale_pids: Vec<u32> = cache.keys().take(evict_count).copied().collect();
+                for stale_pid in stale_pids {
+                    cache.remove(&stale_pid);
+                }
+            }
+            cache.insert(
+                pid,
+                CachedProcess {
+                    creation_time: created_at,
+                    path: resolved.clone(),
+                },
+            );
+        }
         path
     }
 }
@@ -463,11 +588,8 @@ mod tests {
             .expect("local_addr for TcpListener");
         let tcp_port = tcp_local.port();
 
-        let tcp_pid = resolve_pid(
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            tcp_port,
-            false, // TCP
-        );
+        let unspecified: SocketAddr = "0.0.0.0:0".parse().expect("static addr");
+        let tcp_pid = resolve_pid(tcp_local, unspecified, false);
         assert_eq!(
             tcp_pid,
             Some(own_pid),
@@ -480,11 +602,7 @@ mod tests {
         let udp_local = udp_socket.local_addr().expect("local_addr for UdpSocket");
         let udp_port = udp_local.port();
 
-        let udp_pid = resolve_pid(
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            udp_port,
-            true, // UDP
-        );
+        let udp_pid = resolve_pid(udp_local, unspecified, true);
         assert_eq!(
             udp_pid,
             Some(own_pid),

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 /// Default time-to-live for a cached hostname (matches ProxyBridge's
@@ -19,11 +19,34 @@ use std::time::{Duration, Instant};
 pub const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 /// Bound observations from long-running browsers and changing CDNs.
 const MAX_DNS_CACHE_IPS: usize = 8192;
+/// Maximum DNS hostname length per RFC 1035.
+const MAX_DNS_NAME_LEN: usize = 253;
+/// Maximum DNS label length per RFC 1035.
+const MAX_DNS_LABEL_LEN: usize = 63;
 
-/// Thread-safe cache mapping a resolved IP to every live hostname observed for it.
+#[derive(Debug, Clone)]
+enum DnsEntry {
+    Single {
+        host: Arc<str>,
+        expires_at: Instant,
+    },
+    Ambiguous {
+        expires_at: Instant,
+    },
+}
+
+impl DnsEntry {
+    fn expires_at(&self) -> Instant {
+        match self {
+            DnsEntry::Single { expires_at, .. } | DnsEntry::Ambiguous { expires_at } => *expires_at,
+        }
+    }
+}
+
+/// Thread-safe cache mapping a resolved IP to a single unambiguous live hostname.
 #[derive(Debug)]
 pub struct DnsCache {
-    entries: RwLock<HashMap<IpAddr, HashMap<String, Instant>>>,
+    entries: RwLock<HashMap<IpAddr, DnsEntry>>,
     ttl: Duration,
 }
 
@@ -47,24 +70,77 @@ impl DnsCache {
         if domain.is_empty() {
             return;
         }
+        let lower = domain.to_ascii_lowercase();
+        let host: Arc<str> = Arc::from(lower);
         if let Ok(mut map) = self.entries.write() {
-            if !map.contains_key(&ip) && map.len() >= MAX_DNS_CACHE_IPS {
-                let now = Instant::now();
-                map.retain(|_, candidates| {
-                    candidates.retain(|_, expiry| *expiry > now);
-                    !candidates.is_empty()
-                });
-                if map.len() >= MAX_DNS_CACHE_IPS {
-                    // DNS snooping is advisory; a missing host falls back to
-                    // inspecting an IP-literal CONNECT, not bypassing policy.
-                    if let Some(oldest) = map.keys().next().copied() {
-                        map.remove(&oldest);
-                    }
+            let now = Instant::now();
+            self.store_locked(&mut map, ip, &host, now);
+        }
+    }
+
+    fn store_locked(
+        &self,
+        map: &mut HashMap<IpAddr, DnsEntry>,
+        ip: IpAddr,
+        host: &Arc<str>,
+        now: Instant,
+    ) {
+        if !map.contains_key(&ip) && map.len() >= MAX_DNS_CACHE_IPS {
+            map.retain(|_, entry| entry.expires_at() > now);
+            let high_watermark = MAX_DNS_CACHE_IPS * 9 / 10;
+            if map.len() >= high_watermark {
+                // DNS snooping is advisory; evict a batch so we do not run an
+                // O(MAX_DNS_CACHE_IPS) retain scan on every subsequent insert.
+                let evict_count = (map.len() - high_watermark).max(MAX_DNS_CACHE_IPS / 10);
+                let keys_to_remove: Vec<IpAddr> = map.keys().take(evict_count).copied().collect();
+                for stale_ip in keys_to_remove {
+                    map.remove(&stale_ip);
                 }
             }
-            map.entry(ip)
-                .or_default()
-                .insert(domain.to_ascii_lowercase(), Instant::now() + self.ttl);
+        }
+        let new_expiry = now + self.ttl;
+        match map.get_mut(&ip) {
+            Some(DnsEntry::Single {
+                host: existing_host,
+                expires_at,
+            }) => {
+                if *expires_at <= now {
+                    *existing_host = Arc::clone(host);
+                    *expires_at = new_expiry;
+                } else if existing_host.as_ref() == host.as_ref() {
+                    *expires_at = new_expiry;
+                } else {
+                    let combined_expiry = (*expires_at).max(new_expiry);
+                    map.insert(
+                        ip,
+                        DnsEntry::Ambiguous {
+                            expires_at: combined_expiry,
+                        },
+                    );
+                }
+            }
+            Some(DnsEntry::Ambiguous { expires_at }) => {
+                if *expires_at <= now {
+                    map.insert(
+                        ip,
+                        DnsEntry::Single {
+                            host: Arc::clone(host),
+                            expires_at: new_expiry,
+                        },
+                    );
+                } else {
+                    *expires_at = (*expires_at).max(new_expiry);
+                }
+            }
+            None => {
+                map.insert(
+                    ip,
+                    DnsEntry::Single {
+                        host: Arc::clone(host),
+                        expires_at: new_expiry,
+                    },
+                );
+            }
         }
     }
 
@@ -74,37 +150,31 @@ impl DnsCache {
     /// ambiguous because multiple hostnames currently resolve to it.
     pub fn lookup(&self, ip: IpAddr) -> Option<String> {
         let map = self.entries.read().ok()?;
-        let candidates = map.get(&ip)?;
+        let entry = map.get(&ip)?;
         let now = Instant::now();
-        let mut live = candidates
-            .iter()
-            .filter(|(_, expires)| **expires > now)
-            .map(|(domain, _)| domain);
-        let domain = live.next()?;
-        if live.next().is_some() {
-            return None;
+        match entry {
+            DnsEntry::Single { host, expires_at } if *expires_at > now => {
+                Some(host.as_ref().to_string())
+            }
+            _ => None,
         }
-        Some(domain.clone())
     }
 
     /// Remove all expired entries. Callers may run this periodically.
     pub fn purge_expired(&self) {
         if let Ok(mut map) = self.entries.write() {
             let now = Instant::now();
-            map.retain(|_, candidates| {
-                candidates.retain(|_, expires| *expires > now);
-                !candidates.is_empty()
-            });
+            map.retain(|_, entry| entry.expires_at() > now);
         }
     }
 
-    /// Number of IPs with at least one live hostname candidate.
+    /// Number of IPs with a live entry.
     pub fn len(&self) -> usize {
         match self.entries.read() {
             Ok(map) => {
                 let now = Instant::now();
                 map.values()
-                    .filter(|candidates| candidates.values().any(|expires| *expires > now))
+                    .filter(|entry| entry.expires_at() > now)
                     .count()
             }
             Err(_) => 0,
@@ -117,10 +187,26 @@ impl DnsCache {
     }
 
     /// Parse a DNS response payload (starting at the DNS header) and store all
-    /// `A` / `AAAA` answers keyed by the first question's name.
+    /// `A` / `AAAA` answers keyed by the first question's name under a single write lock.
     pub fn snoop_response(&self, payload: &[u8]) {
-        for (ip, name) in parse_dns_answers(payload) {
-            self.store(ip, &name);
+        let answers = parse_dns_answers(payload);
+        if answers.is_empty() {
+            return;
+        }
+        let shared_host: Arc<str> = Arc::from(answers[0].1.to_ascii_lowercase());
+        if let Ok(mut map) = self.entries.write() {
+            let now = Instant::now();
+            for (ip, name) in answers {
+                if name.is_empty() {
+                    continue;
+                }
+                let host = if name.eq_ignore_ascii_case(shared_host.as_ref()) {
+                    Arc::clone(&shared_host)
+                } else {
+                    Arc::from(name.to_ascii_lowercase())
+                };
+                self.store_locked(&mut map, ip, &host, now);
+            }
         }
     }
 }
@@ -162,7 +248,7 @@ pub fn parse_dns_answers(payload: &[u8]) -> Vec<(IpAddr, String)> {
 
     // Skip remaining questions.
     for _ in 1..qdcount {
-        if offset >= payload.len() || parse_name(payload, &mut offset).is_none() {
+        if offset >= payload.len() || !skip_name(payload, &mut offset) {
             return out;
         }
         offset += 4;
@@ -176,7 +262,7 @@ pub fn parse_dns_answers(payload: &[u8]) -> Vec<(IpAddr, String)> {
         if offset >= payload.len() {
             break;
         }
-        if parse_name(payload, &mut offset).is_none() {
+        if !skip_name(payload, &mut offset) {
             break;
         }
         if offset + 10 > payload.len() {
@@ -211,6 +297,59 @@ pub fn parse_dns_answers(payload: &[u8]) -> Vec<(IpAddr, String)> {
     out
 }
 
+/// Advance `*offset` past a DNS name (with 0xC0 compression pointers) without
+/// allocating a `String`. Validates label flags, label length, and pointer loops.
+fn skip_name(msg: &[u8], offset: &mut usize) -> bool {
+    let mut pos = *offset;
+    let mut jumps = 0;
+    let mut jumped = false;
+    let mut jumped_end = 0usize;
+
+    loop {
+        let Some(&length_byte) = msg.get(pos) else {
+            return false;
+        };
+        if length_byte == 0 {
+            *offset = if jumped { jumped_end } else { pos + 1 };
+            return true;
+        }
+        let flag_bits = length_byte & 0xC0;
+        if flag_bits == 0xC0 {
+            let Some(&next_byte) = msg.get(pos + 1) else {
+                return false;
+            };
+            if !jumped {
+                jumped_end = pos + 2;
+            }
+            jumped = true;
+            pos = (((length_byte & 0x3F) as usize) << 8) | next_byte as usize;
+            jumps += 1;
+            if jumps > 10 {
+                return false;
+            }
+            continue;
+        }
+        if flag_bits != 0 {
+            return false;
+        }
+        let label_len = length_byte as usize;
+        if label_len > MAX_DNS_LABEL_LEN {
+            return false;
+        }
+        pos += 1;
+        if pos + label_len > msg.len() {
+            return false;
+        }
+        pos += label_len;
+    }
+}
+
+/// Returns whether a byte is permitted inside a DNS hostname label used in
+/// HTTP `CONNECT` requests (blocks CRLF, whitespace, colons, and control bytes).
+fn is_valid_hostname_label_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+}
+
 /// Parse a DNS name (with 0xC0 compression pointers) starting at `*offset`.
 /// Advances `*offset` past the name in the current record on success.
 fn parse_name(msg: &[u8], offset: &mut usize) -> Option<String> {
@@ -221,39 +360,52 @@ fn parse_name(msg: &[u8], offset: &mut usize) -> Option<String> {
     let mut jumped_end = 0usize;
 
     loop {
-        let b = *msg.get(pos)?;
-        if b == 0 {
-            if !jumped {
-                *offset = pos + 1;
-            } else {
-                *offset = jumped_end;
-            }
+        let length_byte = *msg.get(pos)?;
+        if length_byte == 0 {
+            *offset = if jumped { jumped_end } else { pos + 1 };
             return Some(out);
         }
-        if b & 0xC0 == 0xC0 {
-            let b2 = *msg.get(pos + 1)?;
+        let flag_bits = length_byte & 0xC0;
+        if flag_bits == 0xC0 {
+            let next_byte = *msg.get(pos + 1)?;
             if !jumped {
                 jumped_end = pos + 2;
             }
             jumped = true;
-            pos = (((b & 0x3F) as usize) << 8) | b2 as usize;
+            pos = (((length_byte & 0x3F) as usize) << 8) | next_byte as usize;
             jumps += 1;
             if jumps > 10 {
                 return None; // pointer loop guard
             }
             continue;
         }
-        let label_len = b as usize;
+        if flag_bits != 0 {
+            return None; // reject reserved label flags (0x40, 0x80)
+        }
+        let label_len = length_byte as usize;
+        if label_len > MAX_DNS_LABEL_LEN {
+            return None;
+        }
         pos += 1;
-        if pos + label_len > msg.len() {
+        let label_end = pos.checked_add(label_len)?;
+        let label_bytes = msg.get(pos..label_end)?;
+        if !label_bytes
+            .iter()
+            .copied()
+            .all(is_valid_hostname_label_byte)
+        {
+            return None;
+        }
+        let projected_len = out.len() + usize::from(!out.is_empty()) + label_len;
+        if projected_len > MAX_DNS_NAME_LEN {
             return None;
         }
         if !out.is_empty() {
             out.push('.');
         }
-        let label = std::str::from_utf8(&msg[pos..pos + label_len]).ok()?;
+        let label = std::str::from_utf8(label_bytes).ok()?;
         out.push_str(label);
-        pos += label_len;
+        pos = label_end;
     }
 }
 
@@ -267,7 +419,62 @@ mod tests {
         for value in 0..=(MAX_DNS_CACHE_IPS as u32) {
             cache.store(IpAddr::V4(Ipv4Addr::from(value)), "example.com");
         }
-        assert_eq!(cache.len(), MAX_DNS_CACHE_IPS);
+        assert!(cache.len() <= MAX_DNS_CACHE_IPS);
+        assert!(cache.len() >= MAX_DNS_CACHE_IPS * 8 / 10);
+    }
+
+    #[test]
+    fn parse_name_rejects_reserved_flags_oversized_names_and_injection_chars() {
+        // Reserved label flag 0x40.
+        let reserved = [0x40u8, b'a', 0];
+        let mut offset = 0;
+        assert!(parse_name(&reserved, &mut offset).is_none());
+
+        // Reserved label flag 0x80.
+        let reserved_two = [0x80u8, b'a', 0];
+        let mut offset = 0;
+        assert!(parse_name(&reserved_two, &mut offset).is_none());
+
+        // CRLF / header injection attempt inside a label.
+        let injected_label = b"evil\r\nX-Injected:1";
+        let mut injected = vec![injected_label.len() as u8];
+        injected.extend_from_slice(injected_label);
+        injected.extend_from_slice(&[3, b'c', b'o', b'm', 0]);
+        let mut offset = 0;
+        assert!(parse_name(&injected, &mut offset).is_none());
+
+        // Space or colon inside a label.
+        for bad_label in [&b"bad host"[..], &b"evil:443"[..], &b"a/b"[..]] {
+            let mut packet = vec![bad_label.len() as u8];
+            packet.extend_from_slice(bad_label);
+            packet.push(0);
+            let mut offset = 0;
+            assert!(parse_name(&packet, &mut offset).is_none());
+        }
+
+        // Total hostname > 253 bytes (5 labels of 50 bytes + 4 dots = 254 bytes).
+        let mut too_long = Vec::new();
+        for _ in 0..5 {
+            too_long.push(50u8);
+            too_long.extend_from_slice(&[b'a'; 50]);
+        }
+        too_long.push(0);
+        let mut offset = 0;
+        assert!(parse_name(&too_long, &mut offset).is_none());
+
+        // Valid RFC-1035 / underscore label.
+        let mut valid = Vec::new();
+        for label in ["_dmarc", "example-1", "com"] {
+            valid.push(label.len() as u8);
+            valid.extend_from_slice(label.as_bytes());
+        }
+        valid.push(0);
+        let mut offset = 0;
+        assert_eq!(
+            parse_name(&valid, &mut offset).as_deref(),
+            Some("_dmarc.example-1.com")
+        );
+        assert_eq!(offset, valid.len());
     }
 
     /// Build a minimal DNS response for `host` -> one A record `ip`.

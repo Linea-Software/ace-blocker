@@ -14,6 +14,7 @@
 //!   matches everything.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::ops::RangeInclusive;
 
 use regex::Regex;
 
@@ -143,16 +144,37 @@ impl Rule {
     }
 
     fn compile(&self) -> CompiledRule {
+        let hosts_all = is_match_all(&self.hosts);
+        let ports_all = is_match_all(&self.ports);
+        let domains_all = is_match_all(&self.domains);
+        let except_matchers = self.except_hosts.as_deref().and_then(|list| {
+            let trimmed = list.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed == "*" || trimmed.eq_ignore_ascii_case("ANY") {
+                Some(vec![IpMatcher::Wildcard])
+            } else {
+                Some(compile_ip_list(list))
+            }
+        });
         CompiledRule {
             process_matchers: compile_process_list(&self.process_names),
             process_wildcard: is_match_all(&self.process_names),
-            hosts: self.hosts.clone(),
-            hosts_all: is_match_all(&self.hosts),
-            ports: self.ports.clone(),
-            ports_all: is_match_all(&self.ports),
+            host_matchers: if hosts_all {
+                Vec::new()
+            } else {
+                compile_ip_list(&self.hosts)
+            },
+            hosts_all,
+            port_ranges: if ports_all {
+                Vec::new()
+            } else {
+                compile_port_list(&self.ports)
+            },
+            ports_all,
             domain_matchers: compile_glob_list(&self.domains),
-            domains_all: is_match_all(&self.domains),
-            except_hosts: self.except_hosts.clone(),
+            domains_all,
+            except_matchers,
             protocol: self.protocol,
             action: self.action,
             proxy_config_id: self.proxy_config_id,
@@ -224,7 +246,7 @@ impl RuleSet {
                 let filtered = !rule.hosts_all
                     || !rule.ports_all
                     || !rule.domains_all
-                    || rule.except_hosts.is_some();
+                    || rule.except_matchers.is_some();
                 if filtered {
                     if rule.matches_target(dest, dest_port, domain) {
                         return rule.as_match();
@@ -255,16 +277,69 @@ impl RuleSet {
 }
 
 #[derive(Debug)]
+enum ProcessMatcher {
+    Exact(String),
+    Glob(Regex),
+}
+
+impl ProcessMatcher {
+    fn is_match(&self, name: &str) -> bool {
+        match self {
+            ProcessMatcher::Exact(literal) => literal.eq_ignore_ascii_case(name),
+            ProcessMatcher::Glob(regex) => regex.is_match(name),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum IpMatcher {
+    Wildcard,
+    V4Range(u32, u32),
+    V4Octets([Option<u8>; 4]),
+    V6Cidr { network_bits: u128, mask: u128 },
+    V6Range(u128, u128),
+    V6Exact(Ipv6Addr),
+}
+
+impl IpMatcher {
+    fn matches(&self, ip: IpAddr) -> bool {
+        match (self, ip) {
+            (IpMatcher::Wildcard, _) => true,
+            (IpMatcher::V4Range(start, end), IpAddr::V4(v4)) => {
+                let value = u32::from(v4);
+                value >= *start && value <= *end
+            }
+            (IpMatcher::V4Octets(pattern), IpAddr::V4(v4)) => {
+                let octets = v4.octets();
+                pattern
+                    .iter()
+                    .zip(octets.iter())
+                    .all(|(expected, actual)| expected.is_none_or(|value| value == *actual))
+            }
+            (IpMatcher::V6Cidr { network_bits, mask }, IpAddr::V6(v6)) => {
+                (u128::from(v6) & *mask) == *network_bits
+            }
+            (IpMatcher::V6Range(start, end), IpAddr::V6(v6)) => {
+                let value = u128::from(v6);
+                value >= *start && value <= *end
+            }
+            (IpMatcher::V6Exact(expected), IpAddr::V6(v6)) => *expected == v6,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct CompiledRule {
-    process_matchers: Vec<Regex>,
+    process_matchers: Vec<ProcessMatcher>,
     process_wildcard: bool,
-    hosts: String,
+    host_matchers: Vec<IpMatcher>,
     hosts_all: bool,
-    ports: String,
+    port_ranges: Vec<RangeInclusive<u16>>,
     ports_all: bool,
     domain_matchers: Vec<Regex>,
     domains_all: bool,
-    except_hosts: Option<String>,
+    except_matchers: Option<Vec<IpMatcher>>,
     protocol: RuleProtocol,
     action: RuleAction,
     proxy_config_id: u32,
@@ -286,17 +361,23 @@ impl CompiledRule {
         // run against whatever the platform resolves (`chrome` on Linux);
         // compare both sides without the `.exe` suffix.
         let name = strip_exe_suffix(process_name);
-        self.process_matchers.iter().any(|m| m.is_match(name))
+        self.process_matchers
+            .iter()
+            .any(|matcher| matcher.is_match(name))
     }
 
     fn matches_target(&self, dest: IpAddr, dest_port: u16, domain: Option<&str>) -> bool {
-        if let Some(except) = &self.except_hosts
-            && match_ip_list(except, dest)
+        if let Some(except_matchers) = &self.except_matchers
+            && except_matchers.iter().any(|matcher| matcher.matches(dest))
         {
             return false;
         }
-        (self.hosts_all || match_ip_list(&self.hosts, dest))
-            && (self.ports_all || match_port_list(&self.ports, dest_port))
+        (self.hosts_all
+            || self
+                .host_matchers
+                .iter()
+                .any(|matcher| matcher.matches(dest)))
+            && (self.ports_all || self.port_ranges.iter().any(|range| range.contains(&dest_port)))
             && (self.domains_all || self.matches_domain(domain))
     }
 
@@ -335,25 +416,33 @@ fn compile_glob_list(list: &str) -> Vec<Regex> {
 /// on Linux the same processes resolve as `chrome`, `brave`. Normalizing both
 /// sides (see [`CompiledRule::matches_process`]) keeps those rule strings
 /// unchanged on every platform.
-fn compile_process_list(list: &str) -> Vec<Regex> {
+fn compile_process_list(list: &str) -> Vec<ProcessMatcher> {
     if is_match_all(list) {
         return Vec::new();
     }
     split_list(list)
         .map(strip_exe_suffix)
-        .filter_map(compile_glob)
+        .filter_map(|token| {
+            if token.contains(['*', '?']) {
+                compile_glob(token).map(ProcessMatcher::Glob)
+            } else {
+                Some(ProcessMatcher::Exact(token.to_string()))
+            }
+        })
         .collect()
 }
 
 /// Strip a trailing `.exe` (case-insensitively) from a process name or rule
 /// token. Globs keep their special characters: `chrome*` is untouched, while
 /// `chrome.exe` becomes `chrome`.
-fn strip_exe_suffix(token: &str) -> &str {
-    const SUFFIX: &str = ".exe";
-    if token.len() >= SUFFIX.len()
-        && token[token.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+pub(crate) fn strip_exe_suffix(token: &str) -> &str {
+    const SUFFIX: &[u8] = b".exe";
+    let bytes = token.as_bytes();
+    if bytes.len() >= SUFFIX.len()
+        && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
     {
-        &token[..token.len() - SUFFIX.len()]
+        // Safe: ASCII `.exe` bytes cannot split a multi-byte UTF-8 character.
+        &token[..bytes.len() - SUFFIX.len()]
     } else {
         token
     }
@@ -376,59 +465,100 @@ fn compile_glob(glob: &str) -> Option<Regex> {
 
 // ── IP / port matching ────────────────────────────────────────────────
 
-fn match_ip_list(list: &str, ip: IpAddr) -> bool {
-    if is_match_all(list) {
-        return true;
-    }
-    split_list(list).any(|tok| match_ip_pattern(tok, ip))
+fn compile_ip_list(list: &str) -> Vec<IpMatcher> {
+    split_list(list).filter_map(compile_ip_pattern).collect()
 }
 
-fn match_ip_pattern(pattern: &str, ip: IpAddr) -> bool {
+fn compile_ip_pattern(pattern: &str) -> Option<IpMatcher> {
     if pattern == "*" {
-        return true;
+        return Some(IpMatcher::Wildcard);
     }
-    match ip {
-        IpAddr::V4(v4) => match_ipv4_pattern(pattern, v4),
-        IpAddr::V6(v6) => match_ipv6_pattern(pattern, v6),
+    if pattern.contains(':') {
+        return compile_ipv6_pattern(pattern);
+    }
+    compile_ipv4_pattern(pattern)
+}
+
+fn compile_ipv4_pattern(pattern: &str) -> Option<IpMatcher> {
+    if let Some((start, end)) = pattern.split_once('-') {
+        let start_ip = start.trim().parse::<Ipv4Addr>().ok()?;
+        let end_ip = end.trim().parse::<Ipv4Addr>().ok()?;
+        return Some(IpMatcher::V4Range(u32::from(start_ip), u32::from(end_ip)));
+    }
+    let octets = parse_ipv4_octet_pattern(pattern)?;
+    Some(IpMatcher::V4Octets(octets))
+}
+
+fn parse_ipv4_octet_pattern(pattern: &str) -> Option<[Option<u8>; 4]> {
+    let mut parts = pattern.split('.');
+    let mut parsed = [None; 4];
+    for slot in &mut parsed {
+        let part = parts.next()?;
+        *slot = if part == "*" {
+            None
+        } else {
+            Some(part.parse::<u8>().ok()?)
+        };
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn compile_ipv6_pattern(pattern: &str) -> Option<IpMatcher> {
+    if let Some((net, prefix)) = pattern.split_once('/') {
+        let network = net.trim().parse::<Ipv6Addr>().ok()?;
+        let prefix_len = prefix.trim().parse::<u32>().ok()?;
+        if prefix_len > 128 {
+            return None;
+        }
+        let mask = if prefix_len == 0 {
+            0
+        } else {
+            u128::MAX << (128 - prefix_len)
+        };
+        return Some(IpMatcher::V6Cidr {
+            network_bits: u128::from(network) & mask,
+            mask,
+        });
+    }
+    if let Some((start, end)) = pattern.split_once('-') {
+        let start_ip = start.trim().parse::<Ipv6Addr>().ok()?;
+        let end_ip = end.trim().parse::<Ipv6Addr>().ok()?;
+        return Some(IpMatcher::V6Range(u128::from(start_ip), u128::from(end_ip)));
+    }
+    pattern.trim().parse::<Ipv6Addr>().ok().map(IpMatcher::V6Exact)
+}
+
+fn compile_port_list(list: &str) -> Vec<RangeInclusive<u16>> {
+    split_list(list).filter_map(compile_port_pattern).collect()
+}
+
+fn compile_port_pattern(pattern: &str) -> Option<RangeInclusive<u16>> {
+    if pattern == "*" {
+        return Some(0..=u16::MAX);
+    }
+    if let Some((start, end)) = pattern.split_once('-') {
+        let start_port = start.trim().parse::<u16>().ok()?;
+        let end_port = end.trim().parse::<u16>().ok()?;
+        Some(start_port..=end_port)
+    } else {
+        let port = pattern.trim().parse::<u16>().ok()?;
+        Some(port..=port)
     }
 }
 
+#[cfg(test)]
 fn match_ipv4_pattern(pattern: &str, ip: Ipv4Addr) -> bool {
     // IPv6-looking patterns never match IPv4.
     if pattern.contains(':') {
         return false;
     }
-    let octets = ip.octets();
-
-    // Range: "a.b.c.d-e.f.g.h"
-    if let Some((start, end)) = pattern.split_once('-') {
-        if let (Ok(start_ip), Ok(end_ip)) = (
-            start.trim().parse::<Ipv4Addr>(),
-            end.trim().parse::<Ipv4Addr>(),
-        ) {
-            let v = u32::from(ip);
-            return v >= u32::from(start_ip) && v <= u32::from(end_ip);
-        }
-        return false;
-    }
-
-    // Octet wildcard: "192.168.*.*"
-    let parts: Vec<&str> = pattern.split('.').collect();
-    if parts.len() != 4 {
-        return false;
-    }
-    for (part, octet) in parts.iter().zip(octets.iter()) {
-        if *part == "*" {
-            continue;
-        }
-        match part.parse::<u8>() {
-            Ok(v) if v == *octet => {}
-            _ => return false,
-        }
-    }
-    true
+    compile_ipv4_pattern(pattern).is_some_and(|matcher| matcher.matches(IpAddr::V4(ip)))
 }
 
+#[cfg(test)]
 fn match_ipv6_pattern(pattern: &str, ip: Ipv6Addr) -> bool {
     if pattern == "*" {
         return true;
@@ -437,69 +567,22 @@ fn match_ipv6_pattern(pattern: &str, ip: Ipv6Addr) -> bool {
     if !pattern.contains(':') {
         return false;
     }
-
-    // CIDR: "2001:db8::/32"
-    if let Some((net, prefix)) = pattern.split_once('/') {
-        let (Ok(network), Ok(prefix_len)) =
-            (net.trim().parse::<Ipv6Addr>(), prefix.trim().parse::<u32>())
-        else {
-            return false;
-        };
-        if prefix_len > 128 {
-            return false;
-        }
-        let net_bits = u128::from(network);
-        let ip_bits = u128::from(ip);
-        if prefix_len == 0 {
-            return true;
-        }
-        let mask = u128::MAX << (128 - prefix_len);
-        return (net_bits & mask) == (ip_bits & mask);
-    }
-
-    // Range: "2001:db8::1-2001:db8::ff"
-    if let Some((start, end)) = pattern.split_once('-') {
-        if let (Ok(start_ip), Ok(end_ip)) = (
-            start.trim().parse::<Ipv6Addr>(),
-            end.trim().parse::<Ipv6Addr>(),
-        ) {
-            let v = u128::from(ip);
-            return v >= u128::from(start_ip) && v <= u128::from(end_ip);
-        }
-        return false;
-    }
-
-    // Exact.
-    pattern
-        .trim()
-        .parse::<Ipv6Addr>()
-        .map(|a| a == ip)
-        .unwrap_or(false)
+    compile_ipv6_pattern(pattern).is_some_and(|matcher| matcher.matches(IpAddr::V6(ip)))
 }
 
+#[cfg(test)]
 fn match_port_list(list: &str, port: u16) -> bool {
     if is_match_all(list) {
         return true;
     }
-    split_list(list).any(|tok| match_port_pattern(tok, port))
+    compile_port_list(list)
+        .iter()
+        .any(|range| range.contains(&port))
 }
 
+#[cfg(test)]
 fn match_port_pattern(pattern: &str, port: u16) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if let Some((start, end)) = pattern.split_once('-') {
-        match (start.trim().parse::<u16>(), end.trim().parse::<u16>()) {
-            (Ok(start_port), Ok(end_port)) => port >= start_port && port <= end_port,
-            _ => false,
-        }
-    } else {
-        pattern
-            .trim()
-            .parse::<u16>()
-            .map(|p| p == port)
-            .unwrap_or(false)
-    }
+    compile_port_pattern(pattern).is_some_and(|range| range.contains(&port))
 }
 
 #[cfg(test)]
@@ -813,6 +896,8 @@ mod tests {
         assert_eq!(strip_exe_suffix("*.exe"), "*");
         assert_eq!(strip_exe_suffix("a?.exe"), "a?");
         assert_eq!(strip_exe_suffix(""), "");
+        assert_eq!(strip_exe_suffix("アプリ.EXE"), "アプリ");
+        assert_eq!(strip_exe_suffix("a🦀"), "a🦀");
     }
 
     #[test]

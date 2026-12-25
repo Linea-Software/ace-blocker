@@ -105,6 +105,7 @@ fn best_route_index(dest: IpAddr) -> Option<u32> {
 
     let mut receive = receive_buffer();
     loop {
+        receive.clear();
         let received = netlink.socket.recv(&mut receive, 0).ok()?;
         let message = match NetlinkMessage::<RouteNetlinkMessage>::deserialize(&receive[..received])
         {
@@ -441,6 +442,7 @@ impl Netlink {
     fn wait_for_ack(&mut self, sequence: u32) -> io::Result<()> {
         let mut receive = receive_buffer();
         loop {
+            receive.clear();
             let received = self.socket.recv(&mut receive, 0)?;
             let message = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&receive[..received])
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;

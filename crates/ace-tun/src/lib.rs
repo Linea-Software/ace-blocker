@@ -132,6 +132,8 @@ fn ipstack_config() -> IpStackConfig {
     config.mtu_unchecked(TUN_MTU);
     let mut tcp_config = TcpConfig::default();
     tcp_config.timeout = Duration::from_secs(TCP_SESSION_TIMEOUT_SECS);
+    tcp_config.max_unacked_bytes = u16::MAX as u32;
+    tcp_config.read_buffer_size = u16::MAX as usize;
     config.with_tcp_config(tcp_config);
     config
 }
@@ -311,6 +313,7 @@ impl TunRedirectBuilder {
         Ok(TunRedirect {
             shared,
             ipv6: self.ipv6,
+            lifecycle: tokio::sync::Mutex::new(()),
             running: Mutex::new(None),
         })
     }
@@ -320,6 +323,9 @@ impl TunRedirectBuilder {
 pub struct TunRedirect {
     shared: Arc<Shared>,
     ipv6: bool,
+    /// Serializes async `start`/`stop` transitions so `shared.running` and
+    /// `self.running` can never drift out of sync under concurrent calls.
+    lifecycle: tokio::sync::Mutex<()>,
     running: Mutex<Option<RunState>>,
 }
 
@@ -368,6 +374,7 @@ impl TunRedirect {
     /// process is not elevated, leaving the machine's networking untouched.
     /// Must be called from within a Tokio runtime.
     pub async fn start(&self) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
         if self
             .shared
             .running
@@ -470,6 +477,7 @@ impl TunRedirect {
     /// Stop intercepting: remove the routes, delete the adapter, and release
     /// every resource. Subsequent calls return [`Error::NotRunning`].
     pub async fn stop(&self) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
         let state = {
             let mut guard = self.running.lock().expect("running lock poisoned");
             guard.take().ok_or(Error::NotRunning)?
@@ -701,6 +709,13 @@ mod tests {
             config.tcp_config.timeout > Duration::from_secs(60),
             "long-lived browser connections must outlive ipstack's 60s default"
         );
+    }
+
+    #[test]
+    fn tcp_buffer_config_uses_full_u16_window() {
+        let config = ipstack_config();
+        assert_eq!(config.tcp_config.max_unacked_bytes, u16::MAX as u32);
+        assert_eq!(config.tcp_config.read_buffer_size, u16::MAX as usize);
     }
 
     #[test]

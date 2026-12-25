@@ -35,6 +35,12 @@ use std::time::{Duration, Instant};
 /// How long endpoint→PID results are trusted before re-querying.
 const CACHE_TTL: Duration = Duration::from_millis(250);
 
+/// Maximum number of cached endpoint→PID entries.
+const MAX_ENDPOINT_CACHE_ENTRIES: usize = 4096;
+
+/// Retries for `sysctlbyname` when the table grows between sizing and fetch.
+const PCBLIST_RETRY_ATTEMPTS: usize = 4;
+
 /// `INP_IPV6` from `<netinet/in_pcb.h>`: set in `inp_vflag` for v6 sockets.
 const INP_IPV6: u8 = 0x2;
 
@@ -154,8 +160,8 @@ pub(crate) fn is_privileged() -> bool {
 pub(crate) fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -> Option<u32> {
     let now = Instant::now();
     let key = EndpointKey {
-        ip: local.ip(),
-        port: local.port(),
+        local,
+        remote,
         is_udp,
     };
 
@@ -177,6 +183,21 @@ pub(crate) fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -
         let mut cache = CACHE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !cache.endpoints.contains_key(&key)
+            && cache.endpoints.len() >= MAX_ENDPOINT_CACHE_ENTRIES
+        {
+            cache
+                .endpoints
+                .retain(|_, (_, cached_at)| now.duration_since(*cached_at) < CACHE_TTL);
+            if cache.endpoints.len() >= MAX_ENDPOINT_CACHE_ENTRIES {
+                let evict_count = MAX_ENDPOINT_CACHE_ENTRIES / 10;
+                let stale_keys: Vec<EndpointKey> =
+                    cache.endpoints.keys().take(evict_count).copied().collect();
+                for stale_key in stale_keys {
+                    cache.endpoints.remove(&stale_key);
+                }
+            }
+        }
         cache.endpoints.insert(key, (pid, now));
         Some(pid)
     } else {
@@ -184,10 +205,39 @@ pub(crate) fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -
     }
 }
 
-/// Resolve the executable *file name* for a PID, e.g. `chrome` — the
-/// kernel's short process name (`pbi_comm`), which never carries a `.exe`
-/// suffix; rule matching normalises both sides (see `crate::rule`).
+/// Resolve the executable *file name* for a PID, e.g. `google-chrome`.
+/// Prefers the full `proc_pidpath` basename (avoiding the 15-byte truncation
+/// of `pbsi_comm`) and falls back to `pbsi_comm` when the path is unavailable.
 pub(crate) fn process_name(pid: u32) -> Option<String> {
+    if let Some(name) = process_name_from_pidpath(pid) {
+        return Some(name);
+    }
+    process_name_from_shortinfo(pid)
+}
+
+fn process_name_from_pidpath(pid: u32) -> Option<String> {
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buffer` is valid writable memory of `buffer.len()` bytes.
+    let written = unsafe {
+        libc::proc_pidpath(
+            pid as libc::pid_t,
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
+            buffer.len() as u32,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    let path_bytes = &buffer[..written as usize];
+    let path_str = std::str::from_utf8(path_bytes).ok()?;
+    let basename = std::path::Path::new(path_str)
+        .file_name()?
+        .to_str()?
+        .trim();
+    (!basename.is_empty()).then(|| basename.to_string())
+}
+
+fn process_name_from_shortinfo(pid: u32) -> Option<String> {
     // SAFETY: `info` is a live, correctly-sized buffer; proc_pidinfo fills
     // it when the process exists and returns its length on success.
     let mut info = unsafe { std::mem::zeroed::<libc::proc_bsdshortinfo>() };
@@ -220,11 +270,8 @@ pub(crate) fn process_name(pid: u32) -> Option<String> {
     }
 }
 
-/// Fetch one `pcblist_n` table, sized by the kernel first.
-///
-/// The size-then-fetch dance exists because the table grows between the two
-/// calls; `sysctlbyname` truncates to the buffer we give it, which is fine —
-/// a slightly stale snapshot is exactly what the per-endpoint cache absorbs.
+/// Fetch one `pcblist_n` table, sized by the kernel first and retried on
+/// `ENOMEM` when the table grows between sizing and fetch.
 fn pcblist_table(is_udp: bool) -> Option<Vec<u8>> {
     let name = if is_udp {
         "net.inet.udp.pcblist_n"
@@ -233,39 +280,48 @@ fn pcblist_table(is_udp: bool) -> Option<Vec<u8>> {
     };
     let name = CString::new(name).ok()?;
 
-    // SAFETY: `name` is live; NULL oldp with a zeroed length queries the size.
-    let mut length: libc::size_t = 0;
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            std::ptr::null_mut(),
-            &mut length,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 || length == 0 {
-        // ENOENT on macOS < 10.15: fail open (no attribution).
-        return None;
-    }
+    for _attempt in 0..PCBLIST_RETRY_ATTEMPTS {
+        // SAFETY: `name` is live; NULL oldp with a zeroed length queries the size.
+        let mut length: libc::size_t = 0;
+        let rc = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || length == 0 {
+            // ENOENT on macOS < 10.15: fail open (no attribution).
+            return None;
+        }
 
-    let mut table = vec![0u8; length];
-    // SAFETY: `table` is a live buffer of `length` bytes; the kernel copies
-    // at most that many and reports the actual size in `length`.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            table.as_mut_ptr() as *mut libc::c_void,
-            &mut length,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return None;
+        let capacity = length
+            .saturating_add(length / 8)
+            .saturating_add(1024);
+        let mut table = vec![0u8; capacity];
+        let mut actual_length = capacity;
+        // SAFETY: `table` is a live buffer of `actual_length` bytes; the kernel copies
+        // at most that many and reports the actual size in `actual_length`.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                table.as_mut_ptr() as *mut libc::c_void,
+                &mut actual_length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            table.truncate(actual_length);
+            return Some(table);
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOMEM) {
+            return None;
+        }
     }
-    table.truncate(length);
-    Some(table)
+    None
 }
 
 /// A candidate match: the owning PID and how specifically the record matched.
@@ -366,9 +422,9 @@ fn score_record(
         && foreign_port == remote.port()
     {
         3
-    } else if !local_addr.is_unspecified() && local_addr == local.ip() {
+    } else if !connected && !local_addr.is_unspecified() && local_addr == local.ip() {
         2
-    } else if local_addr.is_unspecified() {
+    } else if !connected && local_addr.is_unspecified() {
         1
     } else {
         return None;
@@ -417,11 +473,11 @@ fn read_i32_le(record: &[u8], offset: usize) -> Option<i32> {
     Some(i32::from_le_bytes(bytes))
 }
 
-/// Cache key: the flow's local endpoint.
+/// Cache key: the flow's full endpoint tuple.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct EndpointKey {
-    ip: IpAddr,
-    port: u16,
+    local: SocketAddr,
+    remote: SocketAddr,
     is_udp: bool,
 }
 

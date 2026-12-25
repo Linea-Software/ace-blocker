@@ -15,7 +15,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wfp::{
     ActionType, AppIdConditionBuilder, FilterBuilder, FilterEngine, FilterEngineBuilder,
@@ -37,6 +37,7 @@ const SUBLAYER_WEIGHT: u16 = 0xf000;
 const PERMIT_WEIGHT: u64 = 100;
 const BLOCK_WEIGHT: u64 = 10;
 const PROCESS_REFRESH_INTERVAL: Duration = Duration::from_millis(750);
+const INSTALL_PATH_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) struct WfpGuard {
     stop_tx: Option<mpsc::Sender<()>>,
@@ -118,12 +119,14 @@ fn guard_worker(
     };
 
     let mut protected_paths = HashSet::new();
+    let mut last_install_scan: Option<Instant> = None;
     if let Err(error) = refresh_protected_paths(
         &mut engine,
         tun_luid,
         ipv6,
         &protected_names,
         &mut protected_paths,
+        &mut last_install_scan,
     ) {
         let _ = ready_tx.send(Err(copy_error(&error)));
         return Err(error);
@@ -143,6 +146,7 @@ fn guard_worker(
             ipv6,
             &protected_names,
             &mut protected_paths,
+            &mut last_install_scan,
         ) {
             tracing::warn!("could not refresh protected WFP applications: {error}");
         }
@@ -168,8 +172,16 @@ fn refresh_protected_paths(
     ipv6: bool,
     protected_names: &HashSet<String>,
     protected_paths: &mut HashSet<PathBuf>,
+    last_install_scan: &mut Option<Instant>,
 ) -> io::Result<()> {
-    let mut candidates = known_install_paths(protected_names);
+    let mut candidates = if last_install_scan
+        .is_none_or(|scanned_at| scanned_at.elapsed() >= INSTALL_PATH_REFRESH_INTERVAL)
+    {
+        *last_install_scan = Some(Instant::now());
+        known_install_paths(protected_names)
+    } else {
+        Vec::new()
+    };
     candidates.extend(process::running_process_paths(protected_names));
     candidates.sort();
     candidates.dedup();

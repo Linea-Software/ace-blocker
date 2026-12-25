@@ -23,8 +23,10 @@
 //! WinTun destroys the adapter when the creating process's handle closes.
 //! That is what makes hard-kill safe rather than merely unlikely to hurt.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{ERROR_OBJECT_ALREADY_EXISTS, NO_ERROR, WIN32_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -121,8 +123,37 @@ pub(crate) struct NonTunnelRoute {
     pub(crate) source: IpAddr,
 }
 
+/// Cached interface index for ACE's active WinTun adapter (0 = uncached).
+static TUNNEL_INTERFACE_INDEX: AtomicU32 = AtomicU32::new(0);
+
+/// Cache the active WinTun interface index so hot-path route lookups skip
+/// `ConvertInterfaceAliasToLuid` / `ConvertInterfaceLuidToIndex`.
+pub(crate) fn cache_tunnel_luid(luid: &NET_LUID_LH) {
+    let mut index = 0u32;
+    // SAFETY: `luid` is live and `index` is a valid output buffer.
+    let code = unsafe { ConvertInterfaceLuidToIndex(luid, &mut index) };
+    if code == NO_ERROR && index != 0 {
+        TUNNEL_INTERFACE_INDEX.store(index, Ordering::Release);
+    }
+}
+
+/// Clear the cached WinTun interface index during teardown.
+pub(crate) fn clear_tunnel_interface_index() {
+    TUNNEL_INTERFACE_INDEX.store(0, Ordering::Release);
+}
+
+fn tunnel_interface_index() -> Option<u32> {
+    let cached = TUNNEL_INTERFACE_INDEX.load(Ordering::Acquire);
+    if cached != 0 {
+        return Some(cached);
+    }
+    let resolved = interface_index_by_alias(super::adapter::ADAPTER_NAME)?;
+    TUNNEL_INTERFACE_INDEX.store(resolved, Ordering::Release);
+    Some(resolved)
+}
+
 pub(crate) fn best_non_tunnel_route(dest: IpAddr) -> Option<NonTunnelRoute> {
-    let tunnel_index = interface_index_by_alias(super::adapter::ADAPTER_NAME)?;
+    let tunnel_index = tunnel_interface_index()?;
     let interface_index = best_route_index_excluding(dest, tunnel_index)?;
 
     let destination = sockaddr_inet(dest);
@@ -152,7 +183,8 @@ pub(crate) fn best_non_tunnel_route(dest: IpAddr) -> Option<NonTunnelRoute> {
 }
 
 pub(crate) fn best_non_tunnel_route_index(dest: IpAddr) -> Option<u32> {
-    best_non_tunnel_route(dest).map(|route| route.interface_index)
+    let tunnel_index = tunnel_interface_index()?;
+    best_route_index_excluding(dest, tunnel_index)
 }
 
 fn interface_index_by_alias(alias: &str) -> Option<u32> {
@@ -188,6 +220,7 @@ fn best_route_index_excluding(dest: IpAddr, excluded_index: u32) -> Option<u32> 
         let rows =
             std::slice::from_raw_parts(table_ref.Table.as_ptr(), table_ref.NumEntries as usize);
 
+        let mut interface_metrics: HashMap<u64, Option<u32>> = HashMap::new();
         let mut best: Option<(u8, u64, u32)> = None;
         for row in rows {
             if row.InterfaceIndex == excluded_index || row.Loopback {
@@ -201,16 +234,24 @@ fn best_route_index_excluding(dest: IpAddr, excluded_index: u32) -> Option<u32> 
                 continue;
             }
 
-            let mut interface = MIB_IPINTERFACE_ROW {
-                Family: family,
-                InterfaceLuid: row.InterfaceLuid,
-                ..Default::default()
-            };
-            if GetIpInterfaceEntry(&mut interface) != NO_ERROR || !interface.Connected {
+            let luid_value = row.InterfaceLuid.Value;
+            let Some(interface_metric) = *interface_metrics.entry(luid_value).or_insert_with(|| {
+                let mut interface = MIB_IPINTERFACE_ROW {
+                    Family: family,
+                    InterfaceLuid: row.InterfaceLuid,
+                    ..Default::default()
+                };
+                let status = unsafe { GetIpInterfaceEntry(&mut interface) };
+                if status == NO_ERROR && interface.Connected {
+                    Some(interface.Metric)
+                } else {
+                    None
+                }
+            }) else {
                 continue;
-            }
+            };
 
-            let metric = u64::from(row.Metric) + u64::from(interface.Metric);
+            let metric = u64::from(row.Metric) + u64::from(interface_metric);
             if best.is_none_or(|(best_prefix, best_metric, _)| {
                 prefix_len > best_prefix || (prefix_len == best_prefix && metric < best_metric)
             }) {

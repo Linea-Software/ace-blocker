@@ -8,16 +8,20 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::windows::io::AsRawSocket;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ipstack::IpStackUnknownTransport;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use tokio::sync::Semaphore;
 
 const ICMP_V4: u8 = 1;
 const ICMP_V6: u8 = 58;
 const ICMP_HEADER_LEN: usize = 8;
 const ECHO_TIMEOUT: Duration = Duration::from_secs(3);
 const RECEIVE_BUFFER: usize = 65_535;
+const MAX_CONCURRENT_ICMP_RELAYS: usize = 16;
+
+static ICMP_RELAY_PERMITS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ICMP_RELAYS);
 
 /// Relay an ICMP echo request. Returns `Ok(false)` for non-echo/unsupported
 /// unknown transports so the caller can keep its ordinary drop behavior.
@@ -26,6 +30,10 @@ pub(crate) async fn relay_echo(packet: IpStackUnknownTransport) -> io::Result<bo
     if !is_echo_request(protocol, packet.payload()) {
         return Ok(false);
     }
+    let Ok(_permit) = ICMP_RELAY_PERMITS.try_acquire() else {
+        tracing::debug!("ICMP relay concurrency limit reached; dropping echo request");
+        return Ok(true);
+    };
 
     let client_source = packet.src_addr();
     let destination = packet.dst_addr();
@@ -80,8 +88,17 @@ fn exchange_echo(
     }
 
     let request_identity = &request[4..8];
+    let deadline = Instant::now() + ECHO_TIMEOUT;
     let mut buffer = vec![MaybeUninit::<u8>::uninit(); RECEIVE_BUFFER];
     loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Ok(None);
+        };
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        socket.set_read_timeout(Some(remaining))?;
+
         let (received, peer) = match socket.recv_from(&mut buffer) {
             Ok(result) => result,
             Err(error)
@@ -101,7 +118,7 @@ fn exchange_echo(
 
         // SAFETY: recv_from initialized exactly the first `received` bytes.
         let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), received) };
-        let Some(icmp) = received_icmp_payload(bytes) else {
+        let Some(icmp) = received_icmp_payload(protocol, bytes) else {
             continue;
         };
         if !is_matching_echo_reply(protocol, request_identity, icmp) {
@@ -201,45 +218,51 @@ fn build_client_reply(
     Ok(reply)
 }
 
-fn received_icmp_payload(bytes: &[u8]) -> Option<&[u8]> {
+fn received_icmp_payload(protocol: u8, bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() < ICMP_HEADER_LEN {
         return None;
     }
-    match bytes[0] >> 4 {
-        4 => {
-            let header_len = usize::from(bytes[0] & 0x0f) * 4;
-            (header_len >= 20 && bytes.len() >= header_len + ICMP_HEADER_LEN)
-                .then_some(&bytes[header_len..])
-        }
-        6 => (bytes.len() >= 40 + ICMP_HEADER_LEN).then_some(&bytes[40..]),
-        _ => Some(bytes),
+    if protocol == ICMP_V4 && bytes[0] >> 4 == 4 {
+        let header_len = usize::from(bytes[0] & 0x0f) * 4;
+        return (header_len >= 20 && bytes.len() >= header_len + ICMP_HEADER_LEN)
+            .then_some(&bytes[header_len..]);
+    }
+    // Raw IPv6 ICMP sockets on Windows deliver the ICMPv6 payload directly
+    // without an outer 40-byte IPv6 header.
+    Some(bytes)
+}
+
+fn checksum_accumulate(sum: &mut u32, bytes: &[u8]) {
+    let mut chunks = bytes.chunks_exact(2);
+    for chunk in &mut chunks {
+        *sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    }
+    if let Some(&last_byte) = chunks.remainder().first() {
+        *sum += u32::from(u16::from_be_bytes([last_byte, 0]));
     }
 }
 
-fn internet_checksum(bytes: &[u8]) -> u16 {
-    let mut sum = 0u32;
-    for chunk in bytes.chunks(2) {
-        let word = if chunk.len() == 2 {
-            u16::from_be_bytes([chunk[0], chunk[1]])
-        } else {
-            u16::from_be_bytes([chunk[0], 0])
-        };
-        sum += u32::from(word);
-    }
+fn finish_checksum(mut sum: u32) -> u16 {
     while sum > 0xffff {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     !(sum as u16)
 }
 
+fn internet_checksum(bytes: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    checksum_accumulate(&mut sum, bytes);
+    finish_checksum(sum)
+}
+
 fn icmpv6_checksum(source: Ipv6Addr, destination: Ipv6Addr, payload: &[u8]) -> u16 {
-    let mut pseudo = Vec::with_capacity(40 + payload.len());
-    pseudo.extend_from_slice(&source.octets());
-    pseudo.extend_from_slice(&destination.octets());
-    pseudo.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    pseudo.extend_from_slice(&[0, 0, 0, ICMP_V6]);
-    pseudo.extend_from_slice(payload);
-    internet_checksum(&pseudo)
+    let mut sum = 0u32;
+    checksum_accumulate(&mut sum, &source.octets());
+    checksum_accumulate(&mut sum, &destination.octets());
+    checksum_accumulate(&mut sum, &(payload.len() as u32).to_be_bytes());
+    checksum_accumulate(&mut sum, &[0, 0, 0, ICMP_V6]);
+    checksum_accumulate(&mut sum, payload);
+    finish_checksum(sum)
 }
 
 #[cfg(test)]
@@ -290,8 +313,17 @@ mod tests {
         packet[0] = 0x45;
         packet.extend_from_slice(&[0, 0, 0, 0, 0x12, 0x34, 0, 1]);
         assert_eq!(
-            received_icmp_payload(&packet).unwrap(),
+            received_icmp_payload(ICMP_V4, &packet).unwrap(),
             &[0, 0, 0, 0, 0x12, 0x34, 0, 1]
+        );
+    }
+
+    #[test]
+    fn does_not_strip_header_for_icmpv6_payload() {
+        let icmpv6_reply = [0x60u8, 0, 0, 0, 0x12, 0x34, 0, 1];
+        assert_eq!(
+            received_icmp_payload(ICMP_V6, &icmpv6_reply).unwrap(),
+            &icmpv6_reply
         );
     }
 }

@@ -37,8 +37,14 @@ use netlink_sys::protocols::NETLINK_SOCK_DIAG;
 /// How long endpoint→PID results are trusted before re-querying.
 const CACHE_TTL: Duration = Duration::from_millis(250);
 
+/// How long the `/proc` inode→PID snapshot is trusted before rescanning.
+const INODE_CACHE_TTL: Duration = Duration::from_secs(2);
+
+/// Maximum number of cached endpoint→PID entries.
+const MAX_ENDPOINT_CACHE_ENTRIES: usize = 4096;
+
 /// How long to wait for a sock_diag reply before giving up.
-const NETLINK_TIMEOUT: Duration = Duration::from_secs(2);
+const NETLINK_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Netlink messages cannot exceed a page-based limit; 64 KiB is the largest
 /// size any response we handle can produce.
@@ -116,16 +122,16 @@ pub(crate) fn is_privileged() -> bool {
 pub(crate) fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -> Option<u32> {
     let now = Instant::now();
     let key = EndpointKey {
-        ip: local.ip(),
-        port: local.port(),
+        local,
+        remote,
         is_udp,
     };
 
     {
-        let cache = CACHE
+        let endpoints = ENDPOINTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((pid, cached_at)) = cache.endpoints.get(&key)
+        if let Some((pid, cached_at)) = endpoints.get(&key)
             && now.duration_since(*cached_at) < CACHE_TTL
         {
             return Some(*pid);
@@ -137,10 +143,21 @@ pub(crate) fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -
     let pid = inode_to_pid(inode);
 
     if let Some(pid) = pid {
-        let mut cache = CACHE
+        let mut endpoints = ENDPOINTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.endpoints.insert(key, (pid, now));
+        if !endpoints.contains_key(&key) && endpoints.len() >= MAX_ENDPOINT_CACHE_ENTRIES {
+            endpoints.retain(|_, (_, cached_at)| now.duration_since(*cached_at) < CACHE_TTL);
+            if endpoints.len() >= MAX_ENDPOINT_CACHE_ENTRIES {
+                let evict_count = MAX_ENDPOINT_CACHE_ENTRIES / 10;
+                let stale_keys: Vec<EndpointKey> =
+                    endpoints.keys().take(evict_count).copied().collect();
+                for stale_key in stale_keys {
+                    endpoints.remove(&stale_key);
+                }
+            }
+        }
+        endpoints.insert(key, (pid, now));
         Some(pid)
     } else {
         None
@@ -169,8 +186,11 @@ pub(crate) fn process_name(pid: u32) -> Option<String> {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         });
+    if let Some(name) = choose_process_name("", executable.as_deref()) {
+        return Some(name);
+    }
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    choose_process_name(comm.trim(), executable.as_deref())
+    choose_process_name(comm.trim(), None)
 }
 
 /// Ask the kernel for the socket inode behind the flow's endpoints.
@@ -334,14 +354,20 @@ fn match_proc_socket(
     let mut ambiguous = false;
     for line in table.lines().skip(1) {
         let line = line.ok()?;
-        let fields: Vec<_> = line.split_whitespace().take(10).collect();
-        if fields.len() != 10 {
+        let mut fields = line.split_whitespace();
+        let _slot = fields.next();
+        let (Some(local_field), Some(peer_field), Some(state_field)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
             continue;
-        }
+        };
+        let Some(inode_field) = fields.nth(5) else {
+            continue;
+        };
         let (Some(bound), Some(peer), Ok(inode)) = (
-            parse_proc_endpoint(fields[1]),
-            parse_proc_endpoint(fields[2]),
-            fields[9].parse::<u64>(),
+            parse_proc_endpoint(local_field),
+            parse_proc_endpoint(peer_field),
+            inode_field.parse::<u64>(),
         ) else {
             continue;
         };
@@ -358,7 +384,7 @@ fn match_proc_socket(
         let unconnected = peer.ip().is_unspecified() && peer.port() == 0;
         let peer_rank = if !unconnected && peer == remote {
             4
-        } else if unconnected && (is_udp || fields[3] == "0A") {
+        } else if unconnected && (is_udp || state_field == "0A") {
             0
         } else {
             continue;
@@ -415,6 +441,7 @@ fn query_one(family: u8, protocol: u8, socket_id: SocketId) -> Option<u64> {
 
     let mut receive = receive_buffer();
     loop {
+        receive.clear();
         let received = socket.recv(&mut receive, 0).ok()?;
         let parsed = NetlinkMessage::<SockDiagMessage>::deserialize(&receive[..received]).ok()?;
         if parsed.header.sequence_number != message.header.sequence_number {
@@ -445,21 +472,23 @@ fn inode_of(response: Box<InetResponse>) -> Option<u64> {
 /// moment, so a miss-and-rescan always terminates correctly — the cache only
 /// ever makes the common case cheaper, never less accurate.
 fn inode_to_pid(inode: u64) -> Option<u32> {
-    let mut cache = CACHE
+    let now = Instant::now();
+    let mut cache = INODES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(pid) = cache
-        .inodes
-        .as_ref()
-        .and_then(|map| map.get(&inode).copied())
+    if let Some(inode_cache) = cache.as_ref()
+        && now.duration_since(inode_cache.scanned_at) < INODE_CACHE_TTL
+        && let Some(&pid) = inode_cache.map.get(&inode)
     {
         return Some(pid);
     }
-    cache.inodes = Some(scan_socket_inodes());
-    cache
-        .inodes
-        .as_ref()
-        .and_then(|map| map.get(&inode).copied())
+    let map = scan_socket_inodes();
+    let pid = map.get(&inode).copied();
+    *cache = Some(InodeCache {
+        map,
+        scanned_at: Instant::now(),
+    });
+    pid
 }
 
 /// Build a socket-inode → PID map by walking every process's fd table.
@@ -533,25 +562,24 @@ fn set_receive_timeout(socket: &Socket, duration: Duration) -> io::Result<()> {
     Ok(())
 }
 
-/// Cache key: the local endpoint of a flow.
+/// Cache key: the full endpoint tuple of a flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EndpointKey {
-    ip: IpAddr,
-    port: u16,
+    local: SocketAddr,
+    remote: SocketAddr,
     is_udp: bool,
 }
 
-/// Caches for attribution results.
-#[derive(Default)]
-struct ProcessCache {
-    /// Endpoint → (PID, when it was resolved). TTL'd so repeated lookups of a
-    /// live flow never touch the kernel twice.
-    endpoints: HashMap<EndpointKey, (u32, Instant)>,
-    /// Socket inode → PID map from the last `/proc` walk. Rebuilt on miss.
-    inodes: Option<HashMap<u64, u32>>,
+/// TTL'd socket inode → PID snapshot from the last `/proc` walk.
+struct InodeCache {
+    map: HashMap<u64, u32>,
+    scanned_at: Instant,
 }
 
-static CACHE: LazyLock<Mutex<ProcessCache>> = LazyLock::new(|| Mutex::new(ProcessCache::default()));
+/// Separate locks so slow `/proc` inode walks never block endpoint cache hits.
+static ENDPOINTS: LazyLock<Mutex<HashMap<EndpointKey, (u32, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static INODES: LazyLock<Mutex<Option<InodeCache>>> = LazyLock::new(|| Mutex::new(None));
 
 #[cfg(test)]
 mod tests {

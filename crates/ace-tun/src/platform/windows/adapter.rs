@@ -70,6 +70,7 @@ impl TunAdapter {
             })?;
 
         let luid = to_windows_luid(adapter.get_luid());
+        netcfg::cache_tunnel_luid(&luid);
 
         adapter
             .set_mtu(TUN_MTU as usize)
@@ -157,6 +158,7 @@ impl AdapterHandle for TunAdapter {
                 tracing::debug!("route removal returned {error} (already gone?)");
             }
         }
+        netcfg::clear_tunnel_interface_index();
     }
 }
 
@@ -206,7 +208,9 @@ fn load_wintun() -> Result<Wintun> {
                             LOAD_RETRY_ATTEMPTS
                         );
                         last_error = Some(error);
-                        std::thread::sleep(LOAD_RETRY_DELAY);
+                        if attempt < LOAD_RETRY_ATTEMPTS {
+                            std::thread::sleep(LOAD_RETRY_DELAY);
+                        }
                     }
                 }
             }

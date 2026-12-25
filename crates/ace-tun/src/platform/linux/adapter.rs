@@ -266,10 +266,13 @@ fn open_device() -> Result<(OwnedFd, u32)> {
     // persistent interface. Without IFF_VNET_HDR we must clear it, or reads
     // return GSO aggregates as oversized single packets. No-op on a fresh
     // device; failure is logged, not fatal.
-    // SAFETY: passing the address of a zero int; TUNSETOFFLOAD copies it.
-    let zero = 0;
-    unsafe {
-        libc::ioctl(fd.as_raw_fd(), TUNSETOFFLOAD, &zero as *const libc::c_int);
+    // SAFETY: TUNSETOFFLOAD takes the offload bitmask by value as an unsigned long.
+    let offload_rc = unsafe { libc::ioctl(fd.as_raw_fd(), TUNSETOFFLOAD, 0 as libc::c_ulong) };
+    if offload_rc < 0 {
+        tracing::debug!(
+            error = %io::Error::last_os_error(),
+            "TUNSETOFFLOAD(0) failed (non-fatal)"
+        );
     }
 
     // The device must be nonblocking for the async wrapper.

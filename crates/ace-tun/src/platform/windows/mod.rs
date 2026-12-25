@@ -50,8 +50,8 @@ impl Backend for WindowsBackend {
 }
 
 impl ProcessTable for WindowsProcessTable {
-    fn resolve_pid(local: SocketAddr, _remote: SocketAddr, is_udp: bool) -> Option<u32> {
-        process::resolve_pid(local.ip(), local.port(), is_udp)
+    fn resolve_pid(local: SocketAddr, remote: SocketAddr, is_udp: bool) -> Option<u32> {
+        process::resolve_pid(local, remote, is_udp)
     }
 
     fn process_name(pid: u32) -> Option<String> {

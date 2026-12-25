@@ -45,15 +45,16 @@ const V6_PROBE: Ipv6Addr = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8
 const IN6_IFF_NODAD: libc::c_int = 0x0020;
 
 /// BSD ioctl numbers pack direction (2 bits) | size (14 bits) | type (8 bits)
-/// | number (8 bits). `_IOW` sets direction 1, `_IOWR` direction 3; the
-/// struct sizes are: `ifreq` 32, `ifaliasreq` 64, `in6_ifaliasreq` 128; the
-/// type character for interface ioctls is `'i'` (0x69). The values below are
-/// pinned by tests so a transcription error cannot silently break addressing.
-const SIOCAIFADDR: libc::c_ulong = 0x4040_691a; // _IOW('i', 26, ifaliasreq)
-const SIOCAIFADDR_IN6: libc::c_ulong = 0x4080_691a; // _IOW('i', 26, in6_ifaliasreq)
-const SIOCSIFMTU: libc::c_ulong = 0x4020_6934; // _IOW('i', 52, ifreq)
+/// | number (8 bits). `_IOW` sets direction 2 (`IOC_IN`, `0x8000_0000`),
+/// `_IOWR` direction 3 (`0xc000_0000`); the struct sizes are: `ifreq` 32,
+/// `ifaliasreq` 64, `in6_ifaliasreq` 128; the type character for interface
+/// ioctls is `'i'` (0x69). The values below are pinned by tests so a
+/// transcription error cannot silently break addressing.
+const SIOCAIFADDR: libc::c_ulong = 0x8040_691a; // _IOW('i', 26, ifaliasreq)
+const SIOCAIFADDR_IN6: libc::c_ulong = 0x8080_691a; // _IOW('i', 26, in6_ifaliasreq)
+const SIOCSIFMTU: libc::c_ulong = 0x8020_6934; // _IOW('i', 52, ifreq)
 const SIOCGIFFLAGS: libc::c_ulong = 0xc020_6911; // _IOWR('i', 17, ifreq)
-const SIOCSIFFLAGS: libc::c_ulong = 0x4020_6910; // _IOW('i', 16, ifreq)
+const SIOCSIFFLAGS: libc::c_ulong = 0x8020_6910; // _IOW('i', 16, ifreq)
 
 /// `struct ifaliasreq` from `<netinet/in.h>` — the `SIOCAIFADDR` argument.
 #[repr(C)]
@@ -354,16 +355,17 @@ fn fill_if_name(slot: &mut [libc::c_char], name: &CString) {
 /// A `sockaddr_in` with the address set and everything else zero, viewed as
 /// the raw `sockaddr` an `ifaliasreq` carries.
 fn v4_sockaddr(addr: Ipv4Addr) -> libc::sockaddr {
-    let mut sockaddr: libc::sockaddr = unsafe { std::mem::zeroed() };
-    sockaddr.sa_len = std::mem::size_of::<libc::sockaddr_in>() as libc::c_uchar;
-    sockaddr.sa_family = libc::AF_INET as libc::sa_family_t;
-    // The address sits in the first four bytes of `sa_data`, the position of
-    // `sin_addr` inside `sockaddr_in`.
-    let octets = addr.octets();
-    for (slot, byte) in sockaddr.sa_data.iter_mut().take(4).zip(octets) {
-        *slot = byte as libc::c_char;
-    }
-    sockaddr
+    let sockaddr_in = libc::sockaddr_in {
+        sin_len: std::mem::size_of::<libc::sockaddr_in>() as libc::c_uchar,
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: u32::from_ne_bytes(addr.octets()),
+        },
+        sin_zero: [0; 8],
+    };
+    // SAFETY: on macOS both `sockaddr_in` and `sockaddr` are 16-byte POD structs.
+    unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sockaddr_in) }
 }
 
 /// A `sockaddr_in6` with the address set and everything else zero.
@@ -407,16 +409,16 @@ mod tests {
     /// assignment fail with ENOTTY in a way that is hard to diagnose.
     #[test]
     fn ioctl_numbers_match_header_encodings() {
-        // _IOW('i', 26, ifaliasreq): size 64, type 'i' (0x69), nr 26.
-        assert_eq!(SIOCAIFADDR, 0x4040_691a);
-        // _IOW('i', 26, in6_ifaliasreq): size 128.
-        assert_eq!(SIOCAIFADDR_IN6, 0x4080_691a);
-        // _IOW('i', 52, ifreq): size 32.
-        assert_eq!(SIOCSIFMTU, 0x4020_6934);
-        // _IOWR('i', 17, ifreq): direction 3.
+        // _IOW('i', 26, ifaliasreq): IOC_IN (0x8000_0000), size 64, type 'i' (0x69), nr 26.
+        assert_eq!(SIOCAIFADDR, 0x8040_691a);
+        // _IOW('i', 26, in6_ifaliasreq): IOC_IN, size 128.
+        assert_eq!(SIOCAIFADDR_IN6, 0x8080_691a);
+        // _IOW('i', 52, ifreq): IOC_IN, size 32.
+        assert_eq!(SIOCSIFMTU, 0x8020_6934);
+        // _IOWR('i', 17, ifreq): IOC_INOUT (0xc000_0000).
         assert_eq!(SIOCGIFFLAGS, 0xc020_6911);
-        // _IOW('i', 16, ifreq).
-        assert_eq!(SIOCSIFFLAGS, 0x4020_6910);
+        // _IOW('i', 16, ifreq): IOC_IN, size 32.
+        assert_eq!(SIOCSIFFLAGS, 0x8020_6910);
     }
 
     /// The address records must be exactly the sizes the kernel expects, or
@@ -451,8 +453,9 @@ mod tests {
         );
     }
 
-    /// The v4 sockaddr must carry the address in the first four bytes of
-    /// `sa_data` — the `sin_addr` position inside `sockaddr_in`.
+    /// The v4 sockaddr must leave `sin_port` zero at `sa_data[0..2]` and carry
+    /// the address at `sa_data[2..6]` — the `sin_addr` position inside
+    /// `sockaddr_in`.
     #[test]
     fn v4_sockaddr_embeds_address_at_sin_addr_offset() {
         let addr = Ipv4Addr::new(10, 63, 7, 1);
@@ -463,9 +466,14 @@ mod tests {
         );
         assert_eq!(sockaddr.sa_family, libc::AF_INET as libc::sa_family_t);
         assert_eq!(
-            &sockaddr.sa_data[..4],
+            &sockaddr.sa_data[0..2],
+            &[0, 0],
+            "sin_port must remain zero"
+        );
+        assert_eq!(
+            &sockaddr.sa_data[2..6],
             &[10, 63, 7, 1],
-            "address must sit at the sin_addr offset"
+            "address must sit at the sin_addr offset (byte 4 of sockaddr_in)"
         );
     }
 
