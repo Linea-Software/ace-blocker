@@ -231,7 +231,7 @@ For update compatibility, preserve these requirements:
 
 8. **Graceful Shutdown** (triggered by `POST /system/shutdown`):
    - Disable system proxy via `sysproxy::Sysproxy::set_system_proxy()`.
-   - Flush all database writes (SQLite WAL checkpoint, RocksDB flush).
+   - Flush all database writes (SQLite WAL checkpoint).
    - Exit with code 0.
 
 9. **Restart**: The restart script takes over, swaps binaries, and launches the new version.

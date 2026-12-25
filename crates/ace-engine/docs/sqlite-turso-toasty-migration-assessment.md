@@ -1,6 +1,7 @@
 # SQLite → Turso + Toasty migration assessment
 
 **Date:** September 5, 2026
+**Status:** Historical evaluation — `ace-engine` currently uses Diesel + SQLite.
 
 **Scope:** Review `ace-engine` database use. Include the main database,
 site-pack databases, installer lock checks, migrations, tests, and bundle tools.

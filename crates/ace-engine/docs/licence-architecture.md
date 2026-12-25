@@ -5,7 +5,7 @@
 - **DodoPayments** sends signed subscription lifecycle webhooks to the ACE backend. Keep `test_mode` in release builds until the billing policy changes.
 - **Better Auth** authenticates users and desktop API keys. The backend checks Pro expiration before serving cloud backups, scripts, or premium pack download URLs.
 - **ACE backend** signs short-lived Pro entitlements using a server-only Ed25519 private key.
-- **ACE Engine** verifies signatures with the server-delivered public key. HTTPS authenticates key delivery in production; development uses loopback HTTP. The engine enforces Pro without dependence on Svelte UI state.
+- **ACE Engine** verifies signatures with the server-delivered public key. HTTPS authenticates key delivery in production; development uses loopback HTTP. The engine enforces Pro without dependence on UI state.
 
 ## Signed entitlement protocol
 
