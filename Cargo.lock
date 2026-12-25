@@ -55,6 +55,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ace-db"
+version = "0.1.0"
+dependencies = [
+ "ace-core",
+ "ace-engine-protocol",
+ "chrono",
+ "chrono-tz",
+ "diesel",
+ "diesel_migrations",
+ "libsqlite3-sys",
+ "scheduled-thread-pool",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ace-domain-blocklist"
 version = "0.1.0"
 dependencies = [
@@ -67,6 +84,7 @@ name = "ace-engine"
 version = "0.1.0"
 dependencies = [
  "ace-core",
+ "ace-db",
  "ace-domain-blocklist",
  "ace-engine-protocol",
  "ace-html-injection",

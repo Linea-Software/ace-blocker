@@ -10,7 +10,7 @@ impl EngineDB {
 
     /// Best-effort batched increment. Called by the event-driven proxy statistics
     /// worker, not by the traffic enforcement path.
-    pub(crate) fn increment_blocked_attempts_by(
+    pub fn increment_blocked_attempts_by(
         &self,
         date: NaiveDate,
         amount: i32,

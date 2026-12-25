@@ -15,28 +15,6 @@ pub fn schedule_entry_from_schema(
     )
 }
 
-impl TryFrom<crate::db::models::UserDefinedRuleModel> for UserDefinedRuleSchema {
-    type Error = String;
-
-    fn try_from(model: crate::db::models::UserDefinedRuleModel) -> Result<Self, Self::Error> {
-        Ok(Self {
-            id: model
-                .id
-                .parse()
-                .map_err(|error| format!("invalid user rule id: {error}"))?,
-            network_block_id: model
-                .network_block_id
-                .parse()
-                .map_err(|error| format!("invalid network block id on user rule: {error}"))?,
-            rule: model.rule,
-            rule_type: model
-                .rule_type
-                .parse()
-                .map_err(|error| format!("invalid user rule type: {error}"))?,
-        })
-    }
-}
-
 pub fn network_block_to_schema(
     block: &crate::core::NetworkBlock,
     now: &chrono::DateTime<chrono::Local>,

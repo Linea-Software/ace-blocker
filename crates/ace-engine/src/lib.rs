@@ -1,13 +1,15 @@
 #[cfg(feature = "experimental-ace-guard")]
 pub mod ace_guard;
 pub mod core;
-pub mod db;
+pub use ace_db::db;
+#[cfg(test)]
+mod db_seed_tests;
 pub mod lock_check;
 pub mod manager;
 pub mod platform;
 #[cfg(target_os = "linux")]
 mod resource_limits;
-pub mod schema_main_db;
+pub use ace_db::schema_main_db;
 pub mod schema_site_packs;
 pub mod service;
 pub mod settings;

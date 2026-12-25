@@ -13,7 +13,7 @@ use diesel::prelude::*;
 /// matched by category word so tier or wording changes ("— Free"/"— Pro")
 /// keep the derivation working. Returns `None` when the name matches no known
 /// category.
-pub(crate) fn derive_icon_from_name(name: &str) -> Option<String> {
+pub fn derive_icon_from_name(name: &str) -> Option<String> {
     let name_lower = name.to_lowercase();
     if name_lower.contains("porn") || name_lower.contains("adult") {
         Some("adult".to_string())
@@ -184,7 +184,7 @@ impl EngineDB {
         pack_name: &str,
         description: Option<String>,
         icon: Option<String>,
-        sources: &[crate::core::importer::SitePackSource],
+        sources: &[ace_core::site_pack_types::SitePackSource],
     ) -> Result<(), DBError> {
         use crate::schema_main_db::{site_pack_sources, site_packs};
         let conn = &mut self.get_db_connection()?;

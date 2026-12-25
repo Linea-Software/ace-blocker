@@ -1,0 +1,23 @@
+[package]
+name = "ace-db"
+version = "0.1.0"
+edition = "2024"
+description = "Diesel/SQLite engine database, pool configuration, migrations, and repositories for ACE"
+
+[dependencies]
+ace-core = { path = "../ace-core" }
+ace-engine-protocol = { path = "../ace-engine-protocol" }
+chrono = { version = "~0.4", default-features = false, features = ["clock", "std", "serde"] }
+chrono-tz = "~0.10.4"
+diesel = { version = "~2.3", default-features = false, features = [
+  "32-column-tables",
+  "sqlite",
+  "returning_clauses_for_sqlite_3_35",
+  "r2d2",
+] }
+diesel_migrations = { version = "~2.3", features = ["sqlite"] }
+libsqlite3-sys = { version = "~0.38", features = ["bundled"] }
+scheduled-thread-pool = "0.2.7"
+tokio = { version = "~1.54", features = ["rt"] }
+tracing = "~0.1"
+uuid = { version = "~1.29", features = ["v7", "v5", "v4", "serde"] }

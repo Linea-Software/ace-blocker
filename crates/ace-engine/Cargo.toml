@@ -47,6 +47,7 @@ required-features = ["dev-tools"]
 
 [dependencies]
 ace-core = { path = "../ace-core" }
+ace-db = { path = "../ace-db" }
 ace-engine-protocol = { path = "../ace-engine-protocol" }
 ace-trusted-time = { path = "../ace-trusted-time" }
 ace-html-injection = { path = "../ace-html-injection" }

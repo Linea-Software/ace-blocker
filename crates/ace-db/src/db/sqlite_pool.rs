@@ -19,7 +19,7 @@ use super::DBError;
 static SQLITE_WORKERS: OnceLock<Arc<ScheduledThreadPool>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum PoolProfile {
+pub enum PoolProfile {
     /// Main engine SQLite database: enforces foreign keys (required for
     /// `ON DELETE CASCADE`), uses WAL + NORMAL sync for concurrent readers and
     /// writers, and waits out transient write contention.
@@ -62,7 +62,7 @@ pub(crate) fn open_pool(
 }
 
 /// Restrict staging pools to one connection so connection-local PRAGMAs persist.
-pub(crate) fn open_pool_with_profile(
+pub fn open_pool_with_profile(
     path: &Path,
     migrations: EmbeddedMigrations,
     max_size: Option<u32>,

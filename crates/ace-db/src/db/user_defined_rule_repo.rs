@@ -67,7 +67,7 @@ impl EngineDB {
     pub fn add_user_defined_rules(
         &self,
         network_block_id: &uuid::Uuid,
-        entries: &[crate::core::UserDefinedRule],
+        entries: &[ace_core::UserDefinedRule],
     ) -> Result<Vec<UserDefinedRuleModel>, DBError> {
         use crate::schema_main_db::user_defined_rules::dsl;
 

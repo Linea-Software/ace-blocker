@@ -3,7 +3,7 @@
 //! ordering and per-resource transactions.
 
 use super::{DBError, EngineDB};
-use crate::core::{SitePackId, UserDefinedRule};
+use ace_core::{SitePackId, UserDefinedRule};
 use crate::db::models::{NetworkBlockScheduleEntryModel, SitePackModel, SitePackSourceModel};
 use crate::schema_main_db::{
     network_block_schedule_entries, network_block_to_site_pack, network_blocks, site_pack_sources,
