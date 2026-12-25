@@ -1,13 +1,15 @@
 # Ace Blocker App — Agent instructions (SolidJS 2.0)
 
 This repository's desktop frontend is **SolidJS 2.0 + Solid Router 2 + Vite +
-TypeScript**, running in a **Tauri 2** WebView. The `solidjs-porting` branch
-replaces SvelteKit; **it does not redesign the UI**. Preserve visual layout,
-spacing, colors, typography, icons, translations, keyboard behavior, accessibility,
-and all engine-facing behavior. Fix defects without weakening product protections.
+TypeScript**, running in a **Tauri 2** WebView. The SolidJS 2.0 port replaced
+SvelteKit. During **UI/UX reviews and redesigns**, evaluate the rendered UI
+without bias toward the existing layout and do not hesitate to make radical
+structural improvements when they clearly improve usability, hierarchy, clarity,
+or visual craft. Always preserve accessibility, keyboard behavior, translations,
+security/lock invariants, and all engine-facing behavior.
 
 Before editing, read [the Solid port architecture](docs/SOLIDJS_2_PORT.md),
-[the approved UI identity](docs/ui-identity.md), and the relevant root architecture
+[the UI identity baseline](docs/ui-identity.md), and the relevant root architecture
 and product documents.
 
 ## Official docs and installed skills
@@ -150,10 +152,17 @@ bypasses the engine/watchdog. See `../../docs/PRODUCT_UPDATES.md`.
 
 ## UI and localization
 
-Follow `docs/ui-identity.md`: warm Paper/Ink neutrals, IBM Plex fonts,
-Signal amber (`#FFB000`) for enforcement/commitment, structural rails,
-modest corner radii, and no generic glass/gradient/glow dashboards. The
-official transparent logo lives in `static/`, and native icon assets
+Use `docs/ui-identity.md` as the **current design baseline**, not immutable
+dogma: Porcelain/Midnight neutrals, Plus Jakarta Sans + IBM Plex Mono, Signal
+amber (`#FFB000`), structural rails, modest corner radii, and no generic
+glass/gradient/glow dashboards. When reviewing or improving UI/UX, critique
+rendered screenshots with fresh eyes and challenge weak layouts, hierarchy,
+navigation, density, or visual choices directly—including proposing or making
+radical redesigns when warranted. Only keep non-negotiable constraints locked
+(security/anti-weakening/locks, IPC boundaries, accessibility, Paraglide,
+SolidJS 2.0 conventions, and 800×600 / 320px usability).
+
+The official transparent logo lives in `static/`, and native icon assets
 live in `src-tauri/branding/`. Do not replace either with placeholder art.
 Preserve light/dark themes, 800×600 minimum usability and 320px narrow
 browser test layouts. Prefer CSS containers `page`, `ace-workspace` and

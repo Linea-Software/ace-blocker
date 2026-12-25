@@ -126,7 +126,7 @@ Every repository-changing task requires an independent read-only review (scaled 
 
 - **Reviewers:** Code Reviewer for logic/config/IPC; Visual Reviewer (with fresh light/dark screenshots) for UI changes; Documentation Reviewer for docs-only edits.
 - **Inputs:** provide the original request, acceptance criteria, affected paths, test results, and no-touch boundaries. Reviewers cannot edit, stage, or commit.
-- **Focus:** verify correctness, security/lock invariants, failure/lifecycle paths, tests, and avoid unnecessary complexity. Browser-only checks never certify native Tauri, IPC, or Windows service behavior.
+- **Focus:** verify correctness, security/lock invariants, failure/lifecycle paths, tests, and avoid unnecessary complexity. For UI/UX reviews, judge rendered screenshots without status-quo bias (as a first-time user): flag structural flaws in layout, hierarchy, density, flow, and clarity, and do not hesitate to propose radical redesigns when incremental tweaks only polish a weak screen. Browser-only checks never certify native Tauri, IPC, or Windows service behavior.
 - **Resolution:** fix material defects, rerun affected checks, and re-verify before committing. Never commit or push without explicit user authorization.
 
 ## Changes

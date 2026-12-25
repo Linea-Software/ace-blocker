@@ -1,14 +1,13 @@
 # Ace App — UI identity and rebuild brief
 
-Status: **experimental Midnight & Porcelain branch** for the next Ace desktop frontend.
+Status: **Active Midnight & Porcelain design baseline** — open to unbiased UI/UX review and radical redesigns when they improve clarity, usability, or craft.
 
-This document defines the local visual and interaction rules for `ace-app`.
+This document defines the current visual and interaction baseline for `ace-app`.
 For text and copywriting rules, follow `../../docs/LLM_LOCALIZATION_WORKFLOW.md` and `../../docs/ITALIAN_TERMINOLOGY.md`.
 
 ## 1. Objective
 
-Rebuild Ace App as a dedicated desktop control instrument.
-Do not make it look like a web dashboard inside Tauri.
+Build Ace App as a dedicated desktop control instrument, not a web dashboard inside Tauri.
 
 The product thesis is:
 
@@ -24,6 +23,22 @@ Recognition target:
 > Remove the Ace logo and product name from a screenshot.
 > The app must still be recognizable by its colors, typography, geometry,
 > state indicators, and product-specific components.
+
+### Unbiased review and redesign mandate
+
+Treat every visual and layout choice below (palette, typography, radii, shell
+geometry, page compositions, component hierarchy) as the **current baseline**,
+not immutable dogma. When reviewing or improving a screen:
+
+- Critique rendered screenshots with fresh eyes, as a first-time user.
+- Call out weak hierarchy, clutter, friction, unclear copy, or dated patterns
+  without status-quo bias.
+- Do not avoid radical structural redesigns when incremental polish only masks
+  a flawed layout.
+- Keep **hard constraints** intact: security, anti-weakening, lock clarity,
+  engine/IPC boundaries, accessibility, Paraglide i18n, and SolidJS 2.0 rules.
+- Ask the user only before discarding core brand identity entirely or changing
+  product-level behavior.
 
 ## 2. Technical foundation
 
