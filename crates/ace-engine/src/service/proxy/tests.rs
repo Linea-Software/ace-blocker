@@ -886,7 +886,7 @@ use std::path::Path;
             .header(http::header::CONTENT_TYPE, "text/html")
             .header(
                 http::header::CONTENT_LENGTH,
-                (MAX_INJECTABLE_HTML_BYTES + 1).to_string(),
+                (MAX_PREFIX_INJECTABLE_HTML_BYTES + 1).to_string(),
             )
             .body(Bytes::new())
             .unwrap();
@@ -898,6 +898,78 @@ use std::path::Path;
             ResponseBodyMode::Stream,
             "oversized HTML responses must stream instead of buffering into memory"
         );
+    }
+
+    #[tokio::test]
+    async fn resistance_prefix_injects_compressed_html_above_dom_threshold_and_caps_bombs() {
+        use tokio::io::AsyncWriteExt;
+
+        let (_manager, adapter) = adapter_with_resistance(true).await;
+        let meta = conn_meta("example.com");
+        let document = document_request("example.com");
+
+        // 17 MiB decompressed HTML (> MAX_INJECTABLE_HTML_BYTES, <= MAX_PREFIX_INJECTABLE_HTML_BYTES)
+        // compresses to only a few kilobytes and must still receive Resistance scripts.
+        let mut large_html = String::with_capacity(MAX_INJECTABLE_HTML_BYTES + 1024 * 1024);
+        large_html.push_str(
+            r#"<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="script-src 'self'"></head><body>"#,
+        );
+        large_html.extend(std::iter::repeat_n('a', MAX_INJECTABLE_HTML_BYTES + 512 * 1024));
+        large_html.push_str("</body></html>");
+
+        let mut encoder = async_compression::tokio::write::GzipEncoder::new(Vec::new());
+        encoder.write_all(large_html.as_bytes()).await.unwrap();
+        encoder.shutdown().await.unwrap();
+        let compressed = encoder.into_inner();
+        assert!(compressed.len() < 1024 * 1024);
+
+        let mut response = http::Response::builder()
+            .status(StatusCode::OK)
+            .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(http::header::CONTENT_ENCODING, "gzip")
+            .body(Bytes::from(compressed))
+            .unwrap();
+
+        adapter
+            .inspect_response(&meta, &document, &mut response)
+            .await;
+
+        assert!(response.headers().get(http::header::CONTENT_ENCODING).is_none());
+        assert!(response.body().len() > MAX_INJECTABLE_HTML_BYTES);
+        let head_prefix = std::str::from_utf8(&response.body()[..1024]).unwrap();
+        assert!(head_prefix.contains(r#"data-ace-resistance="script""#));
+        assert!(head_prefix.contains("console.log('boom')"));
+        assert!(head_prefix.contains("'nonce-"));
+
+        // 33 MiB decompressed bomb exceeds MAX_PREFIX_INJECTABLE_HTML_BYTES and must stop safely.
+        let mut bomb_encoder = async_compression::tokio::write::GzipEncoder::new(Vec::new());
+        let bomb_header = b"<html><head></head><body>";
+        bomb_encoder.write_all(bomb_header).await.unwrap();
+        let chunk = vec![b'b'; 1024 * 1024];
+        for _step in 0..33 {
+            bomb_encoder.write_all(&chunk).await.unwrap();
+        }
+        bomb_encoder.write_all(b"</body></html>").await.unwrap();
+        bomb_encoder.shutdown().await.unwrap();
+        let bomb_bytes = Bytes::from(bomb_encoder.into_inner());
+        let original_bomb_len = bomb_bytes.len();
+
+        let mut bomb_response = http::Response::builder()
+            .status(StatusCode::OK)
+            .header(http::header::CONTENT_TYPE, "text/html")
+            .header(http::header::CONTENT_ENCODING, "gzip")
+            .body(bomb_bytes)
+            .unwrap();
+
+        adapter
+            .inspect_response(&meta, &document, &mut bomb_response)
+            .await;
+
+        assert_eq!(
+            bomb_response.headers().get(http::header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert_eq!(bomb_response.body().len(), original_bomb_len);
     }
 
     #[tokio::test]

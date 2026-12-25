@@ -35,7 +35,9 @@ use crate::manager::{NetworkManager, PolicySnapshotCell};
 use ace_html_injection::csp::{
     csp_headers_block_script_injection, generate_nonce, modify_csp_headers_with_nonce,
 };
-use ace_html_injection::injection::inject_scripts_with_nonce;
+use ace_html_injection::injection::{
+    PrefixInjectionOutcome, inject_scripts_prefix_with_nonce, inject_scripts_with_nonce,
+};
 use crate::settings::Settings;
 
 use async_compression::tokio::bufread::{BrotliDecoder, DeflateDecoder, GzipDecoder, ZstdDecoder};
@@ -58,7 +60,11 @@ pub struct ProxyAdapter {
 }
 
 const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
-const MAX_CONCURRENT_HTML_INJECTIONS: usize = 4;
+// Above the DOM rewrite threshold, switch to DOM-free `<head>` prefix injection
+// up to mitm-proxy's 32 MiB response buffer ceiling so large real pages keep
+// Resistance Mode while peak memory and decompression bombs stay bounded.
+const MAX_PREFIX_INJECTABLE_HTML_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CONCURRENT_HTML_INJECTIONS: usize = 2;
 
 impl ProxyAdapter {
     /// Keep loopback traffic outside the interception and blocking path.
@@ -227,6 +233,7 @@ fn is_supported_injection_encoding(headers: &http::HeaderMap) -> bool {
 
 enum HtmlInjectionOutcome {
     Injected(String),
+    SkippedHeadNotFound,
     SkippedOversized,
     SkippedNonUtf8(std::str::Utf8Error),
     UnsupportedEncoding,
@@ -274,6 +281,12 @@ fn decompress_html_sync(
                 if filled.is_empty() {
                     break;
                 }
+                if decoded.len() + filled.len() > decoded.capacity() {
+                    let hard_limit = max_bytes + 1;
+                    let grown = decoded.capacity().saturating_mul(2).min(hard_limit);
+                    let needed = (decoded.len() + filled.len()).max(grown);
+                    decoded.reserve_exact(needed - decoded.len());
+                }
                 decoded.extend_from_slice(filled);
             }
             std::task::Poll::Ready(Err(error)) => return Err(error),
@@ -306,7 +319,7 @@ fn is_injectable_html_response(response: &BufferedResponse) -> bool {
         .get(http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<usize>().ok())
-        && content_length > MAX_INJECTABLE_HTML_BYTES
+        && content_length > MAX_PREFIX_INJECTABLE_HTML_BYTES
     {
         return false;
     }
@@ -668,8 +681,12 @@ impl ResponseInspector for ProxyAdapter {
             .to_ascii_lowercase();
 
         let is_uncompressed = content_encoding.is_empty() || content_encoding == "identity";
-        if is_uncompressed && res.body().len() > MAX_INJECTABLE_HTML_BYTES {
-            debug!(%host, "skipping resistance injection for oversized HTML body");
+        if is_uncompressed && res.body().len() > MAX_PREFIX_INJECTABLE_HTML_BYTES {
+            warn!(
+                %host,
+                limit = MAX_PREFIX_INJECTABLE_HTML_BYTES,
+                "skipping resistance injection because uncompressed HTML exceeded safety limit"
+            );
             return ResponseAction::Continue;
         }
 
@@ -686,8 +703,10 @@ impl ResponseInspector for ProxyAdapter {
         let host_for_injection = host.clone();
         let nonce_for_injection = nonce.clone();
 
-        // Decompression, UTF-8 validation, and HTML5 DOM rewriting are all
+        // Decompression, UTF-8 validation, and HTML rewriting are all
         // CPU/memory-bound; run them together in one blocking task off Tokio workers.
+        // Documents above MAX_INJECTABLE_HTML_BYTES use DOM-free `<head>` prefix
+        // injection to avoid 4-8x DOM memory amplification while keeping Resistance Mode active.
         let outcome = match tokio::task::spawn_blocking(move || {
             let html_string = if content_encoding.is_empty() || content_encoding == "identity" {
                 match std::str::from_utf8(&body_bytes) {
@@ -702,12 +721,12 @@ impl ResponseInspector for ProxyAdapter {
                 let decoded_bytes = match decompress_html_sync(
                     &content_encoding,
                     body_bytes,
-                    MAX_INJECTABLE_HTML_BYTES,
+                    MAX_PREFIX_INJECTABLE_HTML_BYTES,
                 ) {
                     Ok(bytes) => bytes,
                     Err(error) => return HtmlInjectionOutcome::DecompressFailed(error),
                 };
-                if decoded_bytes.len() > MAX_INJECTABLE_HTML_BYTES {
+                if decoded_bytes.len() > MAX_PREFIX_INJECTABLE_HTML_BYTES {
                     return HtmlInjectionOutcome::SkippedOversized;
                 }
                 match String::from_utf8(decoded_bytes) {
@@ -718,12 +737,28 @@ impl ResponseInspector for ProxyAdapter {
                 }
             };
 
-            HtmlInjectionOutcome::Injected(inject_scripts_with_nonce(
-                &host_for_injection,
-                html_string,
-                &scripts,
-                &nonce_for_injection,
-            ))
+            if html_string.len() > MAX_INJECTABLE_HTML_BYTES {
+                match inject_scripts_prefix_with_nonce(
+                    &host_for_injection,
+                    html_string,
+                    &scripts,
+                    &nonce_for_injection,
+                ) {
+                    PrefixInjectionOutcome::Injected(rewritten) => {
+                        HtmlInjectionOutcome::Injected(rewritten)
+                    }
+                    PrefixInjectionOutcome::HeadNotFound => {
+                        HtmlInjectionOutcome::SkippedHeadNotFound
+                    }
+                }
+            } else {
+                HtmlInjectionOutcome::Injected(inject_scripts_with_nonce(
+                    &host_for_injection,
+                    html_string,
+                    &scripts,
+                    &nonce_for_injection,
+                ))
+            }
         })
         .await
         {
@@ -736,11 +771,18 @@ impl ResponseInspector for ProxyAdapter {
 
         let new_html = match outcome {
             HtmlInjectionOutcome::Injected(rewritten) => rewritten,
+            HtmlInjectionOutcome::SkippedHeadNotFound => {
+                warn!(
+                    %host,
+                    "skipping resistance injection for oversized HTML because no <head> insertion point was found"
+                );
+                return ResponseAction::Continue;
+            }
             HtmlInjectionOutcome::SkippedOversized => {
                 warn!(
                     %host,
-                    limit = MAX_INJECTABLE_HTML_BYTES,
-                    "skipping resistance injection because decompressed HTML exceeded safety limit"
+                    limit = MAX_PREFIX_INJECTABLE_HTML_BYTES,
+                    "skipping resistance injection because decompressed HTML exceeded hard safety limit"
                 );
                 return ResponseAction::Continue;
             }
