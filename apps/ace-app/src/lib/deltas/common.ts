@@ -1,9 +1,6 @@
-import { z } from "zod";
-
-const tempIdSchema = z.uuid().brand("TempId");
 // A simple temporary id for delta objects.
 // Not to be sent to the server, only used for local state management.
-export type TempId = z.infer<typeof tempIdSchema>;
+export type TempId = string & { readonly __brand: "TempId" };
 
 export const newTempId = () => crypto.randomUUID() as TempId;
 

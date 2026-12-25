@@ -14,7 +14,6 @@ export * as DropdownMenu from "./dropdown-menu/solid";
 export * as Popover from "./popover/solid";
 export * as Select from "./select/solid";
 export * as Sheet from "./sheet/solid";
-export * as Sidebar from "./sidebar/solid";
 export * as Tabs from "./tabs/solid";
 export * as Tooltip from "./tooltip/solid";
 export * as CalendarParts from "./calendar/solid";
