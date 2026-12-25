@@ -120,14 +120,75 @@ impl SitePack {
         sources: Vec<SitePackSource>,
         last_updated_at: Option<chrono::DateTime<chrono::Local>>,
     ) -> Result<SitePack, DBError> {
-        // Local packs get an empty database created eagerly. Remote packs
-        // only get one once they have been downloaded for the first time, so
-        // they stay unsynced until then (see `is_synced`).
-        // A leftover directory without pack.db is not a downloaded pack.
-        // Opening it would create an empty database and mark it as synced.
-        let db = if db_path.join(PACK_DB_FILE).is_file() || remote_id.is_none() {
-            Some(SitePackDB::from(&db_path.join(PACK_DB_FILE))?)
+        // Local packs created via `from` get an empty database created eagerly
+        // and then reopened read-only for live enforcement. Existing databases
+        // always open read-only. Remote packs only get one once downloaded.
+        let file_path = db_path.join(PACK_DB_FILE);
+        let db = if file_path.is_file() {
+            Some(SitePackDB::from_readonly(&file_path)?)
+        } else if remote_id.is_none() {
+            // Initialize schema on a writable handle, then switch to read-only.
+            drop(SitePackDB::from(&file_path)?);
+            Some(SitePackDB::from_readonly(&file_path)?)
         } else {
+            None
+        };
+
+        let cached_entry_count = db
+            .as_ref()
+            .and_then(|opened| opened.get_entry_count().ok())
+            .and_then(|count| u64::try_from(count).ok());
+
+        Ok(SitePack {
+            id,
+            remote_id,
+            name,
+            description,
+            requires_pro,
+            version,
+            icon,
+            db_path: db_path.to_path_buf(),
+            db_available: db.is_some(),
+            db: Mutex::new(db),
+            cached_entry_count: Mutex::new(cached_entry_count),
+            membership_cache: moka::sync::Cache::builder()
+                .max_capacity(crate::core::common::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
+                .build(),
+            cache_counters: CacheCounters::default(),
+            sources,
+            last_updated_at,
+        })
+    }
+
+    /// Reopens a persisted site pack without ever creating an empty `pack.db`.
+    ///
+    /// If a persisted local pack's `pack.db` is missing on restart, it logs an
+    /// explicit error and stays unsynced (`db_available = false`) rather than
+    /// silently fabricating an empty database.
+    #[expect(clippy::too_many_arguments)]
+    pub fn from_existing(
+        id: SitePackId,
+        remote_id: Option<RemoteSitePackId>,
+        name: String,
+        description: Option<String>,
+        requires_pro: bool,
+        version: Option<SitePackVersion>,
+        icon: Option<String>,
+        db_path: &Path,
+        sources: Vec<SitePackSource>,
+        last_updated_at: Option<chrono::DateTime<chrono::Local>>,
+    ) -> Result<SitePack, DBError> {
+        let file_path = db_path.join(PACK_DB_FILE);
+        let db = if file_path.is_file() {
+            Some(SitePackDB::from_readonly(&file_path)?)
+        } else {
+            if remote_id.is_none() {
+                tracing::error!(
+                    site_pack_id = %id,
+                    path = %file_path.display(),
+                    "Persisted local site-pack database is missing; keeping pack unsynced without creating an empty database"
+                );
+            }
             None
         };
 
@@ -216,7 +277,7 @@ impl SitePack {
                     message: format!("site pack database disappeared: {}", path.display()),
                 });
             }
-            *guard = Some(SitePackDB::from(&path)?);
+            *guard = Some(SitePackDB::from_readonly(&path)?);
         }
         Ok(guard.clone())
     }
@@ -238,6 +299,16 @@ impl SitePack {
         self.opened_db().map(|_| ())
     }
 
+    /// Returns a cached membership decision without touching SQLite or opening
+    /// an idle pool. Returns `None` on a cache miss when `db_available` is true.
+    pub(crate) fn peek_blocking_result(&self, host: &str) -> Option<BlockingResult> {
+        if !self.db_available {
+            return Some(BlockingResult::NotBlocked);
+        }
+        let uri_hash = site_pack_db::hash_host(host);
+        self.membership_cache.get(&uri_hash)
+    }
+
     /// Returns a real database error rather than conflating it with a rule miss.
     /// Callers can decide the appropriate enforcement/error policy.
     pub fn try_blocking_result(&self, host: &str) -> Result<BlockingResult, DBError> {
@@ -246,21 +317,24 @@ impl SitePack {
             return Ok(BlockingResult::NotBlocked);
         }
         let uri_hash = site_pack_db::hash_host(host);
-        if let Some(hit) = self.membership_cache.get(&uri_hash) {
+        let mut executed = false;
+        // Single moka lookup: cache successful hits and misses only, never transient DB failures.
+        let result = self.membership_cache.try_get_with(uri_hash.clone(), || {
+            executed = true;
+            let Some(db) = self.opened_db()? else {
+                return Ok(BlockingResult::NotBlocked);
+            };
+            db.blocking_result(&uri_hash)
+        });
+        if executed {
+            self.cache_counters.record_miss();
+        } else {
             self.cache_counters.record_hit();
-            return Ok(hit);
         }
-        self.cache_counters.record_miss();
-        let Some(db) = self.opened_db()? else {
-            return Ok(BlockingResult::NotBlocked);
-        };
-        // Cache successful hits and misses only, not transient DB failures.
-        self.membership_cache
-            .try_get_with(uri_hash.clone(), || db.blocking_result(&uri_hash))
-            .map_err(|error| DBError::DataFetchError {
-                table: "entries".to_string(),
-                message: error.to_string(),
-            })
+        result.map_err(|error| DBError::DataFetchError {
+            table: "entries".to_string(),
+            message: error.to_string(),
+        })
     }
 
     /// Approved AE-04 fail-open policy: a DB error is observable but does not
@@ -322,7 +396,7 @@ impl SitePack {
 
     /// Reopens the database from disk.
     pub fn reload_db(&mut self) -> Result<(), String> {
-        let db = SitePackDB::from(&self.pack_db_path()).map_err(|error| error.to_string())?;
+        let db = SitePackDB::from_readonly(&self.pack_db_path()).map_err(|error| error.to_string())?;
         let entry_count = db
             .get_entry_count()
             .ok()
@@ -818,22 +892,57 @@ mod tests {
         make_valid_pack_db(&db_path, &["known.example"]);
         let pack = test_pack(temp.path());
 
-        // Invalidate the content schema after the pool has been opened.
-        let mut conn = pack
-            .db
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .get_db_connection()
-            .unwrap();
+        // Invalidate the content schema via a separate writable handle since live
+        // site-pack pools enforce `PRAGMA query_only = ON`.
+        let writer = SitePackDB::from(&db_path).unwrap();
+        let mut conn = writer.get_db_connection().unwrap();
         diesel::sql_query("DROP TABLE entries")
             .execute(&mut conn)
             .unwrap();
         drop(conn);
+        drop(writer);
 
         assert!(pack.try_blocking_result("known.example").is_err());
         assert!(!pack.blocking_result("known.example").is_blocked());
+    }
+
+    #[test]
+    fn persisted_local_pack_with_missing_db_stays_unsynced_and_is_not_recreated() {
+        let temp = tempfile::tempdir().unwrap();
+        let pack = SitePack::from_existing(
+            SitePackId::try_new("local-missing").unwrap(),
+            None,
+            "Local Missing".to_string(),
+            None,
+            true,
+            None,
+            None,
+            temp.path(),
+            vec![],
+            None,
+        )
+        .unwrap();
+
+        assert!(!pack.is_synced());
+        assert!(!temp.path().join("pack.db").exists());
+        assert!(!pack.blocking_result("example.com").is_blocked());
+    }
+
+    #[test]
+    fn new_local_pack_from_creates_initialized_readonly_db() {
+        let temp = tempfile::tempdir().unwrap();
+        let pack = test_pack(temp.path());
+
+        assert!(pack.is_synced());
+        assert!(temp.path().join("pack.db").is_file());
+        assert!(
+            pack.opened_db()
+                .unwrap()
+                .unwrap()
+                .insert_entries(&[hash_host("blocked.example")])
+                .is_err(),
+            "live handle for a newly created local pack must enforce query_only"
+        );
     }
 
     #[test]

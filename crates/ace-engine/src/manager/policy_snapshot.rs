@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock as StdRwLock};
 
+use tokio::sync::watch;
+
 use crate::core::common::injectable_scripts::InjectableScriptTree;
 use crate::core::{BlockingResult, NetworkBlock, SafeSearchEnforcement, SitePackId};
 use crate::manager::AccountManager;
@@ -72,9 +74,15 @@ impl PolicySnapshot {
 
     /// Evaluates every enabled and scheduled block; any positive match wins.
     pub fn is_uri_blocked(&self, uri: &http::uri::Uri) -> BlockingResult {
+        let interval = crate::trusted_time::current_interval();
+        #[cfg(test)]
         let now = chrono::Local::now();
         for block in &self.network_blocks {
-            if !block.is_active(&now) {
+            if !block.is_active_at(
+                interval,
+                #[cfg(test)]
+                &now,
+            ) {
                 continue;
             }
             match block.is_content_blocked(uri) {
@@ -85,9 +93,93 @@ impl PolicySnapshot {
         BlockingResult::NotBlocked
     }
 
-    /// Evaluates one CONNECT target against the active policy with a single
-    /// schedule timestamp and one pass over the compiled blocks.
-    pub fn connect_host_policy(&self, host: &str) -> (BlockingResult, bool) {
+    /// Evaluates a request URI for blocking and (optionally) Safe Search in a
+    /// single pass over active network blocks and a single trusted-time lookup.
+    pub fn evaluate_request_head(
+        &self,
+        uri: &http::uri::Uri,
+        include_safe_search: bool,
+    ) -> (BlockingResult, Option<SafeSearchEnforcement>) {
+        let interval = crate::trusted_time::current_interval();
+        #[cfg(test)]
+        let now = chrono::Local::now();
+        let mut safe_search_active = false;
+
+        for block in &self.network_blocks {
+            if !block.is_active_at(
+                interval,
+                #[cfg(test)]
+                &now,
+            ) {
+                continue;
+            }
+            match block.is_content_blocked(uri) {
+                BlockingResult::NotBlocked => {}
+                result => return (result, None),
+            }
+            if include_safe_search {
+                safe_search_active |= block.is_safe_search_enabled();
+            }
+        }
+
+        let safe_search = if include_safe_search && safe_search_active {
+            uri.host().and_then(|host| {
+                let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+                self.safe_search_enforcements.get(&normalized).cloned()
+            })
+        } else {
+            None
+        };
+
+        (BlockingResult::NotBlocked, safe_search)
+    }
+
+    /// Attempts to answer [`Self::evaluate_request_head`] strictly from memory.
+    /// Returns `None` if any active block requires a cold site-pack SQLite lookup.
+    pub(crate) fn evaluate_request_head_if_cached(
+        &self,
+        uri: &http::uri::Uri,
+        include_safe_search: bool,
+    ) -> Option<(BlockingResult, Option<SafeSearchEnforcement>)> {
+        let interval = crate::trusted_time::current_interval();
+        #[cfg(test)]
+        let now = chrono::Local::now();
+        let mut safe_search_active = false;
+
+        for block in &self.network_blocks {
+            if !block.is_active_at(
+                interval,
+                #[cfg(test)]
+                &now,
+            ) {
+                continue;
+            }
+            match block.is_content_blocked_if_cached(uri)? {
+                BlockingResult::NotBlocked => {}
+                result => return Some((result, None)),
+            }
+            if include_safe_search {
+                safe_search_active |= block.is_safe_search_enabled();
+            }
+        }
+
+        let safe_search = if include_safe_search && safe_search_active {
+            uri.host().and_then(|host| {
+                let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+                self.safe_search_enforcements.get(&normalized).cloned()
+            })
+        } else {
+            None
+        };
+
+        Some((BlockingResult::NotBlocked, safe_search))
+    }
+
+    /// Attempts to answer [`Self::connect_host_policy`] strictly from memory.
+    /// Returns `None` if any active block requires a cold site-pack SQLite lookup.
+    pub(crate) fn connect_host_policy_if_cached(&self, host: &str) -> Option<(BlockingResult, bool)> {
+        let interval = crate::trusted_time::current_interval();
+        #[cfg(test)]
         let now = chrono::Local::now();
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let is_non_loopback_ip = host
@@ -99,7 +191,70 @@ impl PolicySnapshot {
         let mut safe_search_active = false;
 
         for block in &self.network_blocks {
-            if !block.is_active(&now) {
+            if !block.is_active_at(
+                interval,
+                #[cfg(test)]
+                &now,
+            ) {
+                continue;
+            }
+            let needs_connect_block_check = !blocked && block.get_exceptions().is_empty();
+            let needs_exception_inspect_check = !inspect_request && !block.get_exceptions().is_empty();
+            if needs_connect_block_check || needs_exception_inspect_check {
+                let host_blocked = block.blocks_host_if_cached(&host)?;
+                if needs_connect_block_check && host_blocked {
+                    blocked = true;
+                }
+                if needs_exception_inspect_check && host_blocked {
+                    inspect_request = true;
+                }
+            }
+            if !inspect_request {
+                inspect_request = block
+                    .get_user_defined_rules()
+                    .has_regex_rules_for_host(&host);
+            }
+            safe_search_active |= block.is_safe_search_enabled();
+            if blocked && inspect_request && safe_search_active {
+                break;
+            }
+        }
+
+        let needs_safe_search =
+            safe_search_active && self.safe_search_enforcements.contains_key(&host);
+        let needs_scripts = !inspect_request && !needs_safe_search && self.has_scripts_of(&host);
+
+        Some((
+            if blocked {
+                BlockingResult::Blocked
+            } else {
+                BlockingResult::NotBlocked
+            },
+            inspect_request || needs_safe_search || needs_scripts,
+        ))
+    }
+
+    /// Evaluates one CONNECT target against the active policy with a single
+    /// trusted-time lookup and one pass over the compiled blocks.
+    pub fn connect_host_policy(&self, host: &str) -> (BlockingResult, bool) {
+        let interval = crate::trusted_time::current_interval();
+        #[cfg(test)]
+        let now = chrono::Local::now();
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let is_non_loopback_ip = host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !ip.is_loopback());
+        let mut blocked = false;
+        let mut inspect_request = is_non_loopback_ip;
+        let mut safe_search_active = false;
+
+        for block in &self.network_blocks {
+            if !block.is_active_at(
+                interval,
+                #[cfg(test)]
+                &now,
+            ) {
                 continue;
             }
             if !blocked {
@@ -129,11 +284,18 @@ impl PolicySnapshot {
     }
 
     pub fn get_safe_search_enforcement(&self, uri: &http::uri::Uri) -> Option<SafeSearchEnforcement> {
+        let interval = crate::trusted_time::current_interval();
+        #[cfg(test)]
         let now = chrono::Local::now();
         let mut is_safe_search_enabled = false;
 
         for block in &self.network_blocks {
-            if block.is_active(&now) && block.is_safe_search_enabled() {
+            if block.is_active_at(
+                interval,
+                #[cfg(test)]
+                &now,
+            ) && block.is_safe_search_enabled()
+            {
                 is_safe_search_enabled = true;
                 break;
             }
@@ -162,12 +324,15 @@ impl PolicySnapshot {
 #[derive(Debug)]
 pub struct PolicySnapshotCell {
     inner: StdRwLock<Arc<PolicySnapshot>>,
+    generation_tx: watch::Sender<u64>,
 }
 
 impl PolicySnapshotCell {
     pub fn new(initial: PolicySnapshot) -> Self {
+        let (generation_tx, _initial_rx) = watch::channel(0_u64);
         Self {
             inner: StdRwLock::new(Arc::new(initial)),
+            generation_tx,
         }
     }
 
@@ -181,11 +346,18 @@ impl PolicySnapshotCell {
             .clone()
     }
 
+    /// Subscribes to monotonically increasing snapshot publication generations.
+    pub fn subscribe_generation(&self) -> watch::Receiver<u64> {
+        self.generation_tx.subscribe()
+    }
+
     pub fn store(&self, next: PolicySnapshot) {
         let mut guard = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = Arc::new(next);
+        let next_generation = self.generation_tx.borrow().wrapping_add(1);
+        self.generation_tx.send_replace(next_generation);
     }
 }

@@ -480,6 +480,9 @@ use std::path::Path;
         let adapter = ProxyAdapter {
             policy,
             blocked_attempts: Arc::new(BlockedAttemptRecorder::default()),
+            html_injection_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_HTML_INJECTIONS,
+            )),
         };
         (manager, adapter)
     }
@@ -1401,5 +1404,124 @@ mod tun_retry_tests {
         assert_eq!(tun_retry_delay_secs(9), 60);
         assert_eq!(tun_retry_delay_secs(10), 60);
         assert_eq!(tun_retry_delay_secs(1_000_000), 60);
+    }
+}
+
+mod injection_encoding_and_loopback_tests {
+    use super::super::{
+        ProxyAdapter, decompress_html_sync, enforced_query, hosts_equal_ignore_case,
+        is_supported_injection_encoding,
+    };
+    use async_compression::tokio::write::{
+        BrotliEncoder, DeflateEncoder, GzipEncoder, ZstdEncoder,
+    };
+    use bytes::Bytes;
+    use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn repeated_content_encoding_headers_are_rejected_for_injection() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("gzip"),
+        );
+        assert!(is_supported_injection_encoding(&headers));
+
+        headers.append(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("br"),
+        );
+        assert!(!is_supported_injection_encoding(&headers));
+    }
+
+    #[tokio::test]
+    async fn decompress_html_sync_supports_gzip_deflate_br_and_zstd() {
+        let payload = b"<!DOCTYPE html><html><head></head><body>hello ace</body></html>";
+
+        let mut gzip_buf = Vec::new();
+        let mut gzip = GzipEncoder::new(&mut gzip_buf);
+        gzip.write_all(payload).await.unwrap();
+        gzip.shutdown().await.unwrap();
+        assert_eq!(
+            decompress_html_sync("gzip", Bytes::from(gzip_buf), 1024).unwrap(),
+            payload
+        );
+
+        let mut deflate_buf = Vec::new();
+        let mut deflate = DeflateEncoder::new(&mut deflate_buf);
+        deflate.write_all(payload).await.unwrap();
+        deflate.shutdown().await.unwrap();
+        assert_eq!(
+            decompress_html_sync("deflate", Bytes::from(deflate_buf), 1024).unwrap(),
+            payload
+        );
+
+        let mut brotli_buf = Vec::new();
+        let mut brotli = BrotliEncoder::new(&mut brotli_buf);
+        brotli.write_all(payload).await.unwrap();
+        brotli.shutdown().await.unwrap();
+        assert_eq!(
+            decompress_html_sync("br", Bytes::from(brotli_buf), 1024).unwrap(),
+            payload
+        );
+
+        let mut zstd_buf = Vec::new();
+        let mut zstd = ZstdEncoder::new(&mut zstd_buf);
+        zstd.write_all(payload).await.unwrap();
+        zstd.shutdown().await.unwrap();
+        assert_eq!(
+            decompress_html_sync("zstd", Bytes::from(zstd_buf), 1024).unwrap(),
+            payload
+        );
+    }
+
+    #[test]
+    fn decompress_html_sync_caps_output_at_limit_plus_one() {
+        let payload = vec![b'a'; 2048];
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let compressed = rt.block_on(async {
+            let mut gzip_buf = Vec::new();
+            let mut gzip = GzipEncoder::new(&mut gzip_buf);
+            gzip.write_all(&payload).await.unwrap();
+            gzip.shutdown().await.unwrap();
+            gzip_buf
+        });
+
+        let decoded = decompress_html_sync("gzip", Bytes::from(compressed), 128).unwrap();
+        assert_eq!(decoded.len(), 129);
+    }
+
+    #[test]
+    fn is_local_host_recognizes_all_loopback_addresses() {
+        assert!(ProxyAdapter::is_local_host("localhost"));
+        assert!(ProxyAdapter::is_local_host("LOCALHOST."));
+        assert!(ProxyAdapter::is_local_host("127.0.0.1"));
+        assert!(ProxyAdapter::is_local_host("127.0.0.2"));
+        assert!(ProxyAdapter::is_local_host("::1"));
+        assert!(ProxyAdapter::is_local_host("[::1]"));
+        assert!(!ProxyAdapter::is_local_host("8.8.8.8"));
+        assert!(!ProxyAdapter::is_local_host("example.com"));
+    }
+
+    #[test]
+    fn enforced_query_avoids_rewrite_when_already_valid() {
+        assert_eq!(enforced_query("q=rust&safe=active", "safe", "active"), None);
+        assert_eq!(
+            enforced_query("q=rust&safe=off", "safe", "active"),
+            Some("q=rust&safe=active".to_string())
+        );
+        assert_eq!(
+            enforced_query("safe=active&safe=off&q=1", "safe", "active"),
+            Some("q=1&safe=active".to_string())
+        );
+        assert_eq!(
+            enforced_query("", "safe", "active"),
+            Some("safe=active".to_string())
+        );
+        assert!(hosts_equal_ignore_case("WWW.GOOGLE.COM.", "www.google.com"));
+        assert!(!hosts_equal_ignore_case("google.com", "forcesafesearch.google.com"));
     }
 }

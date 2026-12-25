@@ -136,6 +136,7 @@ impl NetworkManager {
             self.network_blocks = network_blocks;
             self.release_unused_site_pack_pools();
             self.resistance_mode.script_tree = script_tree;
+            self.refresh_script_tree_snapshot();
             self.publish_snapshot();
             Ok::<(), NetworkManagerOpErr>(())
         })();

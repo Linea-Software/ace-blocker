@@ -27,8 +27,7 @@ use mitm_proxy::{
     ProxyConfig, RequestAction, RequestBodyMode, RequestInspector, ResponseAction,
     ResponseBodyMode, ResponseInspector,
 };
-use tokio::io::AsyncReadExt;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tracing::{debug, error, info, warn};
 
 use crate::db::EngineDB;
@@ -55,15 +54,89 @@ use ace_tun::{ConnectionInfo, Rule, RuleAction, RuleProtocol, TunRedirect};
 pub struct ProxyAdapter {
     pub policy: Arc<PolicySnapshotCell>,
     blocked_attempts: Arc<BlockedAttemptRecorder>,
+    html_injection_semaphore: Arc<Semaphore>,
 }
 
 const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CONCURRENT_HTML_INJECTIONS: usize = 4;
 
 impl ProxyAdapter {
     /// Keep loopback traffic outside the interception and blocking path.
     fn is_local_host(host: &str) -> bool {
         let trimmed = host.trim_matches(['[', ']']).trim_end_matches('.');
-        trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
+        trimmed.eq_ignore_ascii_case("localhost")
+            || trimmed
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    }
+
+    async fn connect_host_policy_offloaded(
+        snapshot: &Arc<crate::manager::PolicySnapshot>,
+        host: &str,
+    ) -> (crate::core::BlockingResult, bool) {
+        if let Some(cached) = snapshot.connect_host_policy_if_cached(host) {
+            return cached;
+        }
+        let snapshot_clone = Arc::clone(snapshot);
+        let owned_host = host.to_owned();
+        match tokio::task::spawn_blocking(move || snapshot_clone.connect_host_policy(&owned_host))
+            .await
+        {
+            Ok(decision) => decision,
+            Err(error) => {
+                // AE-04 fail-open on unexpected blocking-task failure.
+                warn!(%error, "connect host policy lookup task failed; failing open");
+                (crate::core::BlockingResult::NotBlocked, false)
+            }
+        }
+    }
+
+    async fn evaluate_request_head_offloaded(
+        snapshot: &Arc<crate::manager::PolicySnapshot>,
+        uri: &http::Uri,
+        include_safe_search: bool,
+    ) -> (
+        crate::core::BlockingResult,
+        Option<crate::core::SafeSearchEnforcement>,
+    ) {
+        if let Some(cached) = snapshot.evaluate_request_head_if_cached(uri, include_safe_search) {
+            return cached;
+        }
+        let snapshot_clone = Arc::clone(snapshot);
+        let owned_uri = uri.clone();
+        match tokio::task::spawn_blocking(move || {
+            snapshot_clone.evaluate_request_head(&owned_uri, include_safe_search)
+        })
+        .await
+        {
+            Ok(decision) => decision,
+            Err(error) => {
+                warn!(%error, "request head policy lookup task failed; failing open");
+                (crate::core::BlockingResult::NotBlocked, None)
+            }
+        }
+    }
+
+    async fn should_terminate_tunnel_with_snapshot(
+        snapshot: &Arc<crate::manager::PolicySnapshot>,
+        authority: &http::uri::Authority,
+        is_intercepted: bool,
+    ) -> bool {
+        let host = authority.host();
+        if Self::is_local_host(host) {
+            return false;
+        }
+
+        let (blocking_result, requires_interception) =
+            Self::connect_host_policy_offloaded(snapshot, host).await;
+        if blocking_result.is_blocked() {
+            // Only hostname-level HTTPS blocks use an intercepted TLS response.
+            // IP targets and other ports must terminate even if intercepted.
+            return is_ip_literal_host(host)
+                || authority.port_u16().unwrap_or(443) != 443
+                || !is_intercepted;
+        }
+        requires_interception != is_intercepted
     }
 
     /// Build a 404 + Clear-Site-Data response matching the mitm-proxy handler.
@@ -75,12 +148,6 @@ impl ProxyAdapter {
             .body(Bytes::new())
             .expect("Failed to build block response")
     }
-}
-
-fn normalize_proxy_host(host: &str) -> String {
-    host.trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
 }
 
 fn is_ip_literal_host(host: &str) -> bool {
@@ -130,10 +197,21 @@ fn is_html_content_type(headers: &http::HeaderMap) -> bool {
         .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("text/html"))
 }
 
+fn hosts_equal_ignore_case(left: &str, right: &str) -> bool {
+    left.trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(right.trim_matches(['[', ']']).trim_end_matches('.'))
+}
+
 fn is_supported_injection_encoding(headers: &http::HeaderMap) -> bool {
-    let Some(raw_encoding) = headers.get(http::header::CONTENT_ENCODING) else {
+    let mut values = headers.get_all(http::header::CONTENT_ENCODING).iter();
+    let Some(raw_encoding) = values.next() else {
         return true;
     };
+    // Reject repeated Content-Encoding headers instead of decoding only the first.
+    if values.next().is_some() {
+        return false;
+    }
     let Ok(encoding) = raw_encoding.to_str() else {
         return false;
     };
@@ -145,6 +223,70 @@ fn is_supported_injection_encoding(headers: &http::HeaderMap) -> bool {
         || trimmed.eq_ignore_ascii_case("deflate")
         || trimmed.eq_ignore_ascii_case("br")
         || trimmed.eq_ignore_ascii_case("zstd")
+}
+
+enum HtmlInjectionOutcome {
+    Injected(String),
+    SkippedOversized,
+    SkippedNonUtf8(std::str::Utf8Error),
+    UnsupportedEncoding,
+    DecompressFailed(std::io::Error),
+}
+
+/// Polls an in-memory `async_compression` decoder synchronously so
+/// decompression, UTF-8 validation, and HTML rewriting share one
+/// `spawn_blocking` call without creating a nested Tokio runtime.
+fn decompress_html_sync(
+    content_encoding: &str,
+    body_bytes: Bytes,
+    max_bytes: usize,
+) -> Result<Vec<u8>, std::io::Error> {
+    let initial_capacity = body_bytes.len().saturating_mul(3).min(max_bytes + 1);
+    let cursor = std::io::Cursor::new(body_bytes);
+    let mut decoder: Box<dyn tokio::io::AsyncRead + Unpin> = match content_encoding {
+        "gzip" | "x-gzip" => Box::new(GzipDecoder::new(cursor)),
+        "deflate" => Box::new(DeflateDecoder::new(cursor)),
+        "br" => Box::new(BrotliDecoder::new(cursor)),
+        "zstd" => Box::new(ZstdDecoder::new(cursor)),
+        other => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!("unsupported content encoding: {other}"),
+            ));
+        }
+    };
+
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    let mut decoded = Vec::with_capacity(initial_capacity);
+    let mut chunk = [0_u8; 8192];
+
+    loop {
+        let remaining = (max_bytes + 1).saturating_sub(decoded.len());
+        if remaining == 0 {
+            break;
+        }
+        let slice_len = remaining.min(chunk.len());
+        let mut read_buf = tokio::io::ReadBuf::new(&mut chunk[..slice_len]);
+        match std::pin::Pin::new(decoder.as_mut()).poll_read(&mut context, &mut read_buf) {
+            std::task::Poll::Ready(Ok(())) => {
+                let filled = read_buf.filled();
+                if filled.is_empty() {
+                    break;
+                }
+                decoded.extend_from_slice(filled);
+            }
+            std::task::Poll::Ready(Err(error)) => return Err(error),
+            std::task::Poll::Pending => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "in-memory decompression unexpectedly returned Pending",
+                ));
+            }
+        }
+    }
+
+    Ok(decoded)
 }
 
 fn is_injectable_html_response(response: &BufferedResponse) -> bool {
@@ -175,24 +317,39 @@ fn is_injectable_html_response(response: &BufferedResponse) -> bool {
 /// of the enforced key. Substrings and conflicting duplicates are not proof
 /// that Safe Search is enabled.
 fn enforced_query(query: &str, key: &str, value: &str) -> Option<String> {
-    let parameters: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
-    let matching: Vec<_> = parameters.iter().filter(|(name, _)| name == key).collect();
-    if matching.len() == 1 && matching[0].1 == value {
+    let mut matching_count = 0usize;
+    let mut matches_expected_value = false;
+
+    for (name, param_value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if name == key {
+            matching_count += 1;
+            matches_expected_value = param_value == value;
+            if matching_count > 1 || !matches_expected_value {
+                break;
+            }
+        }
+    }
+
+    if matching_count == 1 && matches_expected_value {
         return None;
     }
 
-    let mut retained: Vec<&str> = query
-        .split('&')
-        .filter(|part| {
-            !part.is_empty()
-                && !url::form_urlencoded::parse(part.as_bytes()).any(|(name, _)| name == key)
-        })
-        .collect();
-    let enforced = url::form_urlencoded::Serializer::new(String::new())
+    let mut rewritten = String::with_capacity(query.len() + key.len() + value.len() + 2);
+    for part in query.split('&') {
+        if part.is_empty()
+            || url::form_urlencoded::parse(part.as_bytes()).any(|(name, _)| name == key)
+        {
+            continue;
+        }
+        if !rewritten.is_empty() {
+            rewritten.push('&');
+        }
+        rewritten.push_str(part);
+    }
+    let enforced = url::form_urlencoded::Serializer::new(rewritten)
         .append_pair(key, value)
         .finish();
-    retained.push(&enforced);
-    Some(retained.join("&"))
+    Some(enforced)
 }
 
 fn safe_search_redirect(location: &http::Uri) -> Option<BufferedResponse> {
@@ -228,7 +385,9 @@ impl RequestInspector for ProxyAdapter {
             return ConnectAction::Continue;
         }
 
-        let (blocking_result, _requires_interception) = self.policy.load().connect_host_policy(host);
+        let snapshot = self.policy.load();
+        let (blocking_result, _requires_interception) =
+            Self::connect_host_policy_offloaded(&snapshot, host).await;
 
         if blocking_result.is_blocked() {
             self.blocked_attempts.record();
@@ -253,30 +412,17 @@ impl RequestInspector for ProxyAdapter {
         authority: &http::uri::Authority,
         is_intercepted: bool,
     ) -> bool {
-        let host = authority.host();
-        if Self::is_local_host(host) {
-            return false;
-        }
-
-        let (blocking_result, requires_interception) = self.policy.load().connect_host_policy(host);
-        if blocking_result.is_blocked() {
-            // Only hostname-level HTTPS blocks use an intercepted TLS response.
-            // IP targets and other ports must terminate even if intercepted.
-            return is_ip_literal_host(host)
-                || authority.port_u16().unwrap_or(443) != 443
-                || !is_intercepted;
-        }
-        requires_interception != is_intercepted
+        let snapshot = self.policy.load();
+        Self::should_terminate_tunnel_with_snapshot(&snapshot, authority, is_intercepted).await
     }
 
     async fn should_terminate_blocked_tunnel(&self, authority: &http::uri::Authority) -> bool {
         // A synthetic 404 is tied to the original blocked CONNECT. Once the
         // hostname becomes allowed, close it even if another rule still needs
         // TLS inspection, so a new CONNECT uses the current policy.
-        !self
-            .policy
-            .load()
-            .connect_host_policy(authority.host())
+        let snapshot = self.policy.load();
+        !Self::connect_host_policy_offloaded(&snapshot, authority.host())
+            .await
             .0
             .is_blocked()
     }
@@ -284,18 +430,27 @@ impl RequestInspector for ProxyAdapter {
     async fn should_terminate_upgraded(&self, meta: &ConnMeta, uri: &http::Uri) -> bool {
         let snapshot = self.policy.load();
         if let Ok(authority) = meta.authority.parse::<http::uri::Authority>() {
-            if meta.is_tls && self.should_terminate_tunnel(&authority, true).await {
+            if meta.is_tls
+                && Self::should_terminate_tunnel_with_snapshot(&snapshot, &authority, true).await
+            {
                 return true;
             }
             // Transparent HTTP carries the actual original TCP destination
             // in ConnMeta; its HTTP URI can identify a separate virtual host.
             // A later IP policy change must terminate the stream too.
-            if !meta.is_tls && snapshot.connect_host_policy(authority.host()).0.is_blocked() {
+            if !meta.is_tls
+                && Self::connect_host_policy_offloaded(&snapshot, authority.host())
+                    .await
+                    .0
+                    .is_blocked()
+            {
                 return true;
             }
         }
         !matches!(
-            snapshot.is_uri_blocked(uri),
+            Self::evaluate_request_head_offloaded(&snapshot, uri, false)
+                .await
+                .0,
             crate::core::BlockingResult::NotBlocked
         )
     }
@@ -330,18 +485,10 @@ impl RequestInspector for ProxyAdapter {
         }
 
         // ── Block check & safe-search enforcement ──────────────────
-        let (blocking_result, safe_search_enforcement) = {
-            let snapshot = self.policy.load();
-            let blocking = snapshot.is_uri_blocked(uri);
-            let safe_search = if matches!(blocking, crate::core::BlockingResult::NotBlocked)
-                && method != http::Method::CONNECT
-            {
-                snapshot.get_safe_search_enforcement(uri)
-            } else {
-                None
-            };
-            (blocking, safe_search)
-        };
+        let snapshot = self.policy.load();
+        let (blocking_result, safe_search_enforcement) =
+            Self::evaluate_request_head_offloaded(&snapshot, uri, method != http::Method::CONNECT)
+                .await;
 
         // Explicit blocks take precedence over Safe Search redirects.
         if !matches!(blocking_result, crate::core::BlockingResult::NotBlocked) {
@@ -352,7 +499,7 @@ impl RequestInspector for ProxyAdapter {
         if let Some(enforcement) = safe_search_enforcement {
             match enforcement {
                 crate::core::SafeSearchEnforcement::DomainRedirection { target_host } => {
-                    if normalize_proxy_host(host) != normalize_proxy_host(&target_host) {
+                    if !hosts_equal_ignore_case(host, &target_host) {
                         let mut new_uri_parts = uri.clone().into_parts();
                         match http::uri::Authority::from_str(&target_host).ok().and_then(
                             |authority| {
@@ -520,36 +667,76 @@ impl ResponseInspector for ProxyAdapter {
             .trim()
             .to_ascii_lowercase();
 
-        let html_string = if content_encoding.is_empty() || content_encoding == "identity" {
-            if res.body().len() > MAX_INJECTABLE_HTML_BYTES {
-                debug!(%host, "skipping resistance injection for oversized HTML body");
-                return ResponseAction::Continue;
-            }
-            match std::str::from_utf8(res.body()) {
-                Ok(text) => text.to_owned(),
-                Err(error) => {
-                    debug!(%host, %error, "skipping resistance injection for non-UTF-8 HTML body");
-                    return ResponseAction::Continue;
+        let is_uncompressed = content_encoding.is_empty() || content_encoding == "identity";
+        if is_uncompressed && res.body().len() > MAX_INJECTABLE_HTML_BYTES {
+            debug!(%host, "skipping resistance injection for oversized HTML body");
+            return ResponseAction::Continue;
+        }
+
+        // Cap concurrent HTML decompression/DOM-rewrite tasks to bound peak memory.
+        let Ok(_injection_permit) = self.html_injection_semaphore.acquire().await else {
+            return ResponseAction::Continue;
+        };
+
+        // Generate one nonce and apply it to every enforcing CSP header.
+        // Browsers enforce repeated CSP headers independently, so every
+        // policy must authorize the injected scripts.
+        let nonce = generate_nonce();
+        let body_bytes = res.body().clone();
+        let host_for_injection = host.clone();
+        let nonce_for_injection = nonce.clone();
+
+        // Decompression, UTF-8 validation, and HTML5 DOM rewriting are all
+        // CPU/memory-bound; run them together in one blocking task off Tokio workers.
+        let outcome = match tokio::task::spawn_blocking(move || {
+            let html_string = if content_encoding.is_empty() || content_encoding == "identity" {
+                match std::str::from_utf8(&body_bytes) {
+                    Ok(text) => text.to_owned(),
+                    Err(error) => return HtmlInjectionOutcome::SkippedNonUtf8(error),
                 }
-            }
-        } else {
-            let body_bytes = res.body().clone();
-            let cursor = std::io::Cursor::new(body_bytes);
-            let decoder: Box<dyn tokio::io::AsyncRead + Unpin + Send> =
+            } else {
                 match content_encoding.as_str() {
-                    "gzip" | "x-gzip" => Box::new(GzipDecoder::new(cursor)),
-                    "deflate" => Box::new(DeflateDecoder::new(cursor)),
-                    "br" => Box::new(BrotliDecoder::new(cursor)),
-                    "zstd" => Box::new(ZstdDecoder::new(cursor)),
-                    _ => return ResponseAction::Continue,
+                    "gzip" | "x-gzip" | "deflate" | "br" | "zstd" => {}
+                    _ => return HtmlInjectionOutcome::UnsupportedEncoding,
+                }
+                let decoded_bytes = match decompress_html_sync(
+                    &content_encoding,
+                    body_bytes,
+                    MAX_INJECTABLE_HTML_BYTES,
+                ) {
+                    Ok(bytes) => bytes,
+                    Err(error) => return HtmlInjectionOutcome::DecompressFailed(error),
                 };
-            let mut bounded_reader = decoder.take((MAX_INJECTABLE_HTML_BYTES + 1) as u64);
-            let mut decoded_bytes = Vec::new();
-            if let Err(error) = bounded_reader.read_to_end(&mut decoded_bytes).await {
-                error!("Failed to decompress body for {host}: {error}");
+                if decoded_bytes.len() > MAX_INJECTABLE_HTML_BYTES {
+                    return HtmlInjectionOutcome::SkippedOversized;
+                }
+                match String::from_utf8(decoded_bytes) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        return HtmlInjectionOutcome::SkippedNonUtf8(error.utf8_error());
+                    }
+                }
+            };
+
+            HtmlInjectionOutcome::Injected(inject_scripts_with_nonce(
+                &host_for_injection,
+                html_string,
+                &scripts,
+                &nonce_for_injection,
+            ))
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                error!("Resistance script injection task failed for {host}: {error}");
                 return ResponseAction::Continue;
             }
-            if decoded_bytes.len() > MAX_INJECTABLE_HTML_BYTES {
+        };
+
+        let new_html = match outcome {
+            HtmlInjectionOutcome::Injected(rewritten) => rewritten,
+            HtmlInjectionOutcome::SkippedOversized => {
                 warn!(
                     %host,
                     limit = MAX_INJECTABLE_HTML_BYTES,
@@ -557,37 +744,13 @@ impl ResponseInspector for ProxyAdapter {
                 );
                 return ResponseAction::Continue;
             }
-            match String::from_utf8(decoded_bytes) {
-                Ok(text) => text,
-                Err(error) => {
-                    debug!(%host, %error, "skipping resistance injection for non-UTF-8 decompressed HTML");
-                    return ResponseAction::Continue;
-                }
+            HtmlInjectionOutcome::SkippedNonUtf8(error) => {
+                debug!(%host, %error, "skipping resistance injection for non-UTF-8 HTML body");
+                return ResponseAction::Continue;
             }
-        };
-
-        // Generate one nonce and apply it to every enforcing CSP header.
-        // Browsers enforce repeated CSP headers independently, so every
-        // policy must authorize the injected scripts.
-        let nonce = generate_nonce();
-        let host_for_injection = host.clone();
-        let nonce_for_injection = nonce.clone();
-
-        // Full HTML5 DOM parsing and serialization on large pages (e.g. YouTube)
-        // is CPU-bound; keep it off Tokio's network I/O worker threads.
-        let new_html = match tokio::task::spawn_blocking(move || {
-            inject_scripts_with_nonce(
-                &host_for_injection,
-                html_string,
-                &scripts,
-                &nonce_for_injection,
-            )
-        })
-        .await
-        {
-            Ok(rewritten) => rewritten,
-            Err(error) => {
-                error!("Resistance script injection task failed for {host}: {error}");
+            HtmlInjectionOutcome::UnsupportedEncoding => return ResponseAction::Continue,
+            HtmlInjectionOutcome::DecompressFailed(error) => {
+                error!("Failed to decompress body for {host}: {error}");
                 return ResponseAction::Continue;
             }
         };
@@ -836,6 +999,7 @@ impl AceProxy {
         let adapter = Arc::new(ProxyAdapter {
             policy,
             blocked_attempts: Arc::new(BlockedAttemptRecorder::default()),
+            html_injection_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HTML_INJECTIONS)),
         });
 
         let listen_addr = SocketAddr::from_str(&format!("127.0.0.1:{}", listen_port))?;
@@ -882,6 +1046,7 @@ impl AceProxy {
             adapter.clone() as Arc<dyn ResponseInspector>,
             adapter.policy.clone(),
         )
+        .with_policy_change_rx(adapter.policy.subscribe_generation())
         .with_http3_sni_policy(Arc::new(move |host| {
             if ProxyAdapter::is_local_host(host) {
                 return false;

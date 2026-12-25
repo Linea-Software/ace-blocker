@@ -60,6 +60,7 @@ pub struct NetworkManager {
 
     /// Manages resistance mode including scripts, settings, and lock
     resistance_mode: ResistanceModeManager,
+    cached_script_tree: Arc<InjectableScriptTree>,
 
     account_manager: AccountManager,
     safe_search_enforcements: Arc<HashMap<String, SafeSearchEnforcement>>,
@@ -72,9 +73,14 @@ impl NetworkManager {
             self.network_blocks.values().cloned().collect(),
             self.safe_search_enforcements.clone(),
             self.resistance_mode.enabled,
-            Arc::new(self.resistance_mode.script_tree.clone()),
+            self.cached_script_tree.clone(),
             self.account_manager.clone(),
         )
+    }
+
+    /// Refreshes the shared `Arc<InjectableScriptTree>` after script mutations.
+    pub(crate) fn refresh_script_tree_snapshot(&mut self) {
+        self.cached_script_tree = Arc::new(self.resistance_mode.script_tree.clone());
     }
 
     /// Publishes an immutable proxy-ready snapshot of the current policy.
@@ -92,7 +98,8 @@ impl NetworkManager {
     /// Re-publishes the live policy snapshot after direct test-only mutations
     /// via [`Self::get_resistance_mode_mut`].
     #[cfg(test)]
-    pub fn sync_policy_snapshot(&self) {
+    pub fn sync_policy_snapshot(&mut self) {
+        self.refresh_script_tree_snapshot();
         self.publish_snapshot();
     }
 
@@ -124,11 +131,12 @@ impl NetworkManager {
         // An invalid lock must never be silently replaced with an inactive one.
 
         let safe_search_enforcements = Arc::new(Self::load_safe_search_enforcements(&db)?);
+        let cached_script_tree = Arc::new(resistance_mode.script_tree.clone());
         let initial_snapshot = crate::manager::PolicySnapshot::new(
             network_blocks.values().cloned().collect(),
             safe_search_enforcements.clone(),
             resistance_mode.enabled,
-            Arc::new(resistance_mode.script_tree.clone()),
+            cached_script_tree.clone(),
             account_manager.clone(),
         );
 
@@ -138,6 +146,7 @@ impl NetworkManager {
             db: db.clone(),
             in_flight_site_pack_syncs: Arc::new(Mutex::new(HashSet::new())),
             resistance_mode,
+            cached_script_tree,
             account_manager,
             safe_search_enforcements,
             policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
@@ -167,11 +176,12 @@ impl NetworkManager {
     pub fn new_empty(db: Arc<EngineDB>, account_manager: AccountManager) -> NetworkManager {
         let safe_search_enforcements = Arc::new(HashMap::new());
         let resistance_mode = ResistanceModeManager::default();
+        let cached_script_tree = Arc::new(resistance_mode.script_tree.clone());
         let initial_snapshot = crate::manager::PolicySnapshot::new(
             Vec::new(),
             safe_search_enforcements.clone(),
             resistance_mode.enabled,
-            Arc::new(resistance_mode.script_tree.clone()),
+            cached_script_tree.clone(),
             account_manager.clone(),
         );
         NetworkManager {
@@ -180,6 +190,7 @@ impl NetworkManager {
             db: db.clone(),
             in_flight_site_pack_syncs: Arc::new(Mutex::new(HashSet::new())),
             resistance_mode,
+            cached_script_tree,
             account_manager,
             safe_search_enforcements,
             policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
@@ -430,7 +441,7 @@ impl NetworkManager {
                     .map(|dt| dt.with_timezone(&chrono::Local))
             });
 
-            let site_pack = SitePack::from(
+            let site_pack = SitePack::from_existing(
                 site_pack_id.clone(),
                 remote_id,
                 model.name,

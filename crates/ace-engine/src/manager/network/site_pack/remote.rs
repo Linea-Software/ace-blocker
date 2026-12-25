@@ -605,7 +605,7 @@ impl NetworkManager {
                         .map(|dt| dt.with_timezone(&chrono::Local))
                 });
 
-                let site_pack = crate::core::SitePack::from(
+                let site_pack = crate::core::SitePack::from_existing(
                     site_pack_id.clone(),
                     remote_id,
                     model.name.clone(),

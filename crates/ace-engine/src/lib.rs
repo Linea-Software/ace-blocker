@@ -200,8 +200,14 @@ pub async fn run() -> Result<()> {
 }
 
 fn setup_logging() -> WorkerGuard {
-    let filter_directives = "info,ace_proxy=trace,ace_tun=debug,mitm_proxy=debug";
-    let filter = EnvFilter::new(filter_directives);
+    let default_directives = if cfg!(not(debug_assertions)) {
+        "info"
+    } else {
+        "info,ace_engine=debug,ace_tun=debug,mitm_proxy=debug"
+    };
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(default_directives));
+    let service_mode = crate::platform::in_service_mode();
 
     // Setup logging to file. A failure to create the log file (error.g. a stale
     // file owned by a previous SYSTEM service run, or a locked-down account)
@@ -220,14 +226,16 @@ fn setup_logging() -> WorkerGuard {
     match file_appender {
         Ok(file_appender) => {
             let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+            let stdout_layer = (!service_mode)
+                .then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stdout));
 
             tracing_subscriber::registry()
                 .with(filter)
-                .with(tracing_subscriber::fmt::layer().with_writer(std::io::stdout))
+                .with(stdout_layer)
                 .with(
                     tracing_subscriber::fmt::layer()
                         .with_writer(non_blocking)
-                        .with_ansi(true),
+                        .with_ansi(false),
                 )
                 .init();
 
@@ -244,7 +252,7 @@ fn setup_logging() -> WorkerGuard {
                 .with(
                     tracing_subscriber::fmt::layer()
                         .with_writer(non_blocking)
-                        .with_ansi(true),
+                        .with_ansi(!service_mode),
                 )
                 .init();
             guard

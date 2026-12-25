@@ -5,10 +5,13 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
+use std::time::Duration;
 
 use tokio::sync::Notify;
 
 use crate::db::EngineDB;
+
+const BATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct BlockedAttemptRecorder {
@@ -27,8 +30,15 @@ impl BlockedAttemptRecorder {
     }
 
     async fn next_batch(&self) -> u64 {
+        self.next_batch_with_debounce(BATCH_DEBOUNCE).await
+    }
+
+    async fn next_batch_with_debounce(&self, debounce: Duration) -> u64 {
         loop {
             self.notification.notified().await;
+            if !debounce.is_zero() {
+                tokio::time::sleep(debounce).await;
+            }
             let count = self.pending.swap(0, Ordering::Relaxed);
             if count != 0 {
                 return count;
@@ -120,6 +130,36 @@ mod tests {
             task.await.unwrap();
         }
 
-        assert_eq!(recorder.next_batch().await, 800);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), recorder.next_batch())
+                .await
+                .unwrap(),
+            800
+        );
+    }
+
+    #[tokio::test]
+    async fn staggered_records_within_debounce_window_batch_together() {
+        let recorder = Arc::new(BlockedAttemptRecorder::default());
+        let batch_recorder = Arc::clone(&recorder);
+        let batch_task = tokio::spawn(async move {
+            batch_recorder
+                .next_batch_with_debounce(Duration::from_millis(80))
+                .await
+        });
+
+        recorder.record();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        recorder.record();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        recorder.record();
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), batch_task)
+                .await
+                .unwrap()
+                .unwrap(),
+            3
+        );
     }
 }

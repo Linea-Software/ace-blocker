@@ -121,6 +121,7 @@ impl NetworkManager {
             .resistance_mode
             .script_tree
             .set_script_enabled(id, enabled);
+        self.refresh_script_tree_snapshot();
         self.publish_snapshot();
         Ok(changed)
     }
@@ -300,6 +301,7 @@ impl NetworkManager {
 
             self.resistance_mode.script_tree = previous_tree;
             self.resistance_mode.scripts_load_error = previous_load_error;
+            self.refresh_script_tree_snapshot();
             self.publish_snapshot();
             if let Err(error) = crate::core::utils::remove_superseded_dir(&failed_dir) {
                 warn!(%error, path = %failed_dir.display(),
@@ -343,6 +345,7 @@ impl NetworkManager {
                 info!("Resistance engine reloaded successfully.");
                 self.resistance_mode.script_tree = new_tree;
                 self.resistance_mode.scripts_load_error = None;
+                self.refresh_script_tree_snapshot();
                 self.publish_snapshot();
                 Ok(())
             }
@@ -353,6 +356,7 @@ impl NetworkManager {
                 );
                 self.resistance_mode.script_tree = old_tree;
                 self.resistance_mode.scripts_load_error = Some(error.to_string());
+                self.refresh_script_tree_snapshot();
                 self.publish_snapshot();
                 Err(error)
             }

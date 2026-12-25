@@ -8,6 +8,7 @@ use chrono::{DateTime, Local};
 use http;
 use moka::sync::Cache;
 use parking_lot::RwLock;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{
     Arc,
@@ -80,6 +81,7 @@ pub struct NetworkBlock {
 
     // Cache only rule decisions; the enabled switch and schedule are checked by callers.
     results_cache: Cache<UriHash, BlockingResult>,
+    cache_generation: Arc<AtomicU64>,
     cache_counters: Arc<CacheCounters>,
 }
 
@@ -130,6 +132,7 @@ impl NetworkBlock {
             results_cache: Cache::builder()
                 .max_capacity(NETWORK_BLOCK_RESULTS_CACHE_MAX_SIZE)
                 .build(),
+            cache_generation: Arc::new(AtomicU64::new(0)),
             cache_counters: Arc::new(CacheCounters::default()),
         }
     }
@@ -165,6 +168,7 @@ impl NetworkBlock {
             results_cache: Cache::builder()
                 .max_capacity(NETWORK_BLOCK_RESULTS_CACHE_MAX_SIZE)
                 .build(),
+            cache_generation: Arc::new(AtomicU64::new(0)),
             cache_counters: Arc::new(CacheCounters::default()),
         }
     }
@@ -234,6 +238,11 @@ impl NetworkBlock {
         self.name = name;
     }
 
+    fn invalidate_cache(&self) {
+        self.cache_generation.fetch_add(1, Ordering::AcqRel);
+        self.results_cache.invalidate_all();
+    }
+
     pub fn add_user_defined_entries(
         &mut self,
         rules: Vec<UserDefinedRule>,
@@ -241,18 +250,18 @@ impl NetworkBlock {
         self.user_defined_rules
             .add_rules(rules)
             .map_err(NetworkBlockOpErr::UserRulesAdditionError)?;
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
         Ok(())
     }
 
     pub(crate) fn replace_user_defined_rules(&mut self, rules: UserDefinedRules) {
         self.user_defined_rules = rules;
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
     }
 
     pub(crate) fn replace_exceptions(&mut self, rules: RegexRules) {
         self.exceptions = rules;
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
     }
 
     pub fn remove_user_defined_entry(
@@ -262,7 +271,7 @@ impl NetworkBlock {
         self.user_defined_rules
             .remove_rule(rule)
             .map_err(NetworkBlockOpErr::UserRulesRemovalError)?;
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -271,7 +280,7 @@ impl NetworkBlock {
         self.exceptions.add_patterns(patterns).map_err(|error| {
             NetworkBlockOpErr::EntriesAdditionError(error, format!("{:?}", patterns_clone))
         })?;
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -279,7 +288,7 @@ impl NetworkBlock {
         self.exceptions
             .remove_pattern(pattern)
             .map_err(|error| NetworkBlockOpErr::EntriesRemovalError(error, pattern.to_string()))?;
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -289,7 +298,7 @@ impl NetworkBlock {
         site_pack: Arc<RwLock<SitePack>>,
     ) -> Result<(), NetworkBlockOpErr> {
         self.site_packs.insert(site_pack_id, site_pack);
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -299,13 +308,13 @@ impl NetworkBlock {
 
     pub fn remove_site_pack(&mut self, site_pack_id: &SitePackId) {
         self.site_packs.remove(site_pack_id);
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
     }
 
     /// Existing packs can change their membership independently of this block.
     /// Call after activating a new pack database.
     pub(crate) fn invalidate_results_cache(&self) {
-        self.results_cache.invalidate_all();
+        self.invalidate_cache();
     }
 
     #[cfg(test)]
@@ -334,6 +343,7 @@ impl NetworkBlock {
             && self.safe_search == previous.safe_search
         {
             self.results_cache = previous.results_cache.clone();
+            self.cache_generation = previous.cache_generation.clone();
             self.cache_counters = previous.cache_counters.clone();
         }
     }
@@ -358,9 +368,17 @@ impl NetworkBlock {
         }
         self.cache_counters.record_miss();
 
+        let generation = self.cache_generation.load(Ordering::Acquire);
         match self.get_internal_content_blocking_result(entry) {
             Ok(blocking_result) => {
-                self.results_cache.insert(uri_hash, blocking_result.clone());
+                // Skip insertion if an invalidation raced with this lookup.
+                if self.cache_generation.load(Ordering::Acquire) == generation {
+                    self.results_cache.insert(uri_hash.clone(), blocking_result.clone());
+                    // Re-check after insert to close the TOCTOU window with invalidate_cache().
+                    if self.cache_generation.load(Ordering::Acquire) != generation {
+                        self.results_cache.invalidate(&uri_hash);
+                    }
+                }
                 blocking_result
             }
             Err(error) => {
@@ -372,13 +390,52 @@ impl NetworkBlock {
         }
     }
 
+    /// Returns `Some(decision)` only when this URI can be evaluated without any
+    /// cold site-pack SQLite lookup.
+    pub(crate) fn is_content_blocked_if_cached(
+        &self,
+        entry: &http::uri::Uri,
+    ) -> Option<BlockingResult> {
+        let uri_hash = UriHash::from_uri(entry);
+        if let Some(blocking_result) = self.results_cache.get(&uri_hash) {
+            return Some(blocking_result);
+        }
+        if let Some(host) = entry.host() {
+            let normalized_host = normalize_site_pack_host(host);
+            for pack in self.site_packs.values() {
+                if pack.read().peek_blocking_result(&normalized_host).is_none() {
+                    return None;
+                }
+            }
+        }
+        Some(self.is_content_blocked(entry))
+    }
+
+    /// Returns `Some(blocked)` only when host-level rules and site-pack checks
+    /// can be answered strictly from memory without a cold SQLite lookup.
+    pub(crate) fn blocks_host_if_cached(&self, host: &str) -> Option<bool> {
+        if self.user_defined_rules.matches_host(host) {
+            return Some(true);
+        }
+        let normalized_host = normalize_site_pack_host(host);
+        for pack in self.site_packs.values() {
+            match pack.read().peek_blocking_result(&normalized_host) {
+                Some(BlockingResult::Blocked) => return Some(true),
+                Some(BlockingResult::NotBlocked) => {}
+                None => return None,
+            }
+        }
+        Some(false)
+    }
+
     fn blocks_host_without_request_path(&self, host: &str) -> bool {
         if self.user_defined_rules.matches_host(host) {
             return true;
         }
 
+        let normalized_host = normalize_site_pack_host(host);
         for pack in self.site_packs.values() {
-            if pack.read().blocking_result(host) == BlockingResult::Blocked {
+            if pack.read().blocking_result(&normalized_host) == BlockingResult::Blocked {
                 return true;
             }
         }
@@ -396,11 +453,11 @@ impl NetworkBlock {
     /// Returns whether this block needs the decrypted HTTP request to make a
     /// correct decision for `host`.
     ///
-    /// Regex rules can target arbitrary paths/queries, so while one is active we
-    /// must inspect requests. Exceptions only require inspection for hosts that
+    /// Regex rules whose scope cannot be narrowed to a literal host still
+    /// inspect all hosts. Exceptions only require inspection for hosts that
     /// this block would otherwise block at hostname level.
     pub(crate) fn requires_request_inspection_for_host(&self, host: &str) -> bool {
-        self.user_defined_rules.has_regex_rules()
+        self.user_defined_rules.has_regex_rules_for_host(host)
             || (!self.exceptions.is_empty() && self.blocks_host_without_request_path(host))
     }
 
@@ -410,23 +467,33 @@ impl NetworkBlock {
         &self,
         entry: &http::uri::Uri,
     ) -> Result<BlockingResult, crate::db::error::DBError> {
-        let entry_string = entry.to_string();
-        if self.exceptions.contains(entry_string.as_str()) {
+        let needs_uri_string =
+            !self.exceptions.is_empty() || self.user_defined_rules.has_regex_rules();
+        let entry_string = needs_uri_string.then(|| entry.to_string());
+
+        if !self.exceptions.is_empty()
+            && let Some(uri_text) = entry_string.as_deref()
+            && self.exceptions.contains(uri_text)
+        {
             return Ok(BlockingResult::NotBlocked);
         }
 
-        if self.user_defined_rules.matches_uri(entry) {
+        if self
+            .user_defined_rules
+            .matches_uri_with_cached_string(entry, entry_string.as_deref())
+        {
             return Ok(BlockingResult::Blocked);
         }
 
         let mut first_error = None;
         if let Some(host) = entry.host() {
+            let normalized_host = normalize_site_pack_host(host);
             for pack in self.site_packs.values() {
                 let pack = pack.read();
 
-                match pack.try_blocking_result(host) {
+                match pack.try_blocking_result(&normalized_host) {
                     Ok(BlockingResult::Blocked) => {
-                        debug!("Site pack matched: {}", host);
+                        debug!("Site pack matched: {}", normalized_host);
                         return Ok(BlockingResult::Blocked);
                     }
                     Ok(BlockingResult::NotBlocked) => {}
@@ -469,9 +536,13 @@ impl NetworkBlock {
         }
     }
 
-    /// When time is unavailable, keep a configured, enabled schedule active,
-    /// rather than quietly failing open on network enforcement.
-    pub fn is_active(&self, _now: &DateTime<Local>) -> bool {
+    /// Evaluates block activation against a pre-fetched trusted-time interval
+    /// so policy snapshots lock the engine clock at most once per evaluation.
+    pub fn is_active_at(
+        &self,
+        interval: Option<crate::trusted_time::UtcInterval>,
+        #[cfg(test)] local_now: &DateTime<Local>,
+    ) -> bool {
         if !self.enabled {
             return false;
         }
@@ -479,11 +550,11 @@ impl NetworkBlock {
             return true;
         }
         #[cfg(test)]
-        if crate::trusted_time::current_interval().is_none() {
-            return self.enabled && self.schedule.is_active_at(_now);
+        if interval.is_none() {
+            return self.enabled && self.schedule.is_active_at(local_now);
         }
         self.enabled
-            && crate::trusted_time::current_interval().map_or_else(
+            && interval.map_or_else(
                 || !self.schedule.get_entries().is_empty(),
                 |range| {
                     (range.quality == crate::trusted_time::TimeQuality::Stale
@@ -493,6 +564,25 @@ impl NetworkBlock {
                             .overlaps_utc_interval(range.earliest, range.latest)
                 },
             )
+    }
+
+    /// When time is unavailable, keep a configured, enabled schedule active,
+    /// rather than quietly failing open on network enforcement.
+    pub fn is_active(&self, #[cfg_attr(not(test), expect(unused_variables))] now: &DateTime<Local>) -> bool {
+        self.is_active_at(
+            crate::trusted_time::current_interval(),
+            #[cfg(test)]
+            now,
+        )
+    }
+}
+
+fn normalize_site_pack_host(host: &str) -> Cow<'_, str> {
+    let trimmed = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if trimmed.is_ascii() && !trimmed.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_ascii_lowercase())
     }
 }
 #[cfg(test)]
@@ -589,5 +679,64 @@ mod decision_cache_tests {
         assert!(!block.is_content_blocked(&uri).is_blocked());
         block.remove_exception("example\\.com").unwrap();
         assert!(block.is_content_blocked(&uri).is_blocked());
+    }
+
+    #[test]
+    fn site_pack_lookup_normalizes_uppercase_and_trailing_dot_hosts() {
+        use site_pack::site_pack_db::{SitePackDB, hash_host};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.db");
+        let db = SitePackDB::from(&path).unwrap();
+        db.insert_entries(&[hash_host("blocked.example")]).unwrap();
+        drop(db);
+
+        let id = SitePackId::try_new("case-pack").unwrap();
+        let pack = SitePack::from_existing(
+            id.clone(),
+            None,
+            "Case".into(),
+            None,
+            false,
+            None,
+            None,
+            dir.path(),
+            vec![],
+            None,
+        )
+        .unwrap();
+        let mut block = block();
+        block
+            .add_site_pack(id, Arc::new(RwLock::new(pack)))
+            .unwrap();
+
+        let uri: http::Uri = "https://BLOCKED.EXAMPLE./path".parse().unwrap();
+        assert!(block.is_content_blocked(&uri).is_blocked());
+        assert!(block.blocks_connect_host("BLOCKED.EXAMPLE."));
+    }
+
+    #[test]
+    fn cache_generation_prevents_stale_reinsertion() {
+        let block = block();
+        let before = block.cache_generation.load(Ordering::Acquire);
+        block.invalidate_results_cache();
+        let after = block.cache_generation.load(Ordering::Acquire);
+        assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn host_scoped_regex_narrows_request_inspection() {
+        let mut block = block();
+        block
+            .add_user_defined_entries(vec![UserDefinedRule::new(
+                r"^https?://(?:www\.)?example\.com(?::\d+)?/shorts".into(),
+                user_defined_rules::UserDefinedRuleType::Regex,
+            )])
+            .unwrap();
+
+        assert!(block.requires_request_inspection_for_host("example.com"));
+        assert!(block.requires_request_inspection_for_host("www.example.com"));
+        assert!(!block.requires_request_inspection_for_host("other.com"));
+        assert!(!block.requires_request_inspection_for_host("example.com.evil.com"));
     }
 }
