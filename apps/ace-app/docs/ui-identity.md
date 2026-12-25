@@ -51,20 +51,16 @@ Keep:
 - Bun;
 - Tailwind CSS 4;
 - Paraglide;
-- generated `@hey-api` engine client;
+- typed `remoc` RPC engine client (via Rust/Tauri);
 - Vitest;
 - Playwright.
 
-Use **Solid 2-compatible accessible primitives** for new Ace-owned UI, with Ace-owned styling. The existing Svelte Bits UI implementation is superseded by the Solid 2 port.
-
-The former frontend used shadcn-svelte and Bits UI. Treat those as legacy implementation details; do not restore Svelte components or their dependencies to the Solid frontend.
+Use **Solid 2-compatible accessible primitives** for Ace-owned UI, with Ace-owned styling.
 
 Rules:
 
-- Do not add a new shadcn component only to get its default style.
-- Reimplement necessary legacy components in Solid 2, preserving semantics, accessibility, and appearance.
 - New design-system components must own their Ace styles and APIs.
-- Prefer headless component behavior and Ace CSS over generic shadcn layouts.
+- Prefer headless component behavior and Ace CSS over generic component-library layouts.
 - Use Tailwind as an implementation tool. Do not use it as the visual design language.
 
 The engine API is a stable boundary for the frontend redesign.

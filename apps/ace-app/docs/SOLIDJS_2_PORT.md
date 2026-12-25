@@ -3,10 +3,10 @@
 ## Purpose and constraints
 
 The desktop UI is a static, client-rendered **SolidJS 2.0 + Vite + TypeScript**
-application hosted in the existing **Tauri 2** WebView. The port is intentionally
-isolated on the `solidjs-porting` branch. This is a framework experiment, **not a
-UI redesign**. Retain the existing markup, spacing, CSS variables, iconography,
-visual hierarchy, accessibility, keyboard interactions, translations and flows.
+application hosted in the existing **Tauri 2** WebView. During UI/UX reviews and
+redesigns, challenge weak layouts without status-quo bias while preserving
+accessibility, keyboard interactions, translations, security/lock invariants, and
+all engine-facing behavior.
 
 The Rust backend remains the only unprivileged-frontend gateway to the
 LocalSystem engine over authenticated typed remoc RPC. Do not add a local HTTP
@@ -40,9 +40,8 @@ Package-pinned official skills always take precedence over third-party guidance.
   and DOM JSX types; `@solidjs/router` v2 for navigation; native Vite compiler
   `@solidjs/vite-plugin`. Do not import `solid-js/web`, `solid-js/store` or
   obsolete `onMount` APIs.
-- Scoped CSS from Svelte components must keep its effective selectors and
-  visual specificity. Extract/import CSS or use correctly isolated styles;
-  avoid global selectors that leak into neighboring panels.
+- Keep component CSS scoped to a component class (extract/import CSS or use
+  isolated styles); avoid global selectors that leak into neighboring panels.
 
 ## File structure
 
