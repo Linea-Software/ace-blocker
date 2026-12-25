@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, Display, EnumString};
 use thiserror::Error;
 
-use crate::core::Schedule;
+use crate::Schedule;
 
 /// Strictness ladder (least → most restrictive):
 /// `Inactive < SoftUnlockable < ActiveDuringSchedule < ActiveUntilLockEnd`
@@ -131,7 +131,7 @@ impl Lock {
                         } else {
                             let end = chrono::NaiveDateTime::parse_from_str(
                                 &lock_end_str,
-                                crate::core::common::constants::DATETIME_FORMAT,
+                                crate::common::constants::DATETIME_FORMAT,
                             )
                             .map_err(|error| {
                                 LockParseError::InvalidDateFormat {
@@ -178,8 +178,8 @@ impl Lock {
         }
         let lock = Self::from_raw(lock_state_str, lock_end)?;
         if let LockState::ActiveUntilLockEnd { end } = lock.state {
-            let trusted = crate::trusted_time::current_interval()
-                .filter(|interval| interval.quality == crate::trusted_time::TimeQuality::Verified)
+            let trusted = ace_trusted_time::current_interval()
+                .filter(|interval| interval.quality == ace_trusted_time::TimeQuality::Verified)
                 .ok_or_else(|| LockParseError::InvalidDateFormat {
                     message: "fresh authenticated UTC unavailable".into(),
                 })?;
@@ -190,7 +190,7 @@ impl Lock {
 
     fn validate_new_timed_deadline(
         end: chrono::DateTime<chrono::Utc>,
-        trusted: crate::trusted_time::UtcInterval,
+        trusted: ace_trusted_time::UtcInterval,
     ) -> Result<(), LockParseError> {
         // The latest possible current instant must still precede the deadline.
         // A past deadline could otherwise upgrade SoftUnlockable to an
@@ -232,7 +232,7 @@ mod tests {
     use chrono::{Duration, TimeZone, WeekdaySet};
     use uuid::Uuid;
 
-    use crate::core::{NetworkBlockId, ScheduleEntry, ScheduleEntryId};
+    use crate::{NetworkBlockId, ScheduleEntry, ScheduleEntryId};
 
     use super::*;
 
@@ -295,10 +295,10 @@ mod tests {
     fn rejects_expired_or_ambiguous_new_timed_deadline() {
         let earliest = chrono::Utc.with_ymd_and_hms(2026, 11, 6, 12, 0, 0).unwrap();
         let latest = earliest + chrono::Duration::seconds(5);
-        let trusted = crate::trusted_time::UtcInterval {
+        let trusted = ace_trusted_time::UtcInterval {
             earliest,
             latest,
-            quality: crate::trusted_time::TimeQuality::Verified,
+            quality: ace_trusted_time::TimeQuality::Verified,
         };
         assert!(matches!(
             Lock::validate_new_timed_deadline(earliest, trusted),

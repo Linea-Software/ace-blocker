@@ -1,8 +1,4 @@
-pub mod constants;
-pub mod domain_types;
-pub mod injectable_scripts;
-pub mod lock;
-pub mod percentage;
-pub mod safe_search;
-pub mod schedule;
-pub mod unlock_challenge;
+pub use ace_core::common::{
+    constants, domain_types, injectable_scripts, lock, percentage, safe_search, schedule,
+    unlock_challenge,
+};

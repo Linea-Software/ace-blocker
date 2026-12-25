@@ -5,7 +5,7 @@
 //! as an ordinary zero-length interval.
 
 use super::constants;
-use crate::core::NetworkBlockId;
+use crate::NetworkBlockId;
 use chrono::{self, Datelike, Timelike, Weekday, WeekdaySet};
 use nutype::nutype;
 use thiserror::Error;

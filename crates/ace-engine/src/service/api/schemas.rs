@@ -15,50 +15,6 @@ pub fn schedule_entry_from_schema(
     )
 }
 
-impl From<crate::core::LockState> for LockState {
-    fn from(state: crate::core::LockState) -> Self {
-        match state {
-            crate::core::LockState::Inactive => Self {
-                state: "inactive".to_string(),
-                end: None,
-            },
-            crate::core::LockState::SoftUnlockable => Self {
-                state: "soft_unlockable".to_string(),
-                end: None,
-            },
-            crate::core::LockState::ActiveDuringSchedule => Self {
-                state: "active_during_schedule".to_string(),
-                end: None,
-            },
-            crate::core::LockState::ActiveUntilLockEnd { end } => Self {
-                state: "active_until_lock_end".to_string(),
-                end: Some(end.to_rfc3339()),
-            },
-        }
-    }
-}
-
-// ── Core → Schema From impls ──
-
-impl From<&crate::core::ScheduleEntry> for ScheduleEntrySchema {
-    fn from(entry: &crate::core::ScheduleEntry) -> Self {
-        let weekdays = entry.get_weekday_set();
-        Self {
-            id: *entry.get_id(),
-            network_block_id: *entry.get_parent_list_id(),
-            start_time: entry.get_start(),
-            end_time: entry.get_end(),
-            monday: weekdays.contains(chrono::Weekday::Mon),
-            tuesday: weekdays.contains(chrono::Weekday::Tue),
-            wednesday: weekdays.contains(chrono::Weekday::Wed),
-            thursday: weekdays.contains(chrono::Weekday::Thu),
-            friday: weekdays.contains(chrono::Weekday::Fri),
-            saturday: weekdays.contains(chrono::Weekday::Sat),
-            sunday: weekdays.contains(chrono::Weekday::Sun),
-        }
-    }
-}
-
 impl TryFrom<crate::db::models::UserDefinedRuleModel> for UserDefinedRuleSchema {
     type Error = String;
 
@@ -134,31 +90,6 @@ impl TryFrom<&crate::core::network_block::site_pack::SitePack> for SitePackSchem
             // predicate (a bare SitePack cannot know which blocks reference it).
             is_locked: false,
         })
-    }
-}
-
-impl From<&crate::core::importer::SitePackSource> for SitePackSourceSchema {
-    fn from(source: &crate::core::importer::SitePackSource) -> Self {
-        Self {
-            id: source.id.to_string(),
-            site_pack_id: source.site_pack_id.to_string(),
-            source: source.source.clone(),
-            source_type: source.source_type,
-            format: source.format,
-        }
-    }
-}
-
-impl From<crate::core::common::injectable_scripts::ScriptEntry> for ScriptInfo {
-    fn from(entry: crate::core::common::injectable_scripts::ScriptEntry) -> Self {
-        Self {
-            id: (*entry.id).to_string(),
-            domain: entry.domain,
-            name: entry.name,
-            description: entry.description,
-            is_enabled: entry.enabled,
-            requires_pro: entry.requires_pro,
-        }
     }
 }
 

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/ace-domain-blocklist",
   "crates/ace-engine-protocol",
+  "crates/ace-core",
   "crates/ace-engine",
   "crates/ace-trusted-time",
   "crates/ace-html-injection",
@@ -17,6 +18,7 @@ members = [
 default-members = [
   "crates/ace-domain-blocklist",
   "crates/ace-engine-protocol",
+  "crates/ace-core",
   "crates/ace-engine",
   "crates/ace-trusted-time",
   "crates/ace-html-injection",

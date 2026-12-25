@@ -29,6 +29,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ace-core"
+version = "0.1.0"
+dependencies = [
+ "ace-engine-protocol",
+ "ace-trusted-time",
+ "chrono",
+ "chrono-tz",
+ "hex",
+ "http",
+ "iana-time-zone",
+ "nutype",
+ "rand 0.10.5",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "strum",
+ "strum_macros",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "ace-domain-blocklist"
 version = "0.1.0"
 dependencies = [
@@ -40,6 +66,7 @@ dependencies = [
 name = "ace-engine"
 version = "0.1.0"
 dependencies = [
+ "ace-core",
  "ace-domain-blocklist",
  "ace-engine-protocol",
  "ace-html-injection",

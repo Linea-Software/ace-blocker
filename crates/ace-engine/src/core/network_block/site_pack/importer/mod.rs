@@ -8,24 +8,11 @@ pub mod stream;
 pub use importer::Importer;
 pub use stream::{SitePackCreationStatus, SitePackImportPhase, SitePackImportStream};
 
-use nutype::nutype;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
-pub use ace_engine_protocol::types::{SitePackFormat, SitePackId, SitePackSourceType};
-
-#[nutype(derive(Debug, Clone, PartialEq, Eq, From, Into, Display, Deref, AsRef))]
-pub struct SitePackSourceId(Uuid);
-
-#[derive(Debug, Clone)]
-pub struct SitePackSource {
-    pub id: SitePackSourceId,
-    pub site_pack_id: SitePackId,
-    pub source: String,
-    pub source_type: SitePackSourceType,
-    pub format: SitePackFormat,
-}
+pub use ace_core::site_pack_types::{
+    SitePackFormat, SitePackId, SitePackSource, SitePackSourceId, SitePackSourceType,
+};
 
 #[derive(Debug, Clone, Error)]
 pub enum SitePackImportError {

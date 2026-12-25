@@ -1,10 +1,8 @@
 //! Per-block rule evaluation. Activation (enabled flag and schedule) and
 //! mutation guards (locks) are applied by the caller, not by URI matching.
 
-pub mod regex_rules;
 pub mod site_pack;
-pub mod uri_hash;
-pub mod user_defined_rules;
+pub use ace_core::network_block::{regex_rules, uri_hash, user_defined_rules};
 
 use chrono::{DateTime, Local};
 use http;
@@ -25,14 +23,8 @@ use crate::core::network_block::site_pack::SitePackId;
 use regex_rules::RegexRules;
 use site_pack::SitePack;
 use user_defined_rules::{UserDefinedRule, UserDefinedRules, UserDefinedRulesError};
-use uuid::Uuid;
 
-use nutype::nutype;
-
-#[nutype(derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, From, Into, Display, Deref, AsRef
-))]
-pub struct NetworkBlockId(Uuid);
+pub use ace_core::NetworkBlockId;
 
 pub use ace_engine_protocol::types::ScheduleMode;
 
