@@ -50,7 +50,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .expect("block cannot disappear under the manager write lock")
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after adding exceptions"
+                ),
+            })?
             .replace_exceptions(prepared);
         self.publish_snapshot();
         Ok(results)

@@ -150,7 +150,7 @@ use std::path::Path;
     #[test]
     fn safe_search_redirect_preserves_non_get_methods() {
         let location: http::Uri = "https://example.com/search?safe=active".parse().unwrap();
-        let response = safe_search_redirect(&location);
+        let response = safe_search_redirect(&location).expect("safe-search redirect should succeed");
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(
             response

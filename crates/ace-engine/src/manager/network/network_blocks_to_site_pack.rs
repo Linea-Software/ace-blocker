@@ -142,7 +142,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .expect("network block was validated before persistence")
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after attaching site pack"
+                ),
+            })?
             .add_site_pack(site_pack_id.clone(), site_pack_arc)
             .map_err(|error| NetworkManagerOpErr::InternalError {
                 message: error.to_string(),
@@ -179,7 +183,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .expect("network block was validated before persistence")
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after removing site pack"
+                ),
+            })?
             .remove_site_pack(site_pack_id);
         self.release_unused_site_pack_pools();
         self.publish_snapshot();

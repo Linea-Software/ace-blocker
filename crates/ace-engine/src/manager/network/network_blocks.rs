@@ -117,7 +117,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .unwrap()
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after enabled update"
+                ),
+            })?
             .set_enabled(enabled);
         self.publish_snapshot();
         Ok(())
@@ -140,7 +144,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .unwrap()
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after icon update"
+                ),
+            })?
             .set_icon(icon);
         Ok(())
     }
@@ -197,7 +205,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .unwrap()
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after safe-search update"
+                ),
+            })?
             .set_safe_search(enabled);
         self.publish_snapshot();
         Ok(())
@@ -217,7 +229,11 @@ impl NetworkManager {
             })?;
 
         self.get_mut_network_block_from(network_block_id)
-            .unwrap()
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {network_block_id} missing from memory after rename"
+                ),
+            })?
             .set_name(new_name);
         Ok(())
     }

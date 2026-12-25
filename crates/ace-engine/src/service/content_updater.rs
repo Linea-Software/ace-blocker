@@ -149,28 +149,27 @@ impl ContentUpdateService {
         })
     }
 
-    pub async fn check_for_updates(&mut self) -> Result<()> {
+    pub async fn check_for_updates(&mut self) -> Result<LatestReleasesInfo> {
         info!("Checking for updates...");
         let client = AceServerClient::new_http_client(None);
         let info = client.get_latest_releases_version_data().await?;
 
-        self.latest_releases_info = Some(info);
+        self.latest_releases_info = Some(info.clone());
         let now = Utc::now();
         self.latest_check = Some(now);
 
         self.db.update_latest_update_check_at(now.to_rfc3339())?;
 
-        Ok(())
+        Ok(info)
     }
 
     async fn get_latest_info(&mut self) -> Result<LatestReleasesInfo> {
-        if self.latest_releases_info.is_none() || self.requires_update_check().await? {
-            self.check_for_updates().await?;
+        if let Some(info) = self.latest_releases_info.clone()
+            && !self.requires_update_check().await?
+        {
+            return Ok(info);
         }
-        Ok(self
-            .latest_releases_info
-            .clone()
-            .expect("Should be some after check_for_updates"))
+        self.check_for_updates().await
     }
 
     pub async fn resistance_scripts_require_update(&mut self) -> Result<bool, SitePackUpdateError> {

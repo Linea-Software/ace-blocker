@@ -45,7 +45,7 @@ pub(super) async fn create_network_block(
 
     let block = manager
         .get_network_block_from(&block_id)
-        .expect("newly created block must exist in manager");
+        .ok_or_else(|| ApiError::Internal(format!("newly created block {block_id} missing")))?;
     Ok(CreateNetworkBlockResponse {
         network_block: super::schemas::network_block_to_schema(block, &Local::now()),
     })
@@ -146,7 +146,7 @@ pub(super) async fn save_network_block(
     )?;
     let block = manager
         .get_network_block_from(&id)
-        .expect("saved block must be published after transaction");
+        .ok_or_else(|| ApiError::Internal(format!("saved block {id} missing after transaction")))?;
     Ok(SaveNetworkBlockResponse {
         network_block: super::schemas::network_block_to_schema(block, &Local::now()),
     })

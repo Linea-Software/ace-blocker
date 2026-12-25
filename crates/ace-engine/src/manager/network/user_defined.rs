@@ -52,7 +52,11 @@ impl NetworkManager {
 
         // The matcher is already compiled and cannot fail after persistence.
         self.get_mut_network_block_from(net_list_id)
-            .expect("block cannot disappear under the manager write lock")
+            .ok_or_else(|| NetworkManagerOpErr::InternalError {
+                message: format!(
+                    "network block {net_list_id} missing from memory after adding user-defined rules"
+                ),
+            })?
             .replace_user_defined_rules(prepared);
         self.publish_snapshot();
         Ok(results)

@@ -195,12 +195,13 @@ fn enforced_query(query: &str, key: &str, value: &str) -> Option<String> {
     Some(retained.join("&"))
 }
 
-fn safe_search_redirect(location: &http::Uri) -> BufferedResponse {
+fn safe_search_redirect(location: &http::Uri) -> Option<BufferedResponse> {
+    let header_value = http::HeaderValue::from_str(&location.to_string()).ok()?;
     http::Response::builder()
         .status(StatusCode::TEMPORARY_REDIRECT)
-        .header(http::header::LOCATION, location.to_string())
+        .header(http::header::LOCATION, header_value)
         .body(Bytes::new())
-        .expect("safe-search redirect is valid")
+        .ok()
 }
 
 fn is_top_level_document_request(req_head: &http::request::Parts) -> bool {
@@ -361,7 +362,15 @@ impl RequestInspector for ProxyAdapter {
                         ) {
                             Some(new_uri) => {
                                 info!("Redirecting safe-search host: {} -> {}", host, target_host);
-                                return RequestAction::Respond(safe_search_redirect(&new_uri));
+                                if let Some(response) = safe_search_redirect(&new_uri) {
+                                    return RequestAction::Respond(response);
+                                }
+                                warn!(
+                                    host,
+                                    target_host,
+                                    "Failed to encode safe-search domain redirect Location header; failing closed"
+                                );
+                                return RequestAction::Respond(ProxyAdapter::blocked_response());
                             }
                             None => {
                                 warn!(
@@ -386,7 +395,14 @@ impl RequestInspector for ProxyAdapter {
                             }) {
                             Some(new_uri) => {
                                 info!("Applying safe-search query parameters for host={host}");
-                                return RequestAction::Respond(safe_search_redirect(&new_uri));
+                                if let Some(response) = safe_search_redirect(&new_uri) {
+                                    return RequestAction::Respond(response);
+                                }
+                                warn!(
+                                    host,
+                                    "Failed to encode safe-search query redirect Location header; failing closed"
+                                );
+                                return RequestAction::Respond(ProxyAdapter::blocked_response());
                             }
                             None => {
                                 warn!(host, "Failed to construct safe-search query redirect URI");
