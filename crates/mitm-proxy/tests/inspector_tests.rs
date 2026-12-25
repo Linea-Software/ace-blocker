@@ -208,3 +208,120 @@ async fn request_action_respond_blocks_request() {
     assert_eq!(status, StatusCode::IM_A_TEAPOT);
     assert!(body.contains("blocked-by-inspector"));
 }
+
+struct RequestBodyGrower;
+
+#[async_trait]
+impl RequestInspector for RequestBodyGrower {
+    async fn inspect_request(
+        &self,
+        _meta: &ConnMeta,
+        req: &mut mitm_proxy::inspect::BufferedRequest,
+    ) -> RequestAction {
+        let mut expanded = req.body().to_vec();
+        expanded.extend_from_slice(b"-expanded-by-inspector");
+        *req.body_mut() = Bytes::from(expanded);
+        RequestAction::Continue
+    }
+}
+
+#[tokio::test]
+async fn stale_content_length_removed_after_buffered_request_mutation() {
+    init_tracing();
+
+    let (origin_addr, _cert) = spawn_https_origin().await;
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let inspectors = Inspectors::new(Arc::new(RequestBodyGrower), Arc::new(NoopInspector));
+    let (ca_pem, _handle) = start_proxy_on(tcp_addr, None, ca_dir.path(), inspectors).await;
+
+    let (status, body) = proxy_connect_post(
+        tcp_addr,
+        &ca_pem,
+        "localhost",
+        origin_addr.port(),
+        "/echo",
+        "tiny",
+        &[("content-length", "4")],
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("tiny-expanded-by-inspector"),
+        "origin must receive the full mutated body, got: {body}"
+    );
+}
+
+struct StripUpgradeHeaders;
+
+#[async_trait]
+impl RequestInspector for StripUpgradeHeaders {
+    async fn inspect_request_head(
+        &self,
+        _meta: &ConnMeta,
+        req: &mut mitm_proxy::inspect::BufferedRequest,
+    ) -> RequestAction {
+        req.headers_mut().remove(http::header::UPGRADE);
+        req.headers_mut().remove(http::header::CONNECTION);
+        RequestAction::Continue
+    }
+
+    fn request_body_mode(
+        &self,
+        _meta: &ConnMeta,
+        _req: &mitm_proxy::inspect::BufferedRequest,
+    ) -> mitm_proxy::RequestBodyMode {
+        mitm_proxy::RequestBodyMode::Stream
+    }
+
+    async fn inspect_request(
+        &self,
+        _meta: &ConnMeta,
+        _req: &mut mitm_proxy::inspect::BufferedRequest,
+    ) -> RequestAction {
+        RequestAction::Continue
+    }
+}
+
+#[tokio::test]
+async fn stripping_upgrade_headers_in_request_head_forwards_as_normal_request() {
+    init_tracing();
+
+    let (origin_addr, _cert) = spawn_https_origin().await;
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let inspectors = Inspectors::new(Arc::new(StripUpgradeHeaders), Arc::new(NoopInspector));
+    let (ca_pem, _handle) = start_proxy_on(tcp_addr, None, ca_dir.path(), inspectors).await;
+
+    let tls = connect_tls_through_proxy(
+        tcp_addr,
+        &ca_pem,
+        "localhost",
+        origin_addr.port(),
+        vec![b"http/1.1".to_vec()],
+    )
+    .await;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.with_upgrades().await;
+    });
+
+    let req = http::Request::builder()
+        .method("GET")
+        .uri("/echo")
+        .header("host", "localhost")
+        .header(http::header::CONNECTION, "Upgrade")
+        .header(http::header::UPGRADE, "websocket")
+        .body(http_body_util::Full::new(Bytes::new()))
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("/echo"));
+}

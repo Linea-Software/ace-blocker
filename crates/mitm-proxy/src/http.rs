@@ -16,19 +16,24 @@
 use std::convert::Infallible;
 use std::error::Error;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
+use http::header::{CONNECTION, CONTENT_LENGTH, TRANSFER_ENCODING};
 use http::uri::Authority;
 use http::{Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
@@ -38,10 +43,11 @@ use crate::inspect::{
     BufferedResponse, ConnMeta, ConnectAction, Protocol, RequestAction, RequestBodyMode,
     ResponseBodyMode,
 };
-use crate::state::SharedState;
-use crate::upstream;
+use crate::state::{BodyCollectError, PermitBody, SharedState, collect_body_with_budget};
+use crate::upstream::{self, UpstreamResponseBody};
 use crate::util::{
-    absolute_uri, authority_display, ensure_host_header, is_ip_literal, snapshot_request_head,
+    absolute_uri, authority_display, effective_upstream_target, ensure_host_header,
+    header_has_token, is_content_length_preservable, is_ip_literal, snapshot_request_head,
     strip_hop_by_hop, strip_hop_by_hop_for_upgrade, strip_port,
 };
 use rustls::pki_types::ServerName;
@@ -55,8 +61,124 @@ type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 const CLIENT_HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
 const MAX_BUFFERED_REQUEST_BODY: usize = 16 * 1024 * 1024;
 const MAX_BUFFERED_RESPONSE_BODY: usize = 32 * 1024 * 1024;
+const CLIENT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const REQUEST_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const RESPONSE_BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TUNNEL_POLICY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const TUNNEL_POLICY_SAFETY_POLL_INTERVAL: Duration = Duration::from_secs(5);
+// Generous idle timeout so live WebSockets and real chats stay open while
+// abandoned half-open tunnels eventually release file descriptors.
+const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const TUNNEL_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+struct IdleTracker {
+    start: Instant,
+    last_activity_ms: AtomicU64,
+}
+
+impl IdleTracker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            last_activity_ms: AtomicU64::new(0),
+        })
+    }
+
+    fn record_activity(&self) {
+        let elapsed_ms = self.start.elapsed().as_millis() as u64;
+        self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);
+    }
+
+    fn is_idle_for(&self, timeout: Duration) -> bool {
+        let elapsed_ms = self.start.elapsed().as_millis() as u64;
+        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
+        elapsed_ms.saturating_sub(last_ms) >= timeout.as_millis() as u64
+    }
+}
+
+struct IdleTimeoutIo<S> {
+    inner: S,
+    tracker: Arc<IdleTracker>,
+}
+
+impl<S> IdleTimeoutIo<S> {
+    fn new(inner: S, tracker: Arc<IdleTracker>) -> Self {
+        Self { inner, tracker }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for IdleTimeoutIo<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if matches!(poll, Poll::Ready(Ok(()))) && buf.filled().len() > before {
+            self.tracker.record_activity();
+        }
+        poll
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutIo<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let poll = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = poll
+            && n > 0
+        {
+            self.tracker.record_activity();
+        }
+        poll
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+async fn wait_for_idle_timeout(tracker: Arc<IdleTracker>, timeout: Duration) {
+    let mut interval = tokio::time::interval(TUNNEL_IDLE_CHECK_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        if tracker.is_idle_for(timeout) {
+            return;
+        }
+    }
+}
+
+async fn wait_for_policy_tick(
+    interval: &mut tokio::time::Interval,
+    policy_rx: &mut Option<watch::Receiver<u64>>,
+) {
+    match policy_rx.as_mut() {
+        Some(rx) => {
+            tokio::select! {
+                _ = interval.tick() => {}
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        *policy_rx = None;
+                    }
+                }
+            }
+        }
+        None => {
+            interval.tick().await;
+        }
+    }
+}
 
 /// Keep the policy future independently polled from connection I/O. Waiting
 /// for the engine's policy lock must not pause forwarding on an allowed flow.
@@ -65,12 +187,18 @@ async fn wait_for_tunnel_termination(
     is_intercepted: bool,
     is_synthetic_block: bool,
     inspector: &dyn crate::inspect::RequestInspector,
+    mut policy_rx: Option<watch::Receiver<u64>>,
 ) {
-    let mut interval = tokio::time::interval(TUNNEL_POLICY_POLL_INTERVAL);
+    let poll_interval = if policy_rx.is_some() {
+        TUNNEL_POLICY_SAFETY_POLL_INTERVAL
+    } else {
+        TUNNEL_POLICY_POLL_INTERVAL
+    };
+    let mut interval = tokio::time::interval(poll_interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     interval.tick().await;
     loop {
-        interval.tick().await;
+        wait_for_policy_tick(&mut interval, &mut policy_rx).await;
         let should_terminate = if is_synthetic_block {
             inspector.should_terminate_blocked_tunnel(authority).await
         } else {
@@ -89,12 +217,18 @@ async fn wait_for_upgraded_termination(
     meta: &ConnMeta,
     uri: &http::Uri,
     inspector: &dyn crate::inspect::RequestInspector,
+    mut policy_rx: Option<watch::Receiver<u64>>,
 ) {
-    let mut interval = tokio::time::interval(TUNNEL_POLICY_POLL_INTERVAL);
+    let poll_interval = if policy_rx.is_some() {
+        TUNNEL_POLICY_SAFETY_POLL_INTERVAL
+    } else {
+        TUNNEL_POLICY_POLL_INTERVAL
+    };
+    let mut interval = tokio::time::interval(poll_interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     interval.tick().await;
     loop {
-        interval.tick().await;
+        wait_for_policy_tick(&mut interval, &mut policy_rx).await;
         if inspector.should_terminate_upgraded(meta, uri).await {
             return;
         }
@@ -139,6 +273,8 @@ async fn serve_connection(stream: TcpStream, peer: SocketAddr, state: SharedStat
     });
 
     hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(CLIENT_HEADER_READ_TIMEOUT)
         .serve_connection(io, service)
         .with_upgrades()
         .await
@@ -154,7 +290,7 @@ async fn outer_handler(
     if req.method() == Method::CONNECT {
         // e.g. `CONNECT example.com:443`.
         let Some(authority) = req.uri().authority().cloned() else {
-            return simple(StatusCode::BAD_REQUEST, "CONNECT requires an authority");
+            return simple_static(StatusCode::BAD_REQUEST, "CONNECT requires an authority");
         };
         debug!(client = %peer, authority = %authority, "received CONNECT request");
 
@@ -192,7 +328,7 @@ async fn outer_handler(
         {
             ConnectAction::Continue => None,
             ConnectAction::Intercept(resp) => Some(resp),
-            ConnectAction::Respond(resp) => return into_full(resp),
+            ConnectAction::Respond(resp) => return into_full(resp, false),
         };
 
         tokio::spawn(async move {
@@ -224,7 +360,7 @@ async fn forward_plaintext(
 ) -> Response<ProxyBody> {
     let uri = req.uri().clone();
     let Some(host) = uri.host().map(str::to_owned) else {
-        return simple(
+        return simple_static(
             StatusCode::BAD_REQUEST,
             "expected absolute-form request URI",
         );
@@ -267,6 +403,7 @@ where
     let active_uri = Arc::new(std::sync::Mutex::new(None::<http::Uri>));
     let active_for_request = active_uri.clone();
     let inspector = state.inspectors.request.clone();
+    let mut policy_rx = state.policy_change_rx.clone();
     let watch_meta = meta.clone();
     let service = service_fn(move |req: Request<Incoming>| {
         let state = state.clone();
@@ -282,15 +419,15 @@ where
                     || req.uri().authority().is_some()
                     || !req.uri().path().starts_with('/')
                 {
-                    return simple(StatusCode::BAD_REQUEST, "expected origin-form HTTP");
+                    return simple_static(StatusCode::BAD_REQUEST, "expected origin-form HTTP");
                 }
 
                 let mut hosts = req.headers().get_all(http::header::HOST).iter();
                 let Some(host_header) = hosts.next().and_then(|value| value.to_str().ok()) else {
-                    return simple(StatusCode::BAD_REQUEST, "missing Host");
+                    return simple_static(StatusCode::BAD_REQUEST, "missing Host");
                 };
                 let Ok(authority) = host_header.parse::<Authority>() else {
-                    return simple(StatusCode::BAD_REQUEST, "invalid Host");
+                    return simple_static(StatusCode::BAD_REQUEST, "invalid Host");
                 };
                 if hosts.next().is_some()
                     || host_header.contains('@')
@@ -298,7 +435,7 @@ where
                     || authority.port_u16().unwrap_or(80) != port
                     || authority.host().is_empty()
                 {
-                    return simple(StatusCode::BAD_REQUEST, "invalid Host authority");
+                    return simple_static(StatusCode::BAD_REQUEST, "invalid Host authority");
                 }
                 let host = authority.host();
                 let connect_host = connect_authority.host();
@@ -313,7 +450,7 @@ where
                         || ServerName::try_from(host.to_owned()).is_err()
                         || host.trim_end_matches('.').eq_ignore_ascii_case("localhost"))
                 {
-                    return simple(
+                    return simple_static(
                         StatusCode::MISDIRECTED_REQUEST,
                         "Host does not match CONNECT",
                     );
@@ -335,13 +472,13 @@ where
                     .await
                 {
                     ConnectAction::Respond(response) | ConnectAction::Intercept(response) => {
-                        return into_full(response);
+                        return into_full(response, false);
                     }
                     ConnectAction::Continue => {}
                 }
                 let uri = match absolute_uri(req.uri(), host, port, false) {
                     Ok(uri) => uri,
-                    Err(_) => return simple(StatusCode::BAD_REQUEST, "invalid request URI"),
+                    Err(_) => return simple_static(StatusCode::BAD_REQUEST, "invalid request URI"),
                 };
                 *active_uri.lock().unwrap_or_else(|e| e.into_inner()) = Some(uri);
                 relay(req, meta, false, host.to_owned(), port, state, destination).await
@@ -351,14 +488,21 @@ where
         }
     });
     let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(CLIENT_HEADER_READ_TIMEOUT)
         .serve_connection(TokioIo::new(io), service)
         .with_upgrades();
     let watch_policy = async {
-        let mut interval = tokio::time::interval(TUNNEL_POLICY_POLL_INTERVAL);
+        let poll_interval = if policy_rx.is_some() {
+            TUNNEL_POLICY_SAFETY_POLL_INTERVAL
+        } else {
+            TUNNEL_POLICY_POLL_INTERVAL
+        };
+        let mut interval = tokio::time::interval(poll_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
         loop {
-            interval.tick().await;
+            wait_for_policy_tick(&mut interval, &mut policy_rx).await;
             let uri = active_uri.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(uri) = uri
                 && inspector.should_terminate_upgraded(&watch_meta, &uri).await
@@ -511,6 +655,15 @@ where
         .await;
     }
 
+    // Pre-warm the leaf certificate on the blocking pool so rustls's
+    // synchronous `resolve()` callback hits cache instead of blocking a Tokio
+    // worker thread during key generation/signing.
+    {
+        let resolver = state.cert_resolver.clone();
+        let warm_host = host.clone();
+        let _ = tokio::task::spawn_blocking(move || resolver.certified_key(&warm_host)).await;
+    }
+
     let mut server_tls = (*state.server_tls).clone();
     server_tls.cert_resolver = Arc::new(TunnelCertResolver::new(
         state.cert_resolver.clone(),
@@ -536,6 +689,8 @@ where
     );
 
     let tunnel_inspector = state.inspectors.request.clone();
+    let policy_rx = state.policy_change_rx.clone();
+    let tunnel_authority = Arc::new(authority_display(&host, port, true));
     let host = Arc::new(host);
     let synthetic_response = synthetic_response.map(Arc::new);
     let hyper_io = TokioIo::new(tls);
@@ -543,18 +698,19 @@ where
     let service = service_fn(move |req: Request<Incoming>| {
         let state = state.clone();
         let host = host.clone();
+        let tunnel_authority = tunnel_authority.clone();
         let synthetic_response = synthetic_response.clone();
         async move {
             // A CONNECT rejected by policy must never be able to forward
             // traffic, even if policy changes before this tunnel is closed.
             if let Some(response) = synthetic_response {
-                return Ok::<_, Infallible>(into_full(copy_response(&response)));
+                return Ok::<_, Infallible>(into_full(copy_response(&response), false));
             }
             let meta = ConnMeta {
                 client_addr: peer,
                 protocol,
                 is_tls: true,
-                authority: authority_display(&host, port, true),
+                authority: (*tunnel_authority).clone(),
             };
             Ok::<_, Infallible>(relay(req, meta, true, host.to_string(), port, state, None).await)
         }
@@ -562,6 +718,10 @@ where
 
     // `auto` serves either HTTP/1.x or HTTP/2 based on the negotiated protocol.
     let mut builder = auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(CLIENT_HEADER_READ_TIMEOUT);
     builder
         .http2()
         .adaptive_window(true)
@@ -573,7 +733,7 @@ where
         result = connection => {
             result.map_err(|error| eyre::eyre!("serving decrypted connection: {error}"))
         }
-        _ = wait_for_tunnel_termination(&policy_authority, true, force_intercept, tunnel_inspector.as_ref()) => Ok(()),
+        _ = wait_for_tunnel_termination(&policy_authority, true, force_intercept, tunnel_inspector.as_ref(), policy_rx) => Ok(()),
     }
 }
 
@@ -593,7 +753,7 @@ async fn opaque_tunnel<I>(
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut upstream =
+    let upstream =
         upstream::connect_tcp_with_timeout(host, port, upstream::UPSTREAM_CONNECT_TIMEOUT)
             .await
             .map_err(|source| ProxyError::Upstream {
@@ -601,14 +761,21 @@ where
                 source: eyre::eyre!(source),
             })?;
 
-    let mut client = io;
+    let tracker = IdleTracker::new();
+    let mut client = IdleTimeoutIo::new(io, tracker.clone());
+    let mut upstream = IdleTimeoutIo::new(upstream, tracker.clone());
     let relay = tokio::io::copy_bidirectional(&mut client, &mut upstream);
+    let policy_rx = state.policy_change_rx.clone();
     tokio::select! {
         result = relay => {
             result.map_err(|error| eyre::eyre!("opaque tunnel relay to {authority} failed: {error}"))?;
             Ok(())
         }
-        _ = wait_for_tunnel_termination(policy_authority, false, false, state.inspectors.request.as_ref()) => Ok(()),
+        _ = wait_for_idle_timeout(tracker, TUNNEL_IDLE_TIMEOUT) => {
+            debug!(%authority, "closing idle opaque tunnel");
+            Ok(())
+        }
+        _ = wait_for_tunnel_termination(policy_authority, false, false, state.inspectors.request.as_ref(), policy_rx) => Ok(()),
     }
 }
 
@@ -699,8 +866,9 @@ async fn relay(
     };
 
     let (mut parts, body) = req.into_parts();
-    let original_abs_uri = abs_uri.clone();
     parts.uri = abs_uri;
+    let orig_scheme = parts.uri.scheme().cloned();
+    let orig_authority = parts.uri.authority().cloned();
     let mut request_head = Request::from_parts(parts, Bytes::new());
 
     match state
@@ -710,24 +878,29 @@ async fn relay(
         .await
     {
         RequestAction::Continue => {}
-        RequestAction::Respond(resp) => return into_full(resp),
+        RequestAction::Respond(resp) => return into_full(resp, false),
     }
 
     let body_mode = state
         .inspectors
         .request
         .request_body_mode(&meta, &request_head);
+    // Re-evaluate upgrade eligibility after inspect_request_head in case an
+    // inspector stripped Upgrade or Connection: Upgrade.
+    let is_upgrade = client_upgrade.is_some() && is_http1_upgrade_request(&request_head);
+    let mut client_upgrade = if is_upgrade { client_upgrade } else { None };
     let (req_head, _) = request_head.into_parts();
-    let is_upgrade = client_upgrade.is_some();
 
     let (head_snapshot, upstream_resp) = match body_mode {
         RequestBodyMode::Stream => {
-            let (target_secure, target_host, target_port) =
-                if destination.is_some() || req_head.uri == original_abs_uri {
-                    (secure, upstream_host.clone(), port)
-                } else {
-                    effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
-                };
+            let (target_secure, target_host, target_port) = if destination.is_some()
+                || (req_head.uri.scheme() == orig_scheme.as_ref()
+                    && req_head.uri.authority() == orig_authority.as_ref())
+            {
+                (secure, upstream_host, port)
+            } else {
+                effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
+            };
             let head_snapshot = snapshot_request_head(&req_head);
             let mut ureq = Request::from_parts(req_head, body);
             if is_upgrade {
@@ -755,24 +928,37 @@ async fn relay(
                 Ok(resp) => resp,
                 Err(error) => {
                     warn!("upstream {target_host}:{target_port} failed: {error:#}");
-                    return simple(StatusCode::BAD_GATEWAY, "upstream request failed");
+                    return simple_static(StatusCode::BAD_GATEWAY, "upstream request failed");
                 }
             };
             (head_snapshot, upstream_resp)
         }
         RequestBodyMode::Buffer => {
-            let body_bytes = match Limited::new(body, MAX_BUFFERED_REQUEST_BODY)
-                .collect()
-                .await
+            let (body_bytes, req_permit) = match collect_body_with_budget(
+                body,
+                MAX_BUFFERED_REQUEST_BODY,
+                state.body_budget.clone(),
+                REQUEST_BODY_READ_TIMEOUT,
+            )
+            .await
             {
-                Ok(body) => body.to_bytes(),
-                Err(error) => {
-                    if error
-                        .downcast_ref::<http_body_util::LengthLimitError>()
-                        .is_some()
-                    {
-                        return simple(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
-                    }
+                Ok(pair) => pair,
+                Err(BodyCollectError::TooLarge) => {
+                    return simple_static(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+                }
+                Err(BodyCollectError::BudgetExhausted) => {
+                    return simple_static(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "proxy memory budget exhausted",
+                    );
+                }
+                Err(BodyCollectError::Timeout) => {
+                    return simple_static(
+                        StatusCode::REQUEST_TIMEOUT,
+                        "request body read timed out",
+                    );
+                }
+                Err(BodyCollectError::Read(error)) => {
                     return simple(
                         StatusCode::BAD_REQUEST,
                         &format!("reading request body: {error}"),
@@ -787,23 +973,35 @@ async fn relay(
                 .await
             {
                 RequestAction::Continue => {}
-                RequestAction::Respond(resp) => return into_full(resp),
+                RequestAction::Respond(resp) => {
+                    drop(req_permit);
+                    return into_full(resp, false);
+                }
             }
 
+            let is_upgrade = is_upgrade && is_http1_upgrade_request(&buffered);
+            if !is_upgrade {
+                client_upgrade = None;
+            }
             let (req_head, req_body) = buffered.into_parts();
-            let (target_secure, target_host, target_port) =
-                if destination.is_some() || req_head.uri == original_abs_uri {
-                    (secure, upstream_host.clone(), port)
-                } else {
-                    effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
-                };
+            let (target_secure, target_host, target_port) = if destination.is_some()
+                || (req_head.uri.scheme() == orig_scheme.as_ref()
+                    && req_head.uri.authority() == orig_authority.as_ref())
+            {
+                (secure, upstream_host, port)
+            } else {
+                effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
+            };
             let head_snapshot = snapshot_request_head(&req_head);
-            let mut ureq = Request::from_parts(req_head, Full::new(req_body));
+            let mut ureq = Request::from_parts(req_head, PermitBody::new(Full::new(req_body), req_permit));
             if is_upgrade {
                 strip_hop_by_hop_for_upgrade(ureq.headers_mut());
             } else {
                 strip_hop_by_hop(ureq.headers_mut());
             }
+            // Drop stale Content-Length after buffered inspection so hyper computes
+            // the exact framing length from `Full::new(req_body)`.
+            ureq.headers_mut().remove(CONTENT_LENGTH);
             ensure_host_header(&mut ureq, &target_host, target_port, target_secure);
 
             let sent = match destination {
@@ -824,7 +1022,7 @@ async fn relay(
                 Ok(resp) => resp,
                 Err(error) => {
                     warn!("upstream {target_host}:{target_port} failed: {error:#}");
-                    return simple(StatusCode::BAD_GATEWAY, "upstream request failed");
+                    return simple_static(StatusCode::BAD_GATEWAY, "upstream request failed");
                 }
             };
             (head_snapshot, upstream_resp)
@@ -838,41 +1036,10 @@ async fn relay(
 // helpers
 // ---------------------------------------------------------------------------
 
-fn effective_upstream_target(
-    uri: &http::Uri,
-    default_secure: bool,
-    default_host: &str,
-    default_port: u16,
-) -> (bool, String, u16) {
-    let secure = match uri.scheme_str() {
-        Some("https") => true,
-        Some("http") => false,
-        _ => default_secure,
-    };
-    let host = uri
-        .host()
-        .map(str::to_owned)
-        .unwrap_or_else(|| default_host.to_owned());
-    let port = if uri.authority().is_some() {
-        uri.port_u16().unwrap_or(if secure { 443 } else { 80 })
-    } else {
-        default_port
-    };
-    (secure, host, port)
-}
-
 fn is_http1_upgrade_request<B>(req: &Request<B>) -> bool {
-    if req.version() != http::Version::HTTP_11 || !req.headers().contains_key(http::header::UPGRADE)
-    {
-        return false;
-    }
-
-    req.headers()
-        .get_all(http::header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+    req.version() == http::Version::HTTP_11
+        && req.headers().contains_key(http::header::UPGRADE)
+        && header_has_token(req.headers(), &CONNECTION, "upgrade")
 }
 
 async fn relay_extended_connect(
@@ -887,11 +1054,12 @@ async fn relay_extended_connect(
     let client_upgrade = hyper::upgrade::on(&mut req);
     let (mut parts, _) = req.into_parts();
     let extended_protocol = parts.extensions.get::<hyper::ext::Protocol>().cloned();
-    let original_abs_uri = abs_uri.clone();
+    let orig_scheme = abs_uri.scheme().cloned();
+    let orig_authority = abs_uri.authority().cloned();
     parts.uri = abs_uri;
 
     // Inspect the handshake before accepting an upgraded stream.
-    let mut buffered_head = Request::from_parts(snapshot_request_head(&parts), Bytes::new());
+    let mut buffered_head = Request::from_parts(parts, Bytes::new());
     match state
         .inspectors
         .request
@@ -899,7 +1067,7 @@ async fn relay_extended_connect(
         .await
     {
         RequestAction::Continue => {}
-        RequestAction::Respond(resp) => return into_full(resp),
+        RequestAction::Respond(resp) => return into_full(resp, false),
     }
     if state
         .inspectors
@@ -914,7 +1082,7 @@ async fn relay_extended_connect(
             .await
         {
             RequestAction::Continue => {}
-            RequestAction::Respond(resp) => return into_full(resp),
+            RequestAction::Respond(resp) => return into_full(resp, false),
         }
     }
 
@@ -922,11 +1090,14 @@ async fn relay_extended_connect(
     if let Some(protocol) = extended_protocol {
         req_head.extensions.insert(protocol);
     }
-    let (target_secure, target_host, target_port) = if req_head.uri == original_abs_uri {
-        (secure, upstream_host, port)
-    } else {
-        effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
-    };
+    let (target_secure, target_host, target_port) =
+        if req_head.uri.scheme() == orig_scheme.as_ref()
+            && req_head.uri.authority() == orig_authority.as_ref()
+        {
+            (secure, upstream_host, port)
+        } else {
+            effective_upstream_target(&req_head.uri, secure, &upstream_host, port)
+        };
     let head_snapshot = snapshot_request_head(&req_head);
 
     let mut ureq = Request::from_parts(req_head, Full::new(Bytes::new()));
@@ -941,7 +1112,7 @@ async fn relay_extended_connect(
         Ok(resp) => resp,
         Err(error) => {
             warn!("extended CONNECT upstream {target_host}:{target_port} failed: {error:#}");
-            return simple(StatusCode::BAD_GATEWAY, "upstream extended CONNECT failed");
+            return simple_static(StatusCode::BAD_GATEWAY, "upstream extended CONNECT failed");
         }
     };
 
@@ -956,7 +1127,7 @@ async fn relay_extended_connect(
 }
 
 async fn finish_upstream_response(
-    mut upstream_resp: Response<Incoming>,
+    mut upstream_resp: Response<UpstreamResponseBody>,
     meta: ConnMeta,
     head_snapshot: http::request::Parts,
     state: SharedState,
@@ -983,15 +1154,21 @@ async fn finish_upstream_response(
             strip_hop_by_hop_for_upgrade(&mut parts.headers);
         }
 
+        let policy_rx = state.policy_change_rx.clone();
         tokio::spawn(async move {
             match tokio::try_join!(client_upgrade, upstream_upgrade) {
                 Ok((client, upstream)) => {
-                    let mut client = TokioIo::new(client);
-                    let mut upstream = TokioIo::new(upstream);
+                    let tracker = IdleTracker::new();
+                    let mut client = IdleTimeoutIo::new(TokioIo::new(client), tracker.clone());
+                    let mut upstream = IdleTimeoutIo::new(TokioIo::new(upstream), tracker.clone());
                     let relay = tokio::io::copy_bidirectional(&mut client, &mut upstream);
                     let result = tokio::select! {
                         result = relay => result,
-                        _ = wait_for_upgraded_termination(&meta, &head_snapshot.uri, state.inspectors.request.as_ref()) => return,
+                        _ = wait_for_idle_timeout(tracker, TUNNEL_IDLE_TIMEOUT) => {
+                            debug!(authority = %meta.authority, "closing idle upgraded tunnel");
+                            return;
+                        }
+                        _ = wait_for_upgraded_termination(&meta, &head_snapshot.uri, state.inspectors.request.as_ref(), policy_rx) => return,
                     };
                     if let Err(error) = result {
                         debug!("upgraded protocol relay ended: {error}");
@@ -1025,45 +1202,68 @@ async fn finish_upstream_response(
         body_mode = ?body_mode,
         "upstream response ready for client"
     );
-    let (mut parts, _) = response_head.into_parts();
+    let (parts, _) = response_head.into_parts();
 
     match body_mode {
         ResponseBodyMode::Stream => {
+            let mut parts = parts;
             strip_hop_by_hop(&mut parts.headers);
             Response::from_parts(parts, streaming_body(body))
         }
         ResponseBodyMode::Buffer => {
-            let body = match Limited::new(body, MAX_BUFFERED_RESPONSE_BODY)
-                .collect()
-                .await
+            let (body, resp_permit) = match collect_body_with_budget(
+                body,
+                MAX_BUFFERED_RESPONSE_BODY,
+                state.body_budget.clone(),
+                RESPONSE_BODY_READ_TIMEOUT,
+            )
+            .await
             {
-                Ok(body) => body.to_bytes(),
-                Err(error) => {
-                    if error
-                        .downcast_ref::<http_body_util::LengthLimitError>()
-                        .is_some()
-                    {
-                        warn!(
-                            authority = %meta.authority,
-                            limit = MAX_BUFFERED_RESPONSE_BODY,
-                            "buffered upstream response exceeded safety limit"
-                        );
-                        return simple(
-                            StatusCode::BAD_GATEWAY,
-                            "upstream response body too large to buffer",
-                        );
-                    }
+                Ok(pair) => pair,
+                Err(BodyCollectError::TooLarge) => {
+                    warn!(
+                        authority = %meta.authority,
+                        limit = MAX_BUFFERED_RESPONSE_BODY,
+                        "buffered upstream response exceeded safety limit"
+                    );
+                    return simple_static(
+                        StatusCode::BAD_GATEWAY,
+                        "upstream response body too large to buffer",
+                    );
+                }
+                Err(BodyCollectError::BudgetExhausted) => {
+                    return simple_static(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "proxy memory budget exhausted",
+                    );
+                }
+                Err(BodyCollectError::Timeout) => {
+                    return simple_static(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream response body timed out",
+                    );
+                }
+                Err(BodyCollectError::Read(error)) => {
                     warn!("reading upstream response body failed: {error}");
-                    return simple(StatusCode::BAD_GATEWAY, "reading upstream response failed");
+                    return simple_static(
+                        StatusCode::BAD_GATEWAY,
+                        "reading upstream response failed",
+                    );
                 }
             };
+            let original_body_len = body.len();
+            let original_content_length = parts.headers.get(CONTENT_LENGTH).cloned();
             let mut buffered = Response::from_parts(parts, body);
             state
                 .inspectors
                 .response
                 .inspect_response(&meta, &head_snapshot, &mut buffered)
                 .await;
-            into_full(buffered)
+            let preserve_content_length =
+                is_content_length_preservable(&head_snapshot.method, buffered.status())
+                    && buffered.body().len() == original_body_len
+                    && buffered.headers().get(CONTENT_LENGTH) == original_content_length.as_ref();
+            into_full_with_permit(buffered, preserve_content_length, resp_permit)
         }
     }
 }
@@ -1074,7 +1274,15 @@ fn full_body(bytes: Bytes) -> ProxyBody {
         .boxed_unsync()
 }
 
-fn streaming_body(body: Incoming) -> ProxyBody {
+fn full_body_with_permit(bytes: Bytes, permit: Option<OwnedSemaphorePermit>) -> ProxyBody {
+    PermitBody::new(
+        Full::new(bytes).map_err(|never: Infallible| -> BoxError { match never {} }),
+        permit,
+    )
+    .boxed_unsync()
+}
+
+fn streaming_body(body: UpstreamResponseBody) -> ProxyBody {
     body.map_err(|error| Box::new(error) as BoxError)
         .boxed_unsync()
 }
@@ -1089,16 +1297,35 @@ fn copy_response(source: &BufferedResponse) -> BufferedResponse {
 }
 
 /// Convert a buffered response into one hyper can serve, fixing framing headers.
-fn into_full(resp: Response<Bytes>) -> Response<ProxyBody> {
-    let (mut parts, body) = resp.into_parts();
-    strip_hop_by_hop(&mut parts.headers);
-    // Body is fully buffered: let hyper set an accurate Content-Length.
-    parts.headers.remove(TRANSFER_ENCODING);
-    parts.headers.remove(CONTENT_LENGTH);
-    Response::from_parts(parts, full_body(body))
+fn into_full(resp: Response<Bytes>, preserve_content_length: bool) -> Response<ProxyBody> {
+    into_full_with_permit(resp, preserve_content_length, None)
 }
 
-/// A tiny plaintext response (used for proxy-level errors).
+fn into_full_with_permit(
+    resp: Response<Bytes>,
+    preserve_content_length: bool,
+    permit: Option<OwnedSemaphorePermit>,
+) -> Response<ProxyBody> {
+    let (mut parts, body) = resp.into_parts();
+    strip_hop_by_hop(&mut parts.headers);
+    parts.headers.remove(TRANSFER_ENCODING);
+    if !preserve_content_length {
+        // Body is fully buffered: let hyper set an accurate Content-Length.
+        parts.headers.remove(CONTENT_LENGTH);
+    }
+    Response::from_parts(parts, full_body_with_permit(body, permit))
+}
+
+/// A tiny plaintext response for static proxy-level errors (zero-alloc body).
+fn simple_static(status: StatusCode, msg: &'static str) -> Response<ProxyBody> {
+    Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(full_body(Bytes::from_static(msg.as_bytes())))
+        .expect("static response is always valid")
+}
+
+/// A tiny plaintext response for dynamic proxy-level errors.
 fn simple(status: StatusCode, msg: &str) -> Response<ProxyBody> {
     Response::builder()
         .status(status)
@@ -1222,6 +1449,8 @@ mod tests {
                 ..Inspectors::default()
             },
             intercept_decider: Arc::new(RecoverIpTlsName),
+            policy_change_rx: None,
+            body_budget: crate::state::new_body_budget(),
             config: Arc::new(ProxyConfig::new(
                 "127.0.0.1:0".parse().unwrap(),
                 temp.path(),
@@ -1307,6 +1536,8 @@ mod tests {
             upstream: Upstream::new(client_tls),
             inspectors: Inspectors::default(),
             intercept_decider: Arc::new(NoInterceptDecider),
+            policy_change_rx: None,
+            body_budget: crate::state::new_body_budget(),
             config: Arc::new(ProxyConfig::new(
                 "127.0.0.1:0".parse().unwrap(),
                 temp.path(),
@@ -1390,6 +1621,8 @@ mod tests {
             upstream: Upstream::new(client_tls),
             inspectors: Inspectors::default(),
             intercept_decider: Arc::new(NoInterceptDecider),
+            policy_change_rx: None,
+            body_budget: crate::state::new_body_budget(),
             config: Arc::new(ProxyConfig::new(proxy_addr, ca_dir.path())),
         });
         let serve_handle = tokio::spawn(async move {
@@ -1430,5 +1663,84 @@ mod tests {
         );
 
         serve_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn policy_change_rx_wakes_tunnel_termination_immediately() {
+        struct TogglePolicy {
+            terminate: std::sync::atomic::AtomicBool,
+        }
+        #[async_trait::async_trait]
+        impl crate::inspect::RequestInspector for TogglePolicy {
+            async fn should_terminate_tunnel(&self, _: &Authority, _: bool) -> bool {
+                self.terminate.load(Ordering::SeqCst)
+            }
+            async fn inspect_request(
+                &self,
+                _: &ConnMeta,
+                _: &mut crate::inspect::BufferedRequest,
+            ) -> RequestAction {
+                RequestAction::Continue
+            }
+        }
+
+        let policy = Arc::new(TogglePolicy {
+            terminate: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (tx, rx) = watch::channel(0u64);
+        let authority: Authority = "example.com:443".parse().unwrap();
+        let wait_task = tokio::spawn({
+            let policy = policy.clone();
+            async move {
+                wait_for_tunnel_termination(&authority, true, false, policy.as_ref(), Some(rx))
+                    .await;
+            }
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!wait_task.is_finished());
+
+        policy.terminate.store(true, Ordering::SeqCst);
+        tx.send(1).unwrap();
+
+        // Safety interval is 5s; waking within 500ms proves watch notification worked.
+        tokio::time::timeout(Duration::from_millis(500), wait_task)
+            .await
+            .expect("watch channel must wake tunnel termination immediately")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn global_body_budget_returns_503_when_exhausted() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        let _held = budget.clone().acquire_owned().await.unwrap();
+        let body = Full::new(Bytes::from(vec![b'x'; 2048]));
+        let err = crate::state::collect_body_with_budget(
+            body,
+            MAX_BUFFERED_REQUEST_BODY,
+            budget,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(err, Err(BodyCollectError::BudgetExhausted)));
+    }
+
+    #[test]
+    fn into_full_preserves_content_length_only_when_requested() {
+        let resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_LENGTH, "1234")
+            .body(Bytes::new())
+            .unwrap();
+        let preserved = into_full(resp, true);
+        assert_eq!(preserved.headers().get(CONTENT_LENGTH).unwrap(), "1234");
+
+        let resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_LENGTH, "1234")
+            .body(Bytes::from_static(b"hi"))
+            .unwrap();
+        let stripped = into_full(resp, false);
+        assert!(stripped.headers().get(CONTENT_LENGTH).is_none());
     }
 }

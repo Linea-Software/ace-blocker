@@ -39,6 +39,7 @@ pub fn server_config(
         .with_no_client_auth()
         .with_cert_resolver(resolver);
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    cfg.session_storage = rustls::server::ServerSessionMemoryCache::new(1024);
     Arc::new(cfg)
 }
 
@@ -57,6 +58,7 @@ pub fn client_config(verify: bool, alpn: &[&[u8]]) -> Result<Arc<ClientConfig>, 
             .with_no_client_auth()
     };
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    cfg.resumption = rustls::client::Resumption::in_memory_sessions(1024);
     Ok(Arc::new(cfg))
 }
 

@@ -15,32 +15,84 @@
 //! Each request stream is served on its own task, so the multiplexed streams of
 //! one connection are handled concurrently.
 
+use std::error::Error;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
+use http::header::{CONTENT_LENGTH, HeaderValue, TRANSFER_ENCODING};
 use http::{Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Frame};
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::error::Result;
 use crate::inspect::{ConnMeta, Protocol, RequestAction, RequestBodyMode, ResponseBodyMode};
-use crate::state::SharedState;
+use crate::state::{
+    BodyCollectError, BudgetLease, PermitBody, SharedState, collect_body_with_budget,
+};
+use crate::upstream::UpstreamResponseBody;
 use crate::util::{
-    absolute_uri, authority_display, ensure_host_header, snapshot_request_head, strip_hop_by_hop,
+    absolute_uri, authority_display, effective_upstream_target, ensure_host_header,
+    is_bodyless_status, is_content_length_preservable, snapshot_request_head, strip_hop_by_hop,
 };
 
+type BoxError = Box<dyn Error + Send + Sync>;
 /// The h3 request stream type over a quinn connection, carrying `Bytes` bodies.
 type H3Stream = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
+type H3SendStream = h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
 type SniPolicy = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 const MAX_BUFFERED_REQUEST_BODY: usize = 16 * 1024 * 1024;
 const MAX_BUFFERED_RESPONSE_BODY: usize = 32 * 1024 * 1024;
+const MAX_H3_FIELD_SECTION_SIZE: u64 = 64 * 1024;
+const REQUEST_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const RESPONSE_BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const STREAM_CHANNEL_CAPACITY: usize = 16;
+const QUIC_MAX_CONCURRENT_BIDI_STREAMS: u32 = 128;
+const QUIC_STREAM_RECEIVE_WINDOW: u32 = 4 * 1024 * 1024;
+const QUIC_RECEIVE_WINDOW: u32 = 16 * 1024 * 1024;
+const QUIC_MAX_INCOMING: usize = 256;
+
+/// Adapter forwarding HTTP/3 request body chunks from a bounded mpsc channel.
+struct ChannelBody {
+    rx: mpsc::Receiver<std::result::Result<Bytes, BoxError>>,
+}
+
+impl Body for ChannelBody {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Self::Data>, Self::Error>>> {
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(Ok(chunk))) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
 
 /// Bind the QUIC endpoint and serve HTTP/3 until the process exits.
 pub async fn serve(state: SharedState, addr: SocketAddr, policy: Option<SniPolicy>) -> Result<()> {
     let quic_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(state.h3_tls.clone())
         .map_err(|error| eyre::eyre!("building QUIC server crypto: {error}"))?;
-    let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_bidi_streams(quinn::VarInt::from_u32(
+        QUIC_MAX_CONCURRENT_BIDI_STREAMS,
+    ));
+    transport.stream_receive_window(quinn::VarInt::from_u32(QUIC_STREAM_RECEIVE_WINDOW));
+    transport.receive_window(quinn::VarInt::from_u32(QUIC_RECEIVE_WINDOW));
+    server_config.transport_config(Arc::new(transport));
+    server_config.max_incoming(QUIC_MAX_INCOMING);
 
     let endpoint = quinn::Endpoint::server(server_config, addr)
         .map_err(|error| eyre::eyre!("binding QUIC endpoint on {addr}: {error}"))?;
@@ -76,6 +128,7 @@ async fn serve_connection(
 
     let mut h3_conn: h3::server::Connection<h3_quinn::Connection, Bytes> = h3::server::builder()
         .send_grease(false)
+        .max_field_section_size(MAX_H3_FIELD_SECTION_SIZE)
         .build(h3_quinn::Connection::new(conn))
         .await
         .map_err(|error| eyre::eyre!("establishing h3 connection: {error}"))?;
@@ -122,11 +175,12 @@ async fn handle_request(
 
     // The `:authority`/`:scheme`/`:path` pseudo-headers give us an absolute URI.
     let Some(host) = parts.uri.host().map(str::to_owned) else {
-        return respond_error(&mut stream, StatusCode::BAD_REQUEST, "missing :authority").await;
+        return respond_error_static(&mut stream, StatusCode::BAD_REQUEST, "missing :authority")
+            .await;
     };
     let port = parts.uri.port_u16().unwrap_or(443);
     if policy.as_ref().is_some_and(|policy| !policy(&host)) {
-        return respond_error(
+        return respond_error_static(
             &mut stream,
             StatusCode::MISDIRECTED_REQUEST,
             "unapproved :authority",
@@ -147,7 +201,8 @@ async fn handle_request(
     // scheme/authority depending on the h3 library version.
     let abs_uri = absolute_uri(&parts.uri, &host, port, true)
         .map_err(|error| eyre::eyre!("bad h3 request URI: {error}"))?;
-    let original_abs_uri = abs_uri.clone();
+    let orig_scheme = abs_uri.scheme().cloned();
+    let orig_authority = abs_uri.authority().cloned();
     let mut parts = parts;
     parts.uri = abs_uri;
 
@@ -161,7 +216,7 @@ async fn handle_request(
         .await
     {
         RequestAction::Continue => {}
-        RequestAction::Respond(resp) => return send_response(&mut stream, resp).await,
+        RequestAction::Respond(resp) => return send_response(&mut stream, resp, false).await,
     }
 
     let body_mode = state
@@ -169,75 +224,171 @@ async fn handle_request(
         .request
         .request_body_mode(&meta, &request_head);
 
-    // Drain the request body from the QUIC stream.
-    let mut body = BytesMut::new();
-    while let Some(mut chunk) = stream
-        .recv_data()
-        .await
-        .map_err(|error| eyre::eyre!("reading h3 request body: {error}"))?
-    {
-        if body.len().saturating_add(chunk.remaining()) > MAX_BUFFERED_REQUEST_BODY {
-            return respond_error(
-                &mut stream,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body too large",
-            )
+    let (send_stream, upstream_resp, head_snapshot) = match body_mode {
+        RequestBodyMode::Stream => {
+            let (send_stream, mut recv_stream) = stream.split();
+            let (tx, rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
+            tokio::spawn(async move {
+                loop {
+                    let received = tokio::select! {
+                        _ = tx.closed() => break,
+                        result = recv_stream.recv_data() => result,
+                    };
+                    match received {
+                        Ok(Some(mut chunk)) => {
+                            let bytes = chunk.copy_to_bytes(chunk.remaining());
+                            if tx.send(Ok(bytes)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            let _ = tx.send(Err(Box::new(error) as BoxError)).await;
+                            break;
+                        }
+                    }
+                }
+            });
+
+            let (req_head, _) = request_head.into_parts();
+            let (target_secure, target_host, target_port) =
+                if req_head.uri.scheme() == orig_scheme.as_ref()
+                    && req_head.uri.authority() == orig_authority.as_ref()
+                {
+                    (true, host, port)
+                } else {
+                    effective_upstream_target(&req_head.uri, true, &host, port)
+                };
+            let head_snapshot = snapshot_request_head(&req_head);
+            let mut ureq = Request::from_parts(req_head, ChannelBody { rx });
+            strip_hop_by_hop(ureq.headers_mut());
+            ensure_host_header(&mut ureq, &target_host, target_port, target_secure);
+
+            let upstream_resp = match state
+                .upstream
+                .send(target_secure, &target_host, target_port, ureq)
+                .await
+            {
+                Ok(resp) => resp,
+                Err(error) => {
+                    warn!("h3 upstream {target_host}:{target_port} failed: {error:#}");
+                    let mut send_stream = send_stream;
+                    return respond_error_on_send(
+                        &mut send_stream,
+                        StatusCode::BAD_GATEWAY,
+                        Bytes::from_static(b"upstream failed"),
+                    )
+                    .await;
+                }
+            };
+            (send_stream, upstream_resp, head_snapshot)
+        }
+        RequestBodyMode::Buffer => {
+            let mut lease = BudgetLease::new(state.body_budget.clone());
+            let mut body = BytesMut::new();
+            let read_result = tokio::time::timeout(REQUEST_BODY_READ_TIMEOUT, async {
+                while let Some(mut chunk) = stream
+                    .recv_data()
+                    .await
+                    .map_err(|error| BodyCollectError::Read(error.to_string()))?
+                {
+                    let new_len = body.len().saturating_add(chunk.remaining());
+                    if new_len > MAX_BUFFERED_REQUEST_BODY {
+                        return Err(BodyCollectError::TooLarge);
+                    }
+                    lease.reserve_for(new_len).await?;
+                    body.put(&mut chunk);
+                }
+                Ok::<(), BodyCollectError>(())
+            })
             .await;
+
+            match read_result {
+                Ok(Ok(())) => {}
+                Ok(Err(BodyCollectError::TooLarge)) => {
+                    return respond_error_static(
+                        &mut stream,
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "request body too large",
+                    )
+                    .await;
+                }
+                Ok(Err(BodyCollectError::BudgetExhausted)) => {
+                    return respond_error_static(
+                        &mut stream,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "proxy memory budget exhausted",
+                    )
+                    .await;
+                }
+                Ok(Err(BodyCollectError::Read(error))) => {
+                    return Err(eyre::eyre!("reading h3 request body: {error}"));
+                }
+                Ok(Err(BodyCollectError::Timeout)) | Err(_) => {
+                    return respond_error_static(
+                        &mut stream,
+                        StatusCode::REQUEST_TIMEOUT,
+                        "request body read timed out",
+                    )
+                    .await;
+                }
+            }
+
+            let req_permit = lease.into_permit();
+            let (req_head, _) = request_head.into_parts();
+            let mut buffered = Request::from_parts(req_head, body.freeze());
+
+            match state
+                .inspectors
+                .request
+                .inspect_request(&meta, &mut buffered)
+                .await
+            {
+                RequestAction::Continue => {}
+                RequestAction::Respond(resp) => {
+                    drop(req_permit);
+                    return send_response(&mut stream, resp, false).await;
+                }
+            }
+
+            let (req_head, req_body) = buffered.into_parts();
+            let (target_secure, target_host, target_port) =
+                if req_head.uri.scheme() == orig_scheme.as_ref()
+                    && req_head.uri.authority() == orig_authority.as_ref()
+                {
+                    (true, host, port)
+                } else {
+                    effective_upstream_target(&req_head.uri, true, &host, port)
+                };
+            let head_snapshot = snapshot_request_head(&req_head);
+            let mut ureq = Request::from_parts(req_head, PermitBody::new(Full::new(req_body), req_permit));
+            strip_hop_by_hop(ureq.headers_mut());
+            // Remove stale Content-Length after buffered inspection so hyper sets exact length.
+            ureq.headers_mut().remove(CONTENT_LENGTH);
+            ensure_host_header(&mut ureq, &target_host, target_port, target_secure);
+
+            let upstream_resp = match state
+                .upstream
+                .send(target_secure, &target_host, target_port, ureq)
+                .await
+            {
+                Ok(resp) => resp,
+                Err(error) => {
+                    warn!("h3 upstream {target_host}:{target_port} failed: {error:#}");
+                    return respond_error_static(
+                        &mut stream,
+                        StatusCode::BAD_GATEWAY,
+                        "upstream failed",
+                    )
+                    .await;
+                }
+            };
+            let (send_stream, _) = stream.split();
+            (send_stream, upstream_resp, head_snapshot)
         }
-        body.put(&mut chunk);
-    }
-    let body = body.freeze();
-
-    let (req_head, _) = request_head.into_parts();
-    let mut buffered = Request::from_parts(req_head, body);
-
-    if body_mode == RequestBodyMode::Buffer {
-        match state
-            .inspectors
-            .request
-            .inspect_request(&meta, &mut buffered)
-            .await
-        {
-            RequestAction::Continue => {}
-            RequestAction::Respond(resp) => return send_response(&mut stream, resp).await,
-        }
-    }
-
-    // Build the upstream call (always HTTPS from an intercepted h3 request).
-    let (req_head, req_body) = buffered.into_parts();
-    let (target_host, target_port) = if req_head.uri == original_abs_uri {
-        (host.clone(), port)
-    } else {
-        let target_host = req_head
-            .uri
-            .host()
-            .map(str::to_owned)
-            .unwrap_or_else(|| host.clone());
-        let target_port = if req_head.uri.authority().is_some() {
-            req_head.uri.port_u16().unwrap_or(443)
-        } else {
-            port
-        };
-        (target_host, target_port)
     };
-    let head_snapshot = snapshot_request_head(&req_head);
-    let mut ureq = Request::from_parts(req_head, Full::new(req_body));
-    strip_hop_by_hop(ureq.headers_mut());
-    ensure_host_header(&mut ureq, &target_host, target_port, true);
 
-    // --- forward upstream -----------------------------------------------
-    let upstream_resp = match state
-        .upstream
-        .send(true, &target_host, target_port, ureq)
-        .await
-    {
-        Ok(resp) => resp,
-        Err(error) => {
-            warn!("h3 upstream {target_host}:{target_port} failed: {error:#}");
-            return respond_error(&mut stream, StatusCode::BAD_GATEWAY, "upstream failed").await;
-        }
-    };
-
+    let mut send_stream = send_stream;
     let (parts, body) = upstream_resp.into_parts();
     let mut response_head = Response::from_parts(parts, Bytes::new());
     state
@@ -254,49 +405,80 @@ async fn handle_request(
 
     match body_mode {
         ResponseBodyMode::Stream => {
-            send_streaming_response(&mut stream, Response::from_parts(parts, body)).await
+            send_streaming_response(&mut send_stream, Response::from_parts(parts, body)).await
         }
         ResponseBodyMode::Buffer => {
-            let body = match Limited::new(body, MAX_BUFFERED_RESPONSE_BODY)
-                .collect()
-                .await
+            let (body, resp_permit) = match collect_body_with_budget(
+                body,
+                MAX_BUFFERED_RESPONSE_BODY,
+                state.body_budget.clone(),
+                RESPONSE_BODY_READ_TIMEOUT,
+            )
+            .await
             {
-                Ok(body) => body.to_bytes(),
-                Err(error) => {
-                    if error
-                        .downcast_ref::<http_body_util::LengthLimitError>()
-                        .is_some()
-                    {
-                        warn!(
-                            authority = %meta.authority,
-                            limit = MAX_BUFFERED_RESPONSE_BODY,
-                            "buffered upstream h3 response exceeded safety limit"
-                        );
-                        return respond_error(
-                            &mut stream,
-                            StatusCode::BAD_GATEWAY,
-                            "upstream response body too large to buffer",
-                        )
-                        .await;
-                    }
+                Ok(pair) => pair,
+                Err(BodyCollectError::TooLarge) => {
+                    warn!(
+                        authority = %meta.authority,
+                        limit = MAX_BUFFERED_RESPONSE_BODY,
+                        "buffered upstream h3 response exceeded safety limit"
+                    );
+                    return respond_error_on_send(
+                        &mut send_stream,
+                        StatusCode::BAD_GATEWAY,
+                        Bytes::from_static(b"upstream response body too large to buffer"),
+                    )
+                    .await;
+                }
+                Err(BodyCollectError::BudgetExhausted) => {
+                    return respond_error_on_send(
+                        &mut send_stream,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Bytes::from_static(b"proxy memory budget exhausted"),
+                    )
+                    .await;
+                }
+                Err(BodyCollectError::Timeout) => {
+                    return respond_error_on_send(
+                        &mut send_stream,
+                        StatusCode::GATEWAY_TIMEOUT,
+                        Bytes::from_static(b"upstream response body timed out"),
+                    )
+                    .await;
+                }
+                Err(BodyCollectError::Read(error)) => {
                     return Err(eyre::eyre!("reading upstream h3 response body: {error}"));
                 }
             };
+            let original_body_len = body.len();
+            let original_content_length = parts.headers.get(CONTENT_LENGTH).cloned();
             let mut buffered_resp = Response::from_parts(parts, body);
             state
                 .inspectors
                 .response
                 .inspect_response(&meta, &head_snapshot, &mut buffered_resp)
                 .await;
-            send_response(&mut stream, buffered_resp).await
+            let preserve_content_length =
+                is_content_length_preservable(&head_snapshot.method, buffered_resp.status())
+                    && buffered_resp.body().len() == original_body_len
+                    && buffered_resp.headers().get(CONTENT_LENGTH)
+                        == original_content_length.as_ref();
+            let result = send_response_on_send(
+                &mut send_stream,
+                buffered_resp,
+                preserve_content_length,
+            )
+            .await;
+            drop(resp_permit);
+            result
         }
     }
 }
 
 /// Send an upstream response over HTTP/3 without aggregating its body.
 async fn send_streaming_response(
-    stream: &mut H3Stream,
-    resp: Response<hyper::body::Incoming>,
+    stream: &mut H3SendStream,
+    resp: Response<UpstreamResponseBody>,
 ) -> Result<()> {
     let (mut parts, mut body) = resp.into_parts();
     strip_hop_by_hop(&mut parts.headers);
@@ -331,13 +513,37 @@ async fn send_streaming_response(
         .map_err(|error| eyre::eyre!("finishing h3 streaming response: {error}"))
 }
 
-/// Send a buffered response over an HTTP/3 request stream.
-async fn send_response(stream: &mut H3Stream, resp: Response<Bytes>) -> Result<()> {
+fn prepare_buffered_h3_headers(
+    headers: &mut http::HeaderMap,
+    status: StatusCode,
+    body_len: usize,
+    preserve_content_length: bool,
+) {
+    strip_hop_by_hop(headers);
+    headers.remove(TRANSFER_ENCODING);
+    if preserve_content_length {
+        return;
+    }
+    if is_bodyless_status(status) {
+        headers.remove(CONTENT_LENGTH);
+    } else if let Ok(value) = HeaderValue::from_str(&body_len.to_string()) {
+        headers.insert(CONTENT_LENGTH, value);
+    }
+}
+
+/// Send a buffered response over an unsplit HTTP/3 request stream.
+async fn send_response(
+    stream: &mut H3Stream,
+    resp: Response<Bytes>,
+    preserve_content_length: bool,
+) -> Result<()> {
     let (mut parts, body) = resp.into_parts();
-    strip_hop_by_hop(&mut parts.headers);
-    // HTTP/3 frames the body by stream length; drop HTTP/1-style framing hints.
-    parts.headers.remove(http::header::CONTENT_LENGTH);
-    parts.headers.remove(http::header::TRANSFER_ENCODING);
+    prepare_buffered_h3_headers(
+        &mut parts.headers,
+        parts.status,
+        body.len(),
+        preserve_content_length,
+    );
 
     let head = Response::from_parts(parts, ());
     stream
@@ -358,12 +564,62 @@ async fn send_response(stream: &mut H3Stream, resp: Response<Bytes>) -> Result<(
         .map_err(|error| eyre::eyre!("finishing h3 stream: {error}"))
 }
 
-/// Send a minimal error response over an HTTP/3 stream.
-async fn respond_error(stream: &mut H3Stream, status: StatusCode, msg: &str) -> Result<()> {
+/// Send a buffered response over a split HTTP/3 send stream.
+async fn send_response_on_send(
+    stream: &mut H3SendStream,
+    resp: Response<Bytes>,
+    preserve_content_length: bool,
+) -> Result<()> {
+    let (mut parts, body) = resp.into_parts();
+    prepare_buffered_h3_headers(
+        &mut parts.headers,
+        parts.status,
+        body.len(),
+        preserve_content_length,
+    );
+
+    let head = Response::from_parts(parts, ());
+    stream
+        .send_response(head)
+        .await
+        .map_err(|error| eyre::eyre!("sending h3 response head: {error}"))?;
+
+    if !body.is_empty() {
+        stream
+            .send_data(body)
+            .await
+            .map_err(|error| eyre::eyre!("sending h3 response body: {error}"))?;
+    }
+
+    stream
+        .finish()
+        .await
+        .map_err(|error| eyre::eyre!("finishing h3 stream: {error}"))
+}
+
+/// Send a minimal static error response over an HTTP/3 stream without allocating.
+async fn respond_error_static(
+    stream: &mut H3Stream,
+    status: StatusCode,
+    msg: &'static str,
+) -> Result<()> {
     let resp = Response::builder()
         .status(status)
         .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Bytes::from(msg.to_owned()))
+        .body(Bytes::from_static(msg.as_bytes()))
         .expect("static error response is valid");
-    send_response(stream, resp).await
+    send_response(stream, resp, false).await
+}
+
+async fn respond_error_on_send(
+    stream: &mut H3SendStream,
+    status: StatusCode,
+    body: Bytes,
+) -> Result<()> {
+    let resp = Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(body)
+        .expect("static error response is valid");
+    send_response_on_send(stream, resp, false).await
 }

@@ -81,6 +81,7 @@ pub struct MitmProxy {
     config: ProxyConfig,
     inspectors: Inspectors,
     intercept_decider: Arc<dyn InterceptDecider>,
+    policy_change_rx: Option<tokio::sync::watch::Receiver<u64>>,
     #[cfg(feature = "http3")]
     http3_sni_policy: Option<Http3SniPolicy>,
 }
@@ -93,9 +94,18 @@ impl MitmProxy {
             config,
             inspectors: Inspectors::default(),
             intercept_decider: Arc::new(NoInterceptDecider),
+            policy_change_rx: None,
             #[cfg(feature = "http3")]
             http3_sni_policy: None,
         }
+    }
+
+    /// Attach a watch receiver that wakes active tunnel termination checks
+    /// immediately whenever policy changes. A periodic safety interval still
+    /// runs so time-based schedule transitions are never missed.
+    pub fn with_policy_change_rx(mut self, rx: tokio::sync::watch::Receiver<u64>) -> Self {
+        self.policy_change_rx = Some(rx);
+        self
     }
 
     /// Set the request inspection hook.
@@ -188,6 +198,8 @@ impl MitmProxy {
             inspectors: self.inspectors,
             config: Arc::new(self.config.clone()),
             intercept_decider: self.intercept_decider,
+            policy_change_rx: self.policy_change_rx,
+            body_budget: state::new_body_budget(),
         });
 
         // --- listeners --------------------------------------------------

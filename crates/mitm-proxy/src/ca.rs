@@ -198,25 +198,32 @@ fn install_ca_into_chromium_nss(cert_path: &Path) {
 
 impl CertAuthority {
     /// Load the CA from `cert_path`/`key_path`, generating and persisting a new
-    /// one if either file is missing or unreadable.
+    /// one only when BOTH files are missing (`NotFound`). Returns an error on
+    /// partial presence or any non-`NotFound` I/O failure so an existing CA is
+    /// never silently overwritten.
     pub fn load_or_generate(cert_path: &Path, key_path: &Path) -> Result<Self> {
         match (fs::read_to_string(cert_path), fs::read_to_string(key_path)) {
             (Ok(cert_pem), Ok(key_pem)) => {
                 info!("loading CA from {}", cert_path.display());
                 Self::from_pem(cert_pem, &key_pem)
             }
-            _ => {
+            (Err(cert_err), Err(key_err))
+                if cert_err.kind() == std::io::ErrorKind::NotFound
+                    && key_err.kind() == std::io::ErrorKind::NotFound =>
+            {
                 info!("no CA found — generating a new root CA");
                 let (cert_pem, key_pem) = Self::generate_root()?;
 
-                if let Some(parent) = cert_path.parent() {
+                if let Some(parent) = cert_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                     fs::create_dir_all(parent).wrap_err("creating CA directory")?;
                 }
-                if let Some(parent) = key_path.parent() {
+                if let Some(parent) = key_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                     fs::create_dir_all(parent).wrap_err("creating CA key directory")?;
                 }
-                fs::write(cert_path, &cert_pem).wrap_err("writing CA cert")?;
-                write_private_key_file(key_path, &key_pem).wrap_err("writing CA key")?;
+                write_file_atomic(cert_path, cert_pem.as_bytes(), false)
+                    .wrap_err("writing CA cert")?;
+                write_file_atomic(key_path, key_pem.as_bytes(), true)
+                    .wrap_err("writing CA key")?;
                 info!(
                     "wrote new CA to {} / {}",
                     cert_path.display(),
@@ -225,6 +232,21 @@ impl CertAuthority {
 
                 Self::from_pem(cert_pem, &key_pem)
             }
+            (Ok(_), Err(key_err)) => Err(eyre!(
+                "CA certificate exists at {} but reading CA key {} failed: {key_err}",
+                cert_path.display(),
+                key_path.display()
+            )),
+            (Err(cert_err), Ok(_)) => Err(eyre!(
+                "CA key exists at {} but reading CA certificate {} failed: {cert_err}",
+                key_path.display(),
+                cert_path.display()
+            )),
+            (Err(cert_err), Err(key_err)) => Err(eyre!(
+                "failed reading CA certificate {} ({cert_err}) and key {} ({key_err})",
+                cert_path.display(),
+                key_path.display()
+            )),
         }
     }
 
@@ -317,7 +339,8 @@ impl CertAuthority {
         params.not_before = now - Duration::days(1);
         params.not_after = now + Duration::days(365);
 
-        let leaf_key = KeyPair::generate().wrap_err("generating leaf key")?;
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .wrap_err("generating leaf key")?;
         let leaf = params
             .signed_by(&leaf_key, &self.issuer)
             .map_err(|error| eyre!("signing leaf for {host}: {error}"))?;
@@ -450,27 +473,63 @@ impl CertAuthority {
     }
 }
 
-fn write_private_key_file(path: &Path, key_pem: &str) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+fn write_file_atomic(path: &Path, contents: &[u8], is_private: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(key_pem.as_bytes())?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("ca"));
+
+    let (tmp_path, mut file) = loop {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if is_private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+
+    let write_result = (|| -> std::io::Result<()> {
+        file.write_all(contents)?;
+        #[cfg(unix)]
+        if is_private {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.sync_all()?;
         Ok(())
+    })();
+    drop(file);
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
-    #[cfg(not(unix))]
-    {
-        fs::write(path, key_pem)
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
+
+    // Keep unused warning quiet on non-unix targets.
+    let _ = is_private;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -728,6 +787,57 @@ mod tests {
         // Issue a leaf — should succeed with loaded CA
         let (chain, _) = ca2.issue_leaf("example.com").unwrap();
         assert_eq!(chain.len(), 1);
+    }
+
+    #[test]
+    fn load_or_generate_errors_on_partial_presence_without_overwriting() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cert_path = dir.path().join("ca.pem");
+        let key_path = dir.path().join("ca.key");
+        let sentinel = "existing-cert-sentinel";
+        fs::write(&cert_path, sentinel).unwrap();
+
+        let err = CertAuthority::load_or_generate(&cert_path, &key_path)
+            .err()
+            .expect("must fail when only cert exists");
+        assert!(err.to_string().contains("CA certificate exists"));
+        assert_eq!(fs::read_to_string(&cert_path).unwrap(), sentinel);
+        assert!(!key_path.exists());
+
+        fs::remove_file(&cert_path).unwrap();
+        fs::write(&key_path, "existing-key-sentinel").unwrap();
+        let err = CertAuthority::load_or_generate(&cert_path, &key_path)
+            .err()
+            .expect("must fail when only key exists");
+        assert!(err.to_string().contains("CA key exists"));
+        assert_eq!(
+            fs::read_to_string(&key_path).unwrap(),
+            "existing-key-sentinel"
+        );
+        assert!(!cert_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_or_generate_sets_0600_on_private_key() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let cert_path = dir.path().join("ca.pem");
+        let key_path = dir.path().join("ca.key");
+        CertAuthority::load_or_generate(&cert_path, &key_path).unwrap();
+        let mode = fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "private key must have 0o600 permissions");
+    }
+
+    #[test]
+    fn issue_leaf_uses_ecdsa_p256_key() {
+        let (cert_pem, key_pem) = CertAuthority::generate_root().unwrap();
+        let ca = CertAuthority::from_pem(cert_pem, &key_pem).unwrap();
+        let (chain, _) = ca.issue_leaf("p256.example").unwrap();
+        let parsed = parse_der(chain[0].as_ref());
+        // ECDSA P-256 public key is 65 bytes uncompressed (0x04 || X || Y).
+        assert_eq!(parsed.public_key().subject_public_key.data.len(), 65);
     }
 
     #[cfg(target_os = "linux")]

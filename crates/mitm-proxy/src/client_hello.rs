@@ -78,17 +78,26 @@ pub(super) async fn recover_sni<S: AsyncRead + AsyncWrite + Unpin>(
                     "TLS ClientHello exceeds limit",
                 ));
             }
-            let mut chunk = [0u8; 4096];
-            let capacity = (MAX_CLIENT_HELLO_BYTES - prefix.len()).min(chunk.len());
-            let amount = io.read(&mut chunk[..capacity]).await?;
+            let max_read = (MAX_CLIENT_HELLO_BYTES - prefix.len()).min(4096);
+            prefix.reserve(max_read);
+            let prev_len = prefix.len();
+            let amount = (&mut io).take(max_read as u64).read_buf(&mut prefix).await?;
             if amount == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "TLS ClientHello ended before SNI",
                 ));
             }
-            prefix.extend_from_slice(&chunk[..amount]);
-            acceptor.read_tls(&mut io::Cursor::new(&chunk[..amount]))?;
+            let mut cursor = io::Cursor::new(&prefix[prev_len..]);
+            while (cursor.position() as usize) < cursor.get_ref().len() {
+                let consumed = acceptor.read_tls(&mut cursor)?;
+                if consumed == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "TLS acceptor stopped consuming ClientHello bytes",
+                    ));
+                }
+            }
             match acceptor.accept() {
                 Ok(Some(accepted)) => {
                     return accepted

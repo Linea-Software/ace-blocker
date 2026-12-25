@@ -458,3 +458,286 @@ async fn http3_strips_alt_svc_header() {
         "alt-svc must not be forwarded to the client over H3"
     );
 }
+
+#[tokio::test]
+async fn http3_streams_request_body_without_buffering() {
+    use http_body_util::BodyExt;
+    use hyper::body::Incoming;
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio_rustls::TlsAcceptor;
+
+    init_tracing();
+
+    let (first_chunk_tx, first_chunk_rx) = oneshot::channel::<Vec<u8>>();
+    let first_chunk_tx = Arc::new(tokio::sync::Mutex::new(Some(first_chunk_tx)));
+
+    let cert = self_signed_cert();
+    let tls_cfg = tls_server_config(&cert);
+    let acceptor = TlsAcceptor::from(tls_cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(stream).await.unwrap();
+        let svc = service_fn(move |mut req: Request<Incoming>| {
+            let first_chunk_tx = first_chunk_tx.clone();
+            async move {
+                let first = req.body_mut().frame().await.unwrap().unwrap();
+                let data = first.into_data().unwrap();
+                if let Some(tx) = first_chunk_tx.lock().await.take() {
+                    let _ = tx.send(data.to_vec());
+                }
+                let rest = req.into_body().collect().await.unwrap().to_bytes();
+                let mut combined = data.to_vec();
+                combined.extend_from_slice(&rest);
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(http_body_util::Full::new(Bytes::from(combined)))
+                        .unwrap(),
+                )
+            }
+        });
+        let _ = auto::Builder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(tls), svc)
+            .await;
+    });
+
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let h3_addr = pick_udp_addr();
+    // NoopInspector selects RequestBodyMode::Stream.
+    let (ca_pem, _handle) =
+        start_proxy_on(tcp_addr, Some(h3_addr), ca_dir.path(), Inspectors::default()).await;
+
+    let tls_cfg = h3_client_config(&ca_pem);
+    let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(Arc::new(tls_cfg)).unwrap();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic_crypto)));
+    let conn = endpoint
+        .connect(h3_addr, "localhost")
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut connection, mut send_request) = h3::client::new(h3_quinn::Connection::new(conn))
+        .await
+        .unwrap();
+    let drive = tokio::spawn(async move {
+        future::poll_fn(|cx| connection.poll_close(cx)).await;
+    });
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("https://localhost:{}/upload", origin_addr.port()))
+        .body(())
+        .unwrap();
+    let mut stream = send_request.send_request(req).await.unwrap();
+    stream.send_data(Bytes::from_static(b"chunk-1:")).await.unwrap();
+
+    // Origin must receive chunk-1 BEFORE the client sends chunk-2 or FIN.
+    let got_first = tokio::time::timeout(std::time::Duration::from_secs(3), first_chunk_rx)
+        .await
+        .expect("HTTP/3 RequestBodyMode::Stream must forward first chunk before FIN")
+        .unwrap();
+    assert_eq!(got_first, b"chunk-1:");
+
+    stream.send_data(Bytes::from_static(b"chunk-2")).await.unwrap();
+    stream.finish().await.unwrap();
+
+    let resp = stream.recv_response().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.recv_data().await.unwrap() {
+        body.extend_from_slice(chunk.chunk());
+    }
+    assert_eq!(body, b"chunk-1:chunk-2");
+
+    drop(stream);
+    drop(send_request);
+    drive.abort();
+}
+
+struct RewriteToHttp {
+    port: u16,
+}
+
+#[async_trait::async_trait]
+impl RequestInspector for RewriteToHttp {
+    async fn inspect_request_head(
+        &self,
+        _meta: &mitm_proxy::ConnMeta,
+        req: &mut mitm_proxy::BufferedRequest,
+    ) -> RequestAction {
+        *req.uri_mut() = format!("http://127.0.0.1:{}/downgraded", self.port)
+            .parse()
+            .unwrap();
+        RequestAction::Continue
+    }
+
+    fn request_body_mode(
+        &self,
+        _meta: &mitm_proxy::ConnMeta,
+        _req: &mitm_proxy::BufferedRequest,
+    ) -> mitm_proxy::RequestBodyMode {
+        mitm_proxy::RequestBodyMode::Stream
+    }
+
+    async fn inspect_request(
+        &self,
+        _meta: &mitm_proxy::ConnMeta,
+        _req: &mut mitm_proxy::BufferedRequest,
+    ) -> RequestAction {
+        RequestAction::Continue
+    }
+}
+
+#[tokio::test]
+async fn http3_inspector_scheme_change_to_http_uses_plaintext_upstream() {
+    init_tracing();
+    let origin = spawn_http1_origin().await;
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let h3_addr = pick_udp_addr();
+    let inspectors = Inspectors {
+        request: Arc::new(RewriteToHttp { port: origin.port() }),
+        ..Inspectors::default()
+    };
+    let (ca_pem, _handle) = start_proxy_on(tcp_addr, Some(h3_addr), ca_dir.path(), inspectors).await;
+
+    let (status, body) = h3_get(h3_addr, &ca_pem, "localhost", 9, "/original").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("/downgraded"), "got body: {body}");
+}
+
+struct BufferResponses;
+
+#[async_trait::async_trait]
+impl mitm_proxy::ResponseInspector for BufferResponses {
+    fn response_body_mode(
+        &self,
+        _meta: &mitm_proxy::ConnMeta,
+        _req_head: &http::request::Parts,
+        _res_head: &mitm_proxy::BufferedResponse,
+    ) -> mitm_proxy::ResponseBodyMode {
+        mitm_proxy::ResponseBodyMode::Buffer
+    }
+
+    async fn inspect_response(
+        &self,
+        _meta: &mitm_proxy::ConnMeta,
+        _req_head: &http::request::Parts,
+        _res: &mut mitm_proxy::BufferedResponse,
+    ) -> mitm_proxy::ResponseAction {
+        mitm_proxy::ResponseAction::Continue
+    }
+}
+
+#[tokio::test]
+async fn http3_sets_content_length_on_buffered_get_and_preserves_head_content_length() {
+    use hyper::body::Incoming;
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto;
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    init_tracing();
+
+    let cert = self_signed_cert();
+    let tls_cfg = tls_server_config(&cert);
+    let acceptor = TlsAcceptor::from(tls_cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let svc = service_fn(|req: Request<Incoming>| async move {
+                    if req.method() == http::Method::HEAD {
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(http::header::CONTENT_LENGTH, "4321")
+                                .body(http_body_util::Full::new(Bytes::new()))
+                                .unwrap(),
+                        )
+                    } else {
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(http_body_util::Full::new(Bytes::from_static(b"hello-h3")))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tls), svc)
+                    .await;
+            });
+        }
+    });
+
+    let ca_dir = TempDir::new().unwrap();
+    let tcp_addr = pick_tcp_addr().await;
+    let h3_addr = pick_udp_addr();
+    let inspectors = Inspectors {
+        response: Arc::new(BufferResponses),
+        ..Inspectors::default()
+    };
+    let (ca_pem, _handle) = start_proxy_on(tcp_addr, Some(h3_addr), ca_dir.path(), inspectors).await;
+
+    let (status, headers, body) =
+        h3_get_full(h3_addr, &ca_pem, "localhost", origin_addr.port(), "/buffered").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "hello-h3");
+    assert_eq!(
+        headers.get(http::header::CONTENT_LENGTH).unwrap(),
+        "8",
+        "buffered HTTP/3 response must carry exact Content-Length"
+    );
+
+    let tls_cfg = h3_client_config(&ca_pem);
+    let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(Arc::new(tls_cfg)).unwrap();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic_crypto)));
+    let conn = endpoint
+        .connect(h3_addr, "localhost")
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut connection, mut send_request) = h3::client::new(h3_quinn::Connection::new(conn))
+        .await
+        .unwrap();
+    let drive = tokio::spawn(async move {
+        future::poll_fn(|cx| connection.poll_close(cx)).await;
+    });
+    let req = Request::builder()
+        .method("HEAD")
+        .uri(format!("https://localhost:{}/head", origin_addr.port()))
+        .body(())
+        .unwrap();
+    let mut stream = send_request.send_request(req).await.unwrap();
+    stream.finish().await.unwrap();
+    let resp = stream.recv_response().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(http::header::CONTENT_LENGTH).unwrap(),
+        "4321",
+        "unmutated HEAD Content-Length must be preserved over HTTP/3"
+    );
+    drop(stream);
+    drop(send_request);
+    drive.abort();
+}

@@ -1,5 +1,6 @@
 //! Helpers shared by the HTTP/1.x+2 and HTTP/3 request pipelines.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv6Addr};
 
 use http::header::{
@@ -7,7 +8,7 @@ use http::header::{
     TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
 };
 use http::uri::{Authority, Scheme};
-use http::{Request, Uri, Version};
+use http::{Method, Request, StatusCode, Uri, Version};
 
 use crate::error::Result;
 
@@ -29,6 +30,70 @@ pub fn normalize_host(host: &str) -> String {
     strip_brackets(host)
         .trim_end_matches('.')
         .to_ascii_lowercase()
+}
+
+/// Normalize a host like [`normalize_host`], borrowing without allocating when
+/// `host` is already normalized (no brackets, no trailing dot, no uppercase ASCII).
+pub fn normalize_host_cow(host: &str) -> Cow<'_, str> {
+    if !host.starts_with('[')
+        && !host.ends_with('.')
+        && !host.bytes().any(|byte| byte.is_ascii_uppercase())
+    {
+        Cow::Borrowed(host)
+    } else {
+        Cow::Owned(normalize_host(host))
+    }
+}
+
+/// Resolve the effective `(secure, host, port)` target from a possibly mutated
+/// request URI, falling back to the original connection defaults when absent.
+pub fn effective_upstream_target(
+    uri: &Uri,
+    default_secure: bool,
+    default_host: &str,
+    default_port: u16,
+) -> (bool, String, u16) {
+    let secure = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => false,
+        _ => default_secure,
+    };
+    let host = uri
+        .host()
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_host.to_owned());
+    let port = if uri.authority().is_some() {
+        uri.port_u16().unwrap_or(if secure { 443 } else { 80 })
+    } else {
+        default_port
+    };
+    (secure, host, port)
+}
+
+/// Return true if `status` forbids a message body and framing `Content-Length`.
+pub fn is_bodyless_status(status: StatusCode) -> bool {
+    status.is_informational()
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+}
+
+/// Return true when an unmutated response's `Content-Length` header carries
+/// meaningful metadata that must be preserved (`HEAD`, `204`, `304`).
+pub fn is_content_length_preservable(method: &Method, status: StatusCode) -> bool {
+    method == Method::HEAD
+        || status == StatusCode::NOT_MODIFIED
+        || status == StatusCode::NO_CONTENT
+}
+
+/// Check whether a comma-separated header (such as `Connection`) contains `token`
+/// (ASCII case-insensitive).
+pub fn header_has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
+    headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| item.trim().eq_ignore_ascii_case(token))
 }
 
 /// Render `host[:port]`, omitting the port when it is the scheme default and
