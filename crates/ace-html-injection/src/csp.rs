@@ -1,6 +1,7 @@
 use base64::Engine;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use rand::prelude::*;
+use tracing::warn;
 
 const CSP_HEADER_NAME: &str = "content-security-policy";
 
@@ -18,17 +19,30 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-fn add_source_token(value: &str, token: &str) -> String {
-    let mut sources: Vec<&str> = value
-        .split_whitespace()
-        .filter(|source| !source.eq_ignore_ascii_case("'none'"))
-        .collect();
+fn write_source_list_with_token(output: &mut String, value: &str, token: &str) {
+    let mut has_token = false;
+    let mut wrote_any = false;
 
-    if !sources.contains(&token) {
-        sources.push(token);
+    for source in value.split_whitespace() {
+        if source.eq_ignore_ascii_case("'none'") {
+            continue;
+        }
+        if source == token {
+            has_token = true;
+        }
+        if wrote_any {
+            output.push(' ');
+        }
+        output.push_str(source);
+        wrote_any = true;
     }
 
-    sources.join(" ")
+    if !has_token {
+        if wrote_any {
+            output.push(' ');
+        }
+        output.push_str(token);
+    }
 }
 
 fn source_list_allows_unsafe_inline(value: &str) -> bool {
@@ -79,10 +93,16 @@ fn sandbox_directive_blocks_scripts(directive: &str) -> bool {
 /// CSP `sandbox` is never relaxed here. The response inspector skips injection
 /// when an enforcing sandbox does not already contain `allow-scripts`.
 pub fn modify_csp_with_nonce(csp: &str, nonce: &str) -> String {
-    let nonce_value = format!("'nonce-{}'", nonce);
-    let mut directives: Vec<(String, String)> = Vec::new();
+    let mut output = String::with_capacity(csp.len() + nonce.len() + 32);
+    modify_csp_with_nonce_into(&mut output, csp, nonce);
+    output
+}
+
+fn modify_csp_with_nonce_into(output: &mut String, csp: &str, nonce: &str) {
+    let nonce_value = format!("'nonce-{nonce}'");
     let mut has_script_src = false;
-    let mut default_src_value: Option<String> = None;
+    let mut default_src_value: Option<&str> = None;
+    let mut wrote_directive = false;
 
     for directive in csp.split(';') {
         let directive = directive.trim();
@@ -94,54 +114,52 @@ pub fn modify_csp_with_nonce(csp: &str, nonce: &str) -> String {
             Some((name, value)) => (name.trim(), value.trim()),
             None => (directive, ""),
         };
-        let name = raw_name.to_ascii_lowercase();
-        let value = raw_value.to_string();
 
-        match name.as_str() {
-            "script-src" => {
-                has_script_src = true;
-                if unsafe_inline_must_be_preserved(&value) {
-                    directives.push((name, value));
-                } else {
-                    directives.push((name, add_source_token(&value, &nonce_value)));
-                }
+        if wrote_directive {
+            output.push_str("; ");
+        }
+        wrote_directive = true;
+
+        for ch in raw_name.chars() {
+            output.push(ch.to_ascii_lowercase());
+        }
+
+        if raw_name.eq_ignore_ascii_case("script-src") {
+            has_script_src = true;
+            output.push(' ');
+            if unsafe_inline_must_be_preserved(raw_value) {
+                output.push_str(raw_value);
+            } else {
+                write_source_list_with_token(output, raw_value, &nonce_value);
             }
-            "script-src-elem" => {
-                if unsafe_inline_must_be_preserved(&value) {
-                    directives.push((name, value));
-                } else {
-                    directives.push((name, add_source_token(&value, &nonce_value)));
-                }
+        } else if raw_name.eq_ignore_ascii_case("script-src-elem") {
+            output.push(' ');
+            if unsafe_inline_must_be_preserved(raw_value) {
+                output.push_str(raw_value);
+            } else {
+                write_source_list_with_token(output, raw_value, &nonce_value);
             }
-            "default-src" => {
-                default_src_value = Some(value.clone());
-                directives.push((name, value));
+        } else {
+            if raw_name.eq_ignore_ascii_case("default-src") {
+                default_src_value = Some(raw_value);
             }
-            _ => directives.push((name, value)),
+            if !raw_value.is_empty() {
+                output.push(' ');
+                output.push_str(raw_value);
+            }
         }
     }
 
     if !has_script_src
         && let Some(default_src) = default_src_value
-        && !unsafe_inline_must_be_preserved(&default_src)
+        && !unsafe_inline_must_be_preserved(default_src)
     {
-        directives.push((
-            "script-src".to_string(),
-            add_source_token(&default_src, &nonce_value),
-        ));
+        if wrote_directive {
+            output.push_str("; ");
+        }
+        output.push_str("script-src ");
+        write_source_list_with_token(output, default_src, &nonce_value);
     }
-
-    directives
-        .into_iter()
-        .map(|(name, value)| {
-            if value.is_empty() {
-                name
-            } else {
-                format!("{} {}", name, value)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// Returns true when a CSP value contains an enforcing sandbox that does not
@@ -169,11 +187,14 @@ pub fn csp_headers_block_script_injection(headers: &HeaderMap) -> bool {
 }
 
 pub(super) fn modify_csp_header_value_with_nonce(csp_header: &str, nonce: &str) -> String {
-    csp_header
-        .split(',')
-        .map(|policy| modify_csp_with_nonce(policy.trim(), nonce))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut output = String::with_capacity(csp_header.len() + nonce.len() + 32);
+    for (index, policy) in csp_header.split(',').enumerate() {
+        if index > 0 {
+            output.push_str(", ");
+        }
+        modify_csp_with_nonce_into(&mut output, policy.trim(), nonce);
+    }
+    output
 }
 
 /// Rewrites every enforcing CSP response header with the same injection nonce.
@@ -190,12 +211,22 @@ pub fn modify_csp_headers_with_nonce(headers: &mut HeaderMap, nonce: &str) {
     headers.remove(&header_name);
 
     for original_value in original_values {
-        let replacement = original_value
-            .to_str()
-            .ok()
-            .map(|csp| modify_csp_header_value_with_nonce(csp, nonce))
-            .and_then(|csp| HeaderValue::from_str(&csp).ok())
-            .unwrap_or(original_value);
+        let replacement = match original_value.to_str() {
+            Ok(csp) => {
+                let rewritten = modify_csp_header_value_with_nonce(csp, nonce);
+                match HeaderValue::from_str(&rewritten) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        warn!(%error, "rewritten CSP header was invalid; preserving original value");
+                        original_value
+                    }
+                }
+            }
+            Err(error) => {
+                warn!(%error, "CSP header was not valid UTF-8; preserving original value");
+                original_value
+            }
+        };
         headers.append(header_name.clone(), replacement);
     }
 }

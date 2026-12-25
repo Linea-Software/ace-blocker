@@ -1,6 +1,8 @@
 //! HTML-side resistance injection. Response headers are handled by the proxy;
 //! this module updates in-document CSP meta policies using the same nonce.
 
+use std::borrow::Cow;
+
 use dom_query::Document;
 use tracing::info;
 
@@ -11,12 +13,34 @@ use crate::csp::modify_csp_header_value_with_nonce;
 const SCRIPT_NODE_CLEANUP_PRELUDE: &str =
     "(()=>{const s=document.currentScript;queueMicrotask(()=>s?.remove());})();";
 
-fn injected_script_tag(nonce: &str, kind: &str, script: &str) -> String {
-    format!(
-        r#"<script nonce="{}" data-ace-resistance="{}">{}
-{}</script>"#,
-        nonce, kind, SCRIPT_NODE_CLEANUP_PRELUDE, script
-    )
+/// Escapes case-insensitive `</script` sequences inside inline script bodies so
+/// raw-text HTML serialization cannot prematurely close the injected `<script>` tag.
+fn escape_script_end_tags(script: &str) -> Cow<'_, str> {
+    const NEEDLE: &[u8] = b"</script";
+    let bytes = script.as_bytes();
+    let mut output: Option<String> = None;
+    let mut copy_from = 0;
+    let mut index = 0;
+
+    while index + NEEDLE.len() <= bytes.len() {
+        if bytes[index..index + NEEDLE.len()].eq_ignore_ascii_case(NEEDLE) {
+            let buffer = output.get_or_insert_with(|| String::with_capacity(script.len() + 4));
+            buffer.push_str(&script[copy_from..index]);
+            buffer.push_str(r"<\/");
+            copy_from = index + 2;
+            index += NEEDLE.len();
+        } else {
+            index += 1;
+        }
+    }
+
+    match output {
+        Some(mut buffer) => {
+            buffer.push_str(&script[copy_from..]);
+            Cow::Owned(buffer)
+        }
+        None => Cow::Borrowed(script),
+    }
 }
 
 fn modify_meta_csp_with_nonce(doc: &Document, nonce: &str) {
@@ -72,10 +96,24 @@ pub fn inject_scripts_with_nonce(
     let doc = Document::from(html_content);
     modify_meta_csp_with_nonce(&doc, nonce);
 
-    let head = doc.select("head");
+    let head_id = doc.select("head").nodes().first().map(|node| node.id);
+    let Some(head_id) = head_id else {
+        return doc.html().to_string();
+    };
+
     for script in scripts {
-        let wrapped_script = injected_script_tag(nonce, "script", script);
-        head.append_html(wrapped_script);
+        let escaped_script = escape_script_end_tags(script);
+        let mut script_body =
+            String::with_capacity(SCRIPT_NODE_CLEANUP_PRELUDE.len() + 1 + escaped_script.len());
+        script_body.push_str(SCRIPT_NODE_CLEANUP_PRELUDE);
+        script_body.push('\n');
+        script_body.push_str(&escaped_script);
+
+        let script_node = doc.tree.new_element("script");
+        script_node.set_attr("nonce", nonce);
+        script_node.set_attr("data-ace-resistance", "script");
+        script_node.append_child(&doc.tree.new_text(script_body));
+        doc.tree.append_child_of(&head_id, &script_node.id);
     }
 
     doc.html().to_string()
@@ -158,5 +196,36 @@ mod tests {
         let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, nonce);
 
         assert_eq!(result, html);
+    }
+
+    #[test]
+    fn test_inject_scripts_escapes_script_end_tag_breakout() {
+        let html = r#"<!DOCTYPE html><html><head><title>Test</title></head><body></body></html>"#;
+        let scripts = vec![
+            r#"const a = "</script><img src=x onerror=alert(1)>"; const b = "</SCRIPT><p>x</p>";"#
+                .to_string(),
+        ];
+
+        let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, "abc123");
+        let reparsed = Document::from(result.clone());
+
+        assert_eq!(reparsed.select("script").length(), 1);
+        assert_eq!(reparsed.select("img").length(), 0);
+        assert_eq!(reparsed.select("p").length(), 0);
+        assert!(result.contains(r"<\/script>"));
+        assert!(result.contains(r"<\/SCRIPT>"));
+    }
+
+    #[test]
+    fn test_inject_scripts_escapes_mixed_case_script_end_tag() {
+        let html = r#"<!DOCTYPE html><html><head></head><body></body></html>"#;
+        let scripts = vec![r#"const tag = "</ScRiPt "; const end = "</script/";"#.to_string()];
+
+        let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, "n1");
+        let reparsed = Document::from(result.clone());
+
+        assert_eq!(reparsed.select("script").length(), 1);
+        assert!(result.contains(r"<\/ScRiPt "));
+        assert!(result.contains(r"<\/script/"));
     }
 }
