@@ -1,5 +1,6 @@
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -66,6 +67,45 @@ pub struct ScriptEntry {
 
 fn default_enabled() -> bool {
     true
+}
+
+fn strip_script_host_port(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.find(']') {
+            Some(end_index) => &host[..end_index + 2],
+            None => host,
+        };
+    }
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return host;
+    }
+    match host.rfind(':') {
+        Some(colon_index)
+            if host[colon_index + 1..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit()) =>
+        {
+            &host[..colon_index]
+        }
+        _ => host,
+    }
+}
+
+fn normalize_script_host(host: &str) -> Cow<'_, str> {
+    let without_port = strip_script_host_port(host).trim_end_matches('.');
+    let without_www = if without_port
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("www."))
+    {
+        &without_port[4..]
+    } else {
+        without_port
+    };
+    if without_www.is_ascii() && !without_www.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Borrowed(without_www)
+    } else {
+        Cow::Owned(without_www.to_lowercase())
+    }
 }
 
 impl ScriptEntry {
@@ -207,10 +247,9 @@ impl InjectableScriptTree {
             return;
         }
 
-        let parts: Vec<&str> = host.split('.').rev().collect();
         let mut current_node = self;
 
-        for part in parts {
+        for part in host.rsplit('.') {
             current_node = current_node.children.entry(part.to_string()).or_default();
         }
         current_node.scripts.push(entry);
@@ -225,17 +264,10 @@ impl InjectableScriptTree {
             return false;
         }
 
-        let host_clean = host.split(':').next().unwrap_or(host).to_lowercase();
-        let host_clean = if let Some(stripped) = host_clean.strip_prefix("www.") {
-            stripped
-        } else {
-            &host_clean
-        };
-
-        let parts: Vec<&str> = host_clean.split('.').rev().collect();
+        let host_clean = normalize_script_host(host);
         let mut current_node = self;
 
-        for part in parts {
+        for part in host_clean.rsplit('.') {
             if let Some(node) = current_node.children.get(part) {
                 if node.scripts.iter().any(|entry| entry.allowed_for(is_pro)) {
                     return true;
@@ -264,19 +296,11 @@ impl InjectableScriptTree {
         if host.is_empty() {
             return scripts;
         }
-        // Clean host: remove port and lowercase
-        let host_clean = host.split(':').next().unwrap_or(host).to_lowercase();
-        let host_clean = if let Some(stripped) = host_clean.strip_prefix("www.") {
-            stripped
-        } else {
-            &host_clean
-        };
-
-        let parts: Vec<&str> = host_clean.split('.').rev().collect();
+        let host_clean = normalize_script_host(host);
 
         let mut current_node = self;
 
-        for part in parts {
+        for part in host_clean.rsplit('.') {
             if let Some(node) = current_node.children.get(part) {
                 scripts.extend(
                     node.scripts
@@ -407,6 +431,33 @@ mod tests {
         // sub.google.com should inherit google.com
         let scripts = tree.get_scripts("sub.google.com", false);
         assert!(scripts.contains(&"google_script".to_string()));
+    }
+
+    #[test]
+    fn normalizes_trailing_dot_uppercase_and_ipv6_hosts() {
+        assert!(matches!(
+            normalize_script_host("youtube.com"),
+            Cow::Borrowed("youtube.com")
+        ));
+        assert_eq!(normalize_script_host("www.youtube.com."), "youtube.com");
+        assert_eq!(normalize_script_host("YOUTUBE.COM."), "youtube.com");
+        assert_eq!(normalize_script_host("WWW.YOUTUBE.COM:443"), "youtube.com");
+        assert_eq!(normalize_script_host("[::1]:8080"), "[::1]");
+        assert_eq!(normalize_script_host("::1"), "::1");
+
+        let mut tree = InjectableScriptTree::new();
+        tree.insert("youtube.com", "yt_script".to_string());
+
+        assert!(tree.has_scripts_of("www.youtube.com.", false));
+        assert!(tree.has_scripts_of("YOUTUBE.COM.", false));
+        assert_eq!(
+            tree.get_scripts("www.youtube.com.", false),
+            vec!["yt_script".to_string()]
+        );
+        assert_eq!(
+            tree.get_scripts("YOUTUBE.COM.", false),
+            vec!["yt_script".to_string()]
+        );
     }
 }
 

@@ -112,6 +112,10 @@ impl UserDefinedRules {
     }
 
     pub fn matches_uri(&self, uri: &Uri) -> bool {
+        self.matches_uri_with_cached_string(uri, None)
+    }
+
+    pub fn matches_uri_with_cached_string(&self, uri: &Uri, cached_uri: Option<&str>) -> bool {
         if let Some(host) = uri.host() {
             let normalized_host = normalize_host_for_match(host);
             if self.matches_domain(&normalized_host) {
@@ -119,7 +123,14 @@ impl UserDefinedRules {
             }
         }
 
-        self.regex_rules.contains(uri.to_string().as_str())
+        if self.regex_rules.is_empty() {
+            return false;
+        }
+        if let Some(uri_str) = cached_uri {
+            self.regex_rules.contains(uri_str)
+        } else {
+            self.regex_rules.contains(uri.to_string().as_str())
+        }
     }
 
     pub fn matches_host(&self, host: &str) -> bool {
@@ -128,6 +139,10 @@ impl UserDefinedRules {
 
     pub fn has_regex_rules(&self) -> bool {
         !self.regex_rules.is_empty()
+    }
+
+    pub fn has_regex_rules_for_host(&self, host: &str) -> bool {
+        self.regex_rules.may_match_host(host)
     }
 
     pub fn rules(&self) -> &[UserDefinedRule] {
