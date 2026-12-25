@@ -89,6 +89,7 @@ dependencies = [
  "ace-engine-protocol",
  "ace-html-injection",
  "ace-server-api",
+ "ace-site-packs",
  "ace-trusted-time",
  "ace-tun",
  "ace-update-security",
@@ -203,6 +204,19 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "ace-site-packs"
+version = "0.1.0"
+dependencies = [
+ "ace-core",
+ "ace-db",
+ "diesel",
+ "diesel_migrations",
+ "libsqlite3-sys",
+ "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]

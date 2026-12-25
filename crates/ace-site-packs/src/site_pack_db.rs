@@ -1,5 +1,4 @@
-use crate::core::network_block::{BlockingResult, uri_hash::UriHash};
-use crate::db::error::DBError;
+use ace_core::{BlockingResult, DBError, UriHash};
 use diesel::dsl::count;
 use diesel::prelude::*;
 use diesel::r2d2::ConnectionManager;
@@ -52,11 +51,11 @@ impl SitePackDB {
             })?;
         }
 
-        let pool = crate::db::sqlite_pool::open_pool_with_profile(
+        let pool = ace_db::sqlite_pool::open_pool_with_profile(
             db_path,
             MIGRATIONS,
             Some(2),
-            crate::db::sqlite_pool::PoolProfile::SitePack,
+            ace_db::sqlite_pool::PoolProfile::SitePack,
         )?;
         Ok(SitePackDB { db_pool: pool })
     }
@@ -74,11 +73,11 @@ impl SitePackDB {
                 message: format!("failed to create staging directory: {error}"),
             })?;
         }
-        let db_pool = crate::db::sqlite_pool::open_pool_with_profile(
+        let db_pool = ace_db::sqlite_pool::open_pool_with_profile(
             db_path,
             MIGRATIONS,
             Some(1),
-            crate::db::sqlite_pool::PoolProfile::Staging,
+            ace_db::sqlite_pool::PoolProfile::Staging,
         )?;
         let db = SitePackDB { db_pool };
         let connection = &mut db.get_db_connection()?;

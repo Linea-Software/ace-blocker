@@ -1,5 +1,5 @@
 pub mod importer;
-pub mod site_pack_db;
+pub use ace_site_packs::site_pack_db;
 
 use crate::core::common::domain_types::{RemoteSitePackId, SitePackVersion};
 use crate::core::network_block::site_pack::site_pack_db::SitePackDB;

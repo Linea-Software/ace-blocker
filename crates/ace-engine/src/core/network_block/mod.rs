@@ -96,17 +96,7 @@ pub enum NetworkBlockOpErr {
     UserRulesRemovalError(#[source] UserDefinedRulesError),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BlockingResult {
-    NotBlocked,
-    Blocked,
-}
-
-impl BlockingResult {
-    pub fn is_blocked(&self) -> bool {
-        matches!(self, Self::Blocked)
-    }
-}
+pub use ace_core::BlockingResult;
 
 impl NetworkBlock {
     // Constructor with explicit fields; a builder would add boilerplate for

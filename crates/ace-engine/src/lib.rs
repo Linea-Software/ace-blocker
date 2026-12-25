@@ -10,7 +10,7 @@ pub mod platform;
 #[cfg(target_os = "linux")]
 mod resource_limits;
 pub use ace_db::schema_main_db;
-pub mod schema_site_packs;
+pub use ace_site_packs::schema_site_packs;
 pub mod service;
 pub mod settings;
 pub use ace_trusted_time as trusted_time;

@@ -24,6 +24,6 @@ pub use network_block::user_defined_rules::{
     UserDefinedRule, UserDefinedRuleType, UserDefinedRules, UserDefinedRulesError,
 };
 pub use site_pack_types::{
-    NetworkBlockId, SitePackFormat, SitePackId, SitePackSource, SitePackSourceId,
+    BlockingResult, NetworkBlockId, SitePackFormat, SitePackId, SitePackSource, SitePackSourceId,
     SitePackSourceType,
 };
