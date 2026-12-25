@@ -97,7 +97,8 @@ jobs:
         shell: bash
         run: |
           cargo test --locked -p ace-update-security -p ace-watchdog-protocol -p ace-watchdog --bins --lib
-          cargo test --locked -p ace-engine --lib -- remoc_tests staging_settings_are_transient_and_database_reopens_normally manager::network::schedule::tests
+          cargo test --locked -p ace-core -p ace-html-injection -p ace-trusted-time -p ace-site-packs --lib
+          cargo test --locked -p ace-engine --lib -- remoc_tests manager::network::schedule::tests
       - name: Preserve engine compilation timings
         if: always()
         uses: actions/upload-artifact@v7
