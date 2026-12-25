@@ -47,6 +47,7 @@ required-features = ["dev-tools"]
 
 [dependencies]
 ace-engine-protocol = { path = "../ace-engine-protocol" }
+ace-html-injection = { path = "../ace-html-injection" }
 ace-server-api = { path = "../ace-server-api" }
 ace-watchdog-protocol = { path = "../ace-watchdog-protocol" }
 ace-update-security = { path = "../ace-update-security" }
@@ -75,7 +76,6 @@ diesel = { version = "~2.3", default-features = false, features = [
 ed25519-dalek = "3.0.0"
 
 diesel_migrations = { version = "~2.3", features = ["sqlite"] }
-dom_query = { version = "~0.28", default-features = false }
 futures = "~0.3"
 
 futures-util = "~0.3"

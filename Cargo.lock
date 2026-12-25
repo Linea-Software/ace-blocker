@@ -42,6 +42,7 @@ version = "0.1.0"
 dependencies = [
  "ace-domain-blocklist",
  "ace-engine-protocol",
+ "ace-html-injection",
  "ace-server-api",
  "ace-tun",
  "ace-update-security",
@@ -58,7 +59,6 @@ dependencies = [
  "color-eyre",
  "diesel",
  "diesel_migrations",
- "dom_query 0.28.0",
  "ed25519-dalek",
  "eyre",
  "fake",
@@ -132,6 +132,17 @@ dependencies = [
  "uuid",
  "windows",
  "xxhash-rust",
+]
+
+[[package]]
+name = "ace-html-injection"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dom_query 0.28.0",
+ "http",
+ "rand 0.10.5",
+ "tracing",
 ]
 
 [[package]]

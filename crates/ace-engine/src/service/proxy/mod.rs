@@ -8,8 +8,6 @@
 
 mod blocked_attempts;
 mod constants;
-mod csp;
-mod injection;
 
 use blocked_attempts::BlockedAttemptRecorder;
 use constants::*;
@@ -34,10 +32,10 @@ use tracing::{debug, error, info, warn};
 
 use crate::db::EngineDB;
 use crate::manager::{NetworkManager, PolicySnapshotCell};
-use crate::service::proxy::csp::{
+use ace_html_injection::csp::{
     csp_headers_block_script_injection, generate_nonce, modify_csp_headers_with_nonce,
 };
-use crate::service::proxy::injection::inject_scripts_with_nonce;
+use ace_html_injection::injection::inject_scripts_with_nonce;
 use crate::settings::Settings;
 
 use async_compression::tokio::bufread::{BrotliDecoder, DeflateDecoder, GzipDecoder, ZstdDecoder};

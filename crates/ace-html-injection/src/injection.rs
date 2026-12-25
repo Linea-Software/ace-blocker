@@ -4,7 +4,7 @@
 use dom_query::Document;
 use tracing::info;
 
-use crate::service::proxy::csp::modify_csp_header_value_with_nonce;
+use crate::csp::modify_csp_header_value_with_nonce;
 
 // Remove injected script tags after execution so their payload is not left
 // in the DOM. The microtask runs after the current script body finishes.
