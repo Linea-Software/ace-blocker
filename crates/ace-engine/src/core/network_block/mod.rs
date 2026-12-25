@@ -514,7 +514,7 @@ mod decision_cache_tests {
 
     fn block() -> NetworkBlock {
         NetworkBlock::from(
-            NetworkBlockId::from(Uuid::new_v4()),
+            NetworkBlockId::from(uuid::Uuid::new_v4()),
             "test".into(),
             true,
             Schedule::default(),

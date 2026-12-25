@@ -96,7 +96,8 @@ impl EngineDB {
     /// timezone column existed, before a manager can load those rows.
     /// Conditional UPDATE makes the migration idempotent and leaves existing
     /// pinned zones unchanged on later reboots / Windows timezone changes.
-    fn pin_legacy_schedule_timezone(&self, tz: &str) -> Result<(), DBError> {
+    #[doc(hidden)]
+    pub fn pin_legacy_schedule_timezone(&self, tz: &str) -> Result<(), DBError> {
         use crate::schema_main_db::network_blocks::dsl::{network_blocks, schedule_timezone};
         let mut connection = self.get_db_connection()?;
         diesel::update(network_blocks.filter(schedule_timezone.eq("__legacy_system_timezone__")))
@@ -112,7 +113,8 @@ impl EngineDB {
     /// preserving the original civil zone captured during this upgrade.
     /// All subsequent loads use RFC3339 absolute deadlines, so a Windows
     /// timezone change cannot make an existing legacy lock expire earlier.
-    fn pin_legacy_timed_lock_deadlines(&self, fallback_zone: chrono_tz::Tz) -> Result<(), DBError> {
+    #[doc(hidden)]
+    pub fn pin_legacy_timed_lock_deadlines(&self, fallback_zone: chrono_tz::Tz) -> Result<(), DBError> {
         use crate::schema_main_db::{
             network_block_locks as locks, network_blocks as blocks,
             resistance_mode_settings as resistance,

@@ -1,10 +1,12 @@
 #[cfg(test)]
 mod migration_seed_tests {
     use crate::db::*;
+    use crate::db::models::NetworkBlockScheduleEntryModel;
     use diesel::prelude::*;
     use crate::core::{NetworkBlockId, SitePackId};
     use crate::manager::{AccountManager, NetworkManager};
     use crate::settings::Settings;
+    use std::path::Path;
     use std::sync::Arc;
 
     // The four default blocks seeded by 0021; ids must never change (the app
