@@ -129,9 +129,13 @@ mod tests {
     #[tokio::test]
     async fn recovers_fragmented_client_hello_without_consuming_it() {
         crate::install_crypto_provider();
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
         let mut client = rustls::ClientConnection::new(
             std::sync::Arc::new(config),
             "blocked.example".try_into().unwrap(),

@@ -21,13 +21,21 @@ pub const TCP_ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
 #[cfg(feature = "http3")]
 pub const H3_ALPN: &[&[u8]] = &[b"h3"];
 
+fn crypto_provider() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
 /// Build a server config that resolves certificates dynamically per SNI and
 /// advertises the given ALPN protocols.
 pub fn server_config(
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
     alpn: &[&[u8]],
 ) -> Arc<ServerConfig> {
-    let mut cfg = ServerConfig::builder()
+    let mut cfg = ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("default rustls crypto provider supports safe protocol versions")
         .with_no_client_auth()
         .with_cert_resolver(resolver);
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
@@ -37,13 +45,12 @@ pub fn server_config(
 /// Build the client config used to reach upstream origins. `alpn` controls
 /// which HTTP versions we offer upstream (typically h2 + http/1.1).
 pub fn client_config(verify: bool, alpn: &[&[u8]]) -> Result<Arc<ClientConfig>, rustls::Error> {
-    let builder = ClientConfig::builder();
+    let provider = crypto_provider();
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()?;
     let mut cfg = if verify {
         builder.with_platform_verifier()?.with_no_client_auth()
     } else {
-        let provider = CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
