@@ -8,9 +8,6 @@ use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 use tauri::ipc::Channel;
 
-//mod api;
-//use api::ace_engine::*;
-
 #[tauri::command]
 fn is_debug_mode() -> bool {
     cfg!(debug_assertions)
