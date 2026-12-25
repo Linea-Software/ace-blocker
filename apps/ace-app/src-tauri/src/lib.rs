@@ -10,13 +10,6 @@ use tauri::ipc::Channel;
 
 //mod api;
 //use api::ace_engine::*;
-#[cfg(not(target_os = "linux"))]
-use app_dirs2::*;
-#[cfg(not(target_os = "linux"))]
-pub const APP_INFO: AppInfo = AppInfo {
-    name: "AceBlocker",
-    author: "LineaSoftware",
-};
 
 #[tauri::command]
 fn is_debug_mode() -> bool {
@@ -47,18 +40,8 @@ fn system_locale() -> Option<String> {
 }
 
 pub fn get_capability_token_path() -> Result<PathBuf, String> {
-    #[cfg(target_os = "linux")]
-    {
-        // The service must not disagree with this normal user's XDG_DATA_DIRS.
-        Ok(PathBuf::from(ace_engine_protocol::LINUX_SHARED_DATA_DIR).join("capability.token"))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let mut path = get_app_dir(AppDataType::SharedData, &APP_INFO, "")
-            .map_err(|error| error.to_string())?;
-        path.push("capability.token");
-        Ok(path)
-    }
+    let dir = ace_engine_protocol::shared_data_dir().map_err(|error| error.to_string())?;
+    Ok(dir.join("capability.token"))
 }
 
 static CACHED_CAPABILITY: OnceLock<RwLock<Option<String>>> = OnceLock::new();

@@ -1,4 +1,3 @@
-use app_dirs2::*;
 use rand::prelude::*;
 use std::path::PathBuf;
 use tracing::error;
@@ -22,10 +21,6 @@ static TEST_RESISTANCE_SCRIPTS_DIR: std::sync::RwLock<Option<PathBuf>> =
 #[cfg(not(test))]
 static TEST_BUNDLED_PACKS_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
-pub const APP_INFO: AppInfo = AppInfo {
-    name: "AceBlocker",
-    author: "LineaSoftware",
-};
 #[cfg(target_os = "linux")]
 pub use ace_engine_protocol::LINUX_SHARED_DATA_DIR;
 
@@ -97,33 +92,21 @@ impl Settings {
     }
 
     pub fn get_app_dir() -> PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            // A systemd root service and a desktop session can have different
-            // XDG_DATA_DIRS: never let them load separate databases or tokens.
-            let dir = PathBuf::from(LINUX_SHARED_DATA_DIR);
-            if let Err(error) = std::fs::create_dir_all(&dir) {
-                error!(
-                    "Failed preparing ACE shared data directory {}: {error}",
-                    dir.display()
-                );
+        let dir = match ace_engine_protocol::shared_data_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                error!("CRITICAL ERROR: Failed to resolve ACE shared data directory: {error}");
                 std::process::exit(1);
             }
-            dir
+        };
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            error!(
+                "Failed preparing ACE shared data directory {}: {error}",
+                dir.display()
+            );
+            std::process::exit(1);
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            match app_dir(AppDataType::SharedData, &APP_INFO, "") {
-                Ok(dir) => dir,
-                Err(error) => {
-                    error!(
-                        "CRITICAL ERROR: Failed to access/create sites list directory: {}",
-                        error
-                    );
-                    std::process::exit(1);
-                }
-            }
-        }
+        dir
     }
 
     pub fn get_site_packs_dir() -> PathBuf {
@@ -199,23 +182,7 @@ impl Settings {
     }
 
     pub fn get_app_data_dir() -> PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            Self::get_app_dir()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            match app_dir(AppDataType::SharedData, &APP_INFO, "") {
-                Ok(d) => d,
-                Err(error) => {
-                    error!(
-                        "CRITICAL ERROR: Failed to access/create app data directory: {}",
-                        error
-                    );
-                    std::process::exit(1);
-                }
-            }
-        }
+        Self::get_app_dir()
     }
 
     /// Path of the per-install capability token file.

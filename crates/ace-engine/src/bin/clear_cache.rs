@@ -1,11 +1,9 @@
-use ace_engine::settings;
-use app_dirs2::*;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
 fn main() -> io::Result<()> {
-    let app_data_dir = app_dir(AppDataType::SharedData, &settings::APP_INFO, "")
+    let app_data_dir = ace_engine_protocol::shared_data_dir()
         .expect("Failed to get app data directory");
 
     if app_data_dir.exists() {

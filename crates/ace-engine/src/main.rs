@@ -139,11 +139,7 @@ async fn run() -> eyre::Result<()> {
 /// Write a line to the install log so GUI-subsystem binaries have visible output.
 #[cfg_attr(debug_assertions, allow(dead_code))]
 fn log_to_file(message: &str) {
-    let path = match app_dirs2::app_dir(
-        app_dirs2::AppDataType::SharedData,
-        &ace_engine::settings::APP_INFO,
-        "",
-    ) {
+    let path = match ace_engine_protocol::shared_data_dir() {
         Ok(dir) => {
             let _ = std::fs::create_dir_all(&dir);
             dir.join("install.log")
