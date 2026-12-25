@@ -350,9 +350,10 @@ static ENGINE_CLOCK: OnceLock<Arc<TrustedClock>> = OnceLock::new();
 pub fn initialize_engine_clock() -> Arc<TrustedClock> {
     ENGINE_CLOCK
         .get_or_init(|| {
-            Arc::new(TrustedClock::new(
-                crate::settings::Settings::get_app_data_dir().join("trusted_clock_floor"),
-            ))
+            let dir = ace_engine_protocol::shared_data_dir()
+                .expect("Failed to resolve ACE shared data directory for trusted clock");
+            let _ = std::fs::create_dir_all(&dir);
+            Arc::new(TrustedClock::new(dir.join("trusted_clock_floor")))
         })
         .clone()
 }

@@ -44,6 +44,7 @@ dependencies = [
  "ace-engine-protocol",
  "ace-html-injection",
  "ace-server-api",
+ "ace-trusted-time",
  "ace-tun",
  "ace-update-security",
  "ace-watchdog-protocol",
@@ -85,7 +86,6 @@ dependencies = [
  "reqwest",
  "reqwest-middleware",
  "reqwest-tracing",
- "roughtime",
  "rustls",
  "rustls-pemfile",
  "scheduled-thread-pool",
@@ -158,6 +158,22 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "ace-trusted-time"
+version = "0.1.0"
+dependencies = [
+ "ace-engine-protocol",
+ "chrono",
+ "libc",
+ "rand 0.10.5",
+ "roughtime",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows",
 ]
 
 [[package]]

@@ -11,7 +11,7 @@ pub mod schema_main_db;
 pub mod schema_site_packs;
 pub mod service;
 pub mod settings;
-pub mod trusted_time;
+pub use ace_trusted_time as trusted_time;
 pub mod watchdog;
 pub mod watchdog_protocol;
 

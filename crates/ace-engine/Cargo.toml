@@ -47,6 +47,7 @@ required-features = ["dev-tools"]
 
 [dependencies]
 ace-engine-protocol = { path = "../ace-engine-protocol" }
+ace-trusted-time = { path = "../ace-trusted-time" }
 ace-html-injection = { path = "../ace-html-injection" }
 ace-server-api = { path = "../ace-server-api" }
 ace-watchdog-protocol = { path = "../ace-watchdog-protocol" }
@@ -93,7 +94,6 @@ rcgen = { version = "~0.14", default-features = false, features = [
 hex = "~0.4"
 flate2 = { version = "~1.1", optional = true }
 reqwest = { version = "~0.13", default-features = false, features = ["rustls", "http2", "json", "stream"] }
-roughtime = { version = "0.2.1", default-features = false }
 remoc = { version = "0.20.4", default-features = false, features = [
   "rch",
   "rtc",
