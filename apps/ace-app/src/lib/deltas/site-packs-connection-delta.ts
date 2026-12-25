@@ -3,12 +3,12 @@
  *
  * This file contains the logic for managing the state of changes to the Site Packs used by a Network Block temporarily.
  * IT DOES NOT HANDLE CREATION OR DELETION OF SITE PACKS.
- * Site Packs are large databases of domain names (backed by RocksDB in the engine) used for blocking or allowing content.
+ * Site Packs are domain-hash databases (SQLite XXH3-64) used for blocking content.
  *
  * The Delta pattern is used here to accumulate changes (additions/removals) in the UI state
- * before committing them to the backend API.
+ * before committing them atomically via `saveNetworkBlock`.
  *
- * See `docs/engine-docs.md` for more information on Site Packs and the Ace Engine architecture.
+ * See `../../docs/IPC_ARCHITECTURE.md` for the remoc RPC boundary.
  */
 import {
     addNetBlockToSitePackConnection,

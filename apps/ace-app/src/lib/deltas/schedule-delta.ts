@@ -5,9 +5,9 @@
  * Schedules define specific time windows (days of the week + time intervals) during which a Network List is active.
  *
  * The Delta pattern allows the user to make multiple schedule edits in the UI
- * and save them in a batch.
+ * and commit them atomically via `saveNetworkBlock`.
  *
- * See `docs/engine-docs.md` for more details on Schedule Entries.
+ * See `../../docs/NETWORK_BLOCK_ACTIVATION.md` for schedule semantics.
  */
 import {
     addScheduleEntries,

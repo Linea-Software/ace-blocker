@@ -5,9 +5,9 @@
  * User Defined Rules can be domain matches or regex-based patterns.
  *
  * This class captures additions and removals of these rules in the UI state
- * before applying them to the actual Network List on the backend.
+ * before committing them atomically via `saveNetworkBlock`.
  *
- * See `docs/engine-docs.md` for more information on User Defined Rules.
+ * See `../../docs/IPC_ARCHITECTURE.md` for the remoc RPC boundary.
  */
 import {
     addUserRules,
