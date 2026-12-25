@@ -55,8 +55,7 @@ pub(super) async fn create_site_pack(
         }
         core_sources.push(SitePackSource {
             id: SitePackSourceId::from(uuid::Uuid::now_v7()),
-            site_pack_id: SitePackId::try_new(uuid::Uuid::nil().to_string())
-                .expect("UUID must be a safe site pack ID"),
+            site_pack_id: SitePackId::from_uuid(uuid::Uuid::nil()),
             source: source.source,
             source_type: source.source_type,
             format: source.format,

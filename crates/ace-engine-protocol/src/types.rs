@@ -58,6 +58,22 @@ pub fn is_safe_site_pack_id(value: &str) -> bool {
 )]
 pub struct SitePackId(String);
 
+impl SitePackId {
+    /// Generates a new UUIDv7 site-pack identifier.
+    ///
+    /// Canonical hyphenated UUID strings always satisfy [`is_safe_site_pack_id`].
+    pub fn generate() -> Self {
+        Self::from_uuid(uuid::Uuid::now_v7())
+    }
+
+    /// Converts a UUID into a [`SitePackId`].
+    ///
+    /// Canonical hyphenated UUID strings always satisfy [`is_safe_site_pack_id`].
+    pub fn from_uuid(value: uuid::Uuid) -> Self {
+        Self::try_new(value.to_string()).expect("canonical UUID must be a safe site pack ID")
+    }
+}
+
 #[nutype(
     sanitize(with = |val| val.clamp(0.0, 100.0)),
     derive(
@@ -341,4 +357,17 @@ pub struct EngineBackup {
     pub deactivated_resistance_scripts: Vec<String>,
     #[serde(default)]
     pub activated_resistance_scripts: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SitePackId;
+
+    #[test]
+    fn site_pack_id_constructors_produce_valid_ids() {
+        let generated = SitePackId::generate();
+        let nil = SitePackId::from_uuid(uuid::Uuid::nil());
+        assert!(uuid::Uuid::parse_str(generated.as_ref()).is_ok());
+        assert_eq!(nil.as_ref(), "00000000-0000-0000-0000-000000000000");
+    }
 }

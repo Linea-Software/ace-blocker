@@ -308,8 +308,7 @@ impl NetworkManager {
             return Err(NetworkManagerOpErr::ProPlanRequired);
         }
 
-        let site_pack_id = SitePackId::try_new(Uuid::now_v7().to_string())
-            .expect("generated UUID must be a safe site pack ID");
+        let site_pack_id = SitePackId::generate();
 
         let db_path = Settings::get_site_pack_path(&site_pack_id);
 
@@ -369,8 +368,7 @@ impl NetworkManager {
         icon: Option<String>,
         sources: Vec<SitePackSource>,
     ) -> Result<SitePackImportStream<'static>, NetworkManagerOpErr> {
-        let site_pack_id = SitePackId::try_new(Uuid::now_v7().to_string())
-            .expect("generated UUID must be a safe site pack ID");
+        let site_pack_id = SitePackId::generate();
         // Persist generated source IDs (as in add_site_pack_source), but retain
         // the incoming source values for the import progress stream.
         let stored_sources: Vec<SitePackSource> = sources

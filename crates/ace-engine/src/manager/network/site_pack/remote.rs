@@ -121,8 +121,7 @@ impl NetworkManager {
             });
         }
 
-        let site_pack_id = SitePackId::try_new(Uuid::now_v7().to_string())
-            .expect("generated UUID must be a safe site pack ID");
+        let site_pack_id = SitePackId::generate();
         let db_path = Settings::get_site_pack_path(&site_pack_id);
 
         // Derive the canonical icon slug once so the in-memory pack and the
@@ -416,8 +415,7 @@ impl NetworkManager {
             return Ok(());
         }
 
-        let site_pack_id = SitePackId::try_new(Uuid::now_v7().to_string())
-            .expect("generated UUID must be a safe site pack ID");
+        let site_pack_id = SitePackId::generate();
         let db_path = Settings::get_site_pack_path(&site_pack_id);
 
         // Derive the canonical icon slug once so the in-memory pack and the
