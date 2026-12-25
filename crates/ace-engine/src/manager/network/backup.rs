@@ -14,12 +14,7 @@ impl NetworkManager {
         // SITE PACKS //
         /////////////////
         for site_pack in self.site_packs.values() {
-            let site_pack =
-                site_pack
-                    .read()
-                    .map_err(|error| NetworkManagerOpErr::InternalError {
-                        message: error.to_string(),
-                    })?;
+            let site_pack = site_pack.read();
 
             let site_pack_backup = BackupSitePack {
                 id: site_pack.get_id().to_string(),
@@ -122,7 +117,6 @@ impl NetworkManager {
         if let Some(busy_id) = self
             .in_flight_site_pack_syncs
             .lock()
-            .map_err(|_| NetworkManagerOpErr::RwLockPoison)?
             .iter()
             .next()
             .cloned()
@@ -536,8 +530,8 @@ mod tests {
             .add_local_site_pack("Custom List", None, None)
             .await
             .unwrap();
-        pack.write().unwrap().reload_db().unwrap();
-        let pack_id = pack.read().unwrap().get_id().clone();
+        pack.write().reload_db().unwrap();
+        let pack_id = pack.read().get_id().clone();
 
         let block_id = manager
             .create_network_block("My Block".to_string())
@@ -791,7 +785,6 @@ mod tests {
         manager
             .in_flight_site_pack_syncs
             .lock()
-            .unwrap()
             .insert(site_pack_id);
 
         let backup = EngineBackup {

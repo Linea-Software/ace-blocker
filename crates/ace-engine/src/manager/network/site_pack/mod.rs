@@ -1,12 +1,13 @@
 mod remote;
 
 use async_stream::stream;
+use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 use std::{
     collections::HashSet,
     env::temp_dir,
     fs,
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock, RwLockReadGuard},
+    sync::Arc,
 };
 
 use super::{NetworkManager, error::NetworkManagerOpErr};
@@ -39,9 +40,7 @@ struct SitePackSyncGuard {
 
 impl Drop for SitePackSyncGuard {
     fn drop(&mut self) {
-        if let Ok(mut set) = self.in_flight.lock() {
-            set.remove(&self.site_pack_id);
-        }
+        self.in_flight.lock().remove(&self.site_pack_id);
     }
 }
 
@@ -73,7 +72,7 @@ fn run_local_import(
 ) -> SitePackImportStream<'static> {
     Box::pin(stream! {
         let _sync_guard = sync_guard;
-        let live_dir = site_pack.read().unwrap().get_db_path().clone();
+        let live_dir = site_pack.read().get_db_path().clone();
         let stage_dir = live_dir.with_file_name(format!(
             ".{}.staging-{}", site_pack_id, Uuid::new_v4()
         ));
@@ -161,17 +160,15 @@ fn run_local_import(
             let stage_dir = stage_dir.clone();
             let main_db = main_db.clone();
             let site_pack_id = site_pack_id.clone();
-            tokio::task::spawn_blocking(move || match site_pack.write() {
-                Ok(mut pack) => pack.install_staged_db(&stage_dir).map(|()| {
+            tokio::task::spawn_blocking(move || {
+                let mut pack = site_pack.write();
+                pack.install_staged_db(&stage_dir).map(|()| {
                     let now = Local::now();
                     pack.set_last_updated_at(now);
                     if let Err(error) = main_db.update_site_pack_last_updated(&site_pack_id, &now) {
                         warn!("failed to persist site pack update timestamp: {error}");
                     }
-                }),
-                Err(_) => Err(SitePackImportError::DatabaseFailure {
-                    message: "failed to lock the site pack during activation".to_string(),
-                }),
+                })
             })
             .await
             .unwrap_or_else(|error| {
@@ -222,10 +219,7 @@ impl NetworkManager {
         &self,
         site_pack_id: &SitePackId,
     ) -> Result<SitePackSyncGuard, NetworkManagerOpErr> {
-        let mut set = self
-            .in_flight_site_pack_syncs
-            .lock()
-            .map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+        let mut set = self.in_flight_site_pack_syncs.lock();
         if !set.insert(site_pack_id.clone()) {
             return Err(NetworkManagerOpErr::SitePackBusy {
                 id: site_pack_id.clone(),
@@ -238,10 +232,7 @@ impl NetworkManager {
     }
 
     pub fn is_site_pack_syncing(&self, site_pack_id: &SitePackId) -> bool {
-        self.in_flight_site_pack_syncs
-            .lock()
-            .map(|set| set.contains(site_pack_id))
-            .unwrap_or(false)
+        self.in_flight_site_pack_syncs.lock().contains(site_pack_id)
     }
 
     pub fn is_site_pack_being_used(&self, site_pack_id: &SitePackId) -> bool {
@@ -293,11 +284,7 @@ impl NetworkManager {
         let result = self.site_packs.get(site_pack_id);
 
         if let Some(site_pack) = result {
-            if site_pack.is_poisoned() {
-                return Err(NetworkManagerOpErr::RwLockPoison);
-            }
-
-            return Ok(site_pack.read().unwrap());
+            return Ok(site_pack.read());
         }
 
         Err(NetworkManagerOpErr::SitePackNotFound {
@@ -308,15 +295,7 @@ impl NetworkManager {
     pub fn get_all_site_packs(
         &self,
     ) -> Result<Vec<RwLockReadGuard<'_, SitePack>>, NetworkManagerOpErr> {
-        self.site_packs
-            .values()
-            .map(|arc| {
-                if arc.is_poisoned() {
-                    return Err(NetworkManagerOpErr::RwLockPoison);
-                }
-                Ok(arc.read().unwrap())
-            })
-            .collect()
+        Ok(self.site_packs.values().map(|arc| arc.read()).collect())
     }
 
     pub async fn add_local_site_pack(
@@ -474,7 +453,6 @@ impl NetworkManager {
                 id: site_pack_id.clone(),
             })?
             .read()
-            .map_err(|_| NetworkManagerOpErr::RwLockPoison)?
             .get_db_path()
             .clone();
 
@@ -535,13 +513,9 @@ impl NetworkManager {
             })?
             .clone();
 
-        if site_pack_arc.is_poisoned() {
-            return Err(NetworkManagerOpErr::RwLockPoison);
-        }
-
         let site_pack_id = site_pack_id.clone();
         let remote_id = {
-            let guard = site_pack_arc.read().unwrap();
+            let guard = site_pack_arc.read();
             guard.get_remote_id().cloned()
         };
 
@@ -629,17 +603,7 @@ impl NetworkManager {
                     phase: SitePackImportPhase::Restoring,
                 };
 
-                let live_db_path = site_pack_arc_clone
-                    .read()
-                    .ok()
-                    .map(|pack| pack.get_db_path().clone());
-                let Some(live_db_path) = live_db_path else {
-                    yield SitePackCreationStatus::Failed {
-                        error: "Failed to restore site list from backup: failed to lock the site pack".to_string(),
-                        phase: Some(SitePackImportPhase::Restoring),
-                    };
-                    return;
-                };
+                let live_db_path = site_pack_arc_clone.read().get_db_path().clone();
 
                 let stage_result = {
                     let zip_path = zip_path.clone();
@@ -673,19 +637,14 @@ impl NetworkManager {
                     let db = db_clone.clone();
                     let pack_id = site_pack_id.clone();
                     tokio::task::spawn_blocking(move || {
-                        if let Ok(mut list) = site_pack_arc.write() {
-                            let result = list.install_staged_db(&staging_dir);
-                            if result.is_ok() {
-                                let now = Local::now();
-                                let _ = db.update_site_pack_last_updated(&pack_id, &now);
-                                list.set_last_updated_at(now);
-                            }
-                            result
-                        } else {
-                            Err(SitePackImportError::IoFailure {
-                                message: "failed to lock the site pack".to_string(),
-                            })
+                        let mut list = site_pack_arc.write();
+                        let result = list.install_staged_db(&staging_dir);
+                        if result.is_ok() {
+                            let now = Local::now();
+                            let _ = db.update_site_pack_last_updated(&pack_id, &now);
+                            list.set_last_updated_at(now);
                         }
+                        result
                     })
                     .await
                     .unwrap_or_else(|error| {
@@ -739,7 +698,7 @@ impl NetworkManager {
             return Ok(import_stream);
         }
 
-        let sources = site_pack_arc.read().unwrap().get_sources().clone();
+        let sources = site_pack_arc.read().get_sources().clone();
         let policy_snapshot = self.policy_snapshot();
         Ok(run_local_import(
             site_pack_arc,
@@ -800,7 +759,7 @@ impl NetworkManager {
 
         // Update in-memory state
         if let Some(site_pack_arc) = self.site_packs.get(site_pack_id) {
-            let mut site_pack = site_pack_arc.write().unwrap();
+            let mut site_pack = site_pack_arc.write();
             site_pack.add_source(source.clone());
         }
 
@@ -843,7 +802,7 @@ impl NetworkManager {
 
         // 4. Update in-memory state
         if let Some(site_pack_arc) = self.site_packs.get(&site_pack_id) {
-            let mut site_pack = site_pack_arc.write().unwrap();
+            let mut site_pack = site_pack_arc.write();
             site_pack.remove_source(&SitePackSourceId::from(source_id));
         }
 

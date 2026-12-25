@@ -1,7 +1,8 @@
 //! Transactional Network Block save. Validate first; publish live policy only
 //! after the database has committed metadata, rules, schedules and connections.
+use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use super::{NetworkManager, error::NetworkManagerOpErr};
 use crate::core::common::schedule::weekday_set_to_bitmask;
@@ -118,9 +119,7 @@ impl NetworkManager {
             })?;
             let was_connected =
                 current.is_some_and(|block| block.get_site_packs().contains_key(&pack_id));
-            let pack = pack_arc
-                .read()
-                .map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+            let pack = pack_arc.read();
             if !was_connected {
                 if !pack.is_synced() {
                     return Err(NetworkManagerOpErr::SitePackNotSynced { id: pack_id });

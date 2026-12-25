@@ -1,6 +1,7 @@
 //! Remote site-pack lifecycle, version reconciliation, and content-updater commits.
 
-use std::{fs, path::PathBuf, sync::{Arc, RwLock}};
+use parking_lot::RwLock;
+use std::{fs, path::PathBuf, sync::Arc};
 
 use chrono::Local;
 use tracing::{error, info, warn};
@@ -63,9 +64,7 @@ pub(super) async fn sync_remote_pack_version(
     db.update_site_pack_version(&local_row.id, &remote_version)
         .map_err(|error| error.to_string())?;
 
-    if let Ok(mut site_pack) = site_pack_arc.write() {
-        site_pack.set_version(remote_version.clone());
-    }
+    site_pack_arc.write().set_version(remote_version.clone());
 
     info!(
         "Manual resync of site list {} bumped version {} -> {}",
@@ -260,9 +259,7 @@ impl NetworkManager {
         // was never downloaded (e.g. following backup restore). Only a pack
         // with actual local data can skip a same-version update.
         let has_local_data = {
-            let pack = site_pack_arc
-                .read()
-                .map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+            let pack = site_pack_arc.read();
             pack.is_synced() && pack.get_db_path().join("pack.db").is_file()
         };
         if has_local_data
@@ -303,9 +300,7 @@ impl NetworkManager {
 
         // 3. Atomic directory swap with rollback via the canonical SitePack helper.
         {
-            let mut site_pack = site_pack_arc
-                .write()
-                .map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+            let mut site_pack = site_pack_arc.write();
             site_pack
                 .install_staged_db(&staged.staging_dir)
                 .map_err(|error| NetworkManagerOpErr::InternalError {
@@ -333,7 +328,7 @@ impl NetworkManager {
                 ),
             })?;
 
-        let mut site_pack = site_pack_arc.write().unwrap();
+        let mut site_pack = site_pack_arc.write();
         site_pack.set_version(staged.new_version.clone());
         site_pack.set_last_updated_at(now);
         drop(site_pack);

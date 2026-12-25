@@ -7,9 +7,10 @@ pub use ace_core::network_block::{regex_rules, uri_hash, user_defined_rules};
 use chrono::{DateTime, Local};
 use http;
 use moka::sync::Cache;
+use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::{
-    Arc, RwLock,
+    Arc,
     atomic::{AtomicU64, Ordering},
 };
 use thiserror::Error;
@@ -377,11 +378,7 @@ impl NetworkBlock {
         }
 
         for pack in self.site_packs.values() {
-            if pack.is_poisoned() {
-                continue;
-            }
-
-            if pack.read().unwrap().blocking_result(host) == BlockingResult::Blocked {
+            if pack.read().blocking_result(host) == BlockingResult::Blocked {
                 return true;
             }
         }
@@ -425,17 +422,7 @@ impl NetworkBlock {
         let mut first_error = None;
         if let Some(host) = entry.host() {
             for pack in self.site_packs.values() {
-                let pack = match pack.read() {
-                    Ok(pack) => pack,
-                    Err(_) => {
-                        first_error.get_or_insert_with(|| {
-                            crate::db::error::DBError::DatabaseConnectionError {
-                                message: "site-pack policy lock poisoned".into(),
-                            }
-                        });
-                        continue;
-                    }
-                };
+                let pack = pack.read();
 
                 match pack.try_blocking_result(host) {
                     Ok(BlockingResult::Blocked) => {

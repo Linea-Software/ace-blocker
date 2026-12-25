@@ -53,11 +53,11 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
 
     fn seed_pack(pack: &Arc<RwLock<SitePack>>, hostname: &str) {
         use crate::core::network_block::site_pack::site_pack_db::{NewPackMetaModel, hash_host};
-        let path = pack.read().unwrap().get_db_path().join("pack.db");
+        let path = pack.read().get_db_path().join("pack.db");
         let db = SitePackDB::from(&path).unwrap();
         db.insert_entries(&[hash_host(hostname)]).unwrap();
         db.insert_pack_meta(NewPackMetaModel {
-            id: pack.read().unwrap().get_id().to_string(),
+            id: pack.read().get_id().to_string(),
             format_version: "1.0".into(),
             name: None,
             entry_count: 1,
@@ -65,7 +65,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         })
         .unwrap();
         drop(db);
-        pack.write().unwrap().reload_db().unwrap();
+        pack.write().reload_db().unwrap();
     }
 
     #[tokio::test]
@@ -79,7 +79,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .await
             .unwrap();
         seed_pack(&pack, "old.example");
-        let id = pack.read().unwrap().get_id().clone();
+        let id = pack.read().get_id().clone();
 
         let missing = ctx._temp_dir.path().join("missing.txt");
         let guard = ctx.manager.begin_site_pack_sync(&id).unwrap();
@@ -99,7 +99,6 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         ));
         assert!(
             pack.read()
-                .unwrap()
                 .blocking_result("old.example")
                 .is_blocked()
         );
@@ -123,7 +122,6 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         // Parsing happens only when the stream advances; enforcement stays live.
         assert!(
             pack.read()
-                .unwrap()
                 .blocking_result("old.example")
                 .is_blocked()
         );
@@ -134,14 +132,12 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         ));
         assert!(
             pack.read()
-                .unwrap()
                 .blocking_result("new.example")
                 .is_blocked()
         );
         assert!(
             !pack
                 .read()
-                .unwrap()
                 .blocking_result("old.example")
                 .is_blocked()
         );
@@ -159,7 +155,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .await
             .unwrap();
         seed_pack(&pack, "old.example");
-        let id = pack.read().unwrap().get_id().clone();
+        let id = pack.read().get_id().clone();
         let source = ctx._temp_dir.path().join("new.txt");
         std::fs::write(&source, "new.example\n").unwrap();
         let guard = ctx.manager.begin_site_pack_sync(&id).unwrap();
@@ -178,12 +174,11 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         drop(stream);
         assert!(
             pack.read()
-                .unwrap()
                 .blocking_result("old.example")
                 .is_blocked()
         );
         assert!(!ctx.manager.is_site_pack_syncing(&id));
-        let live_dir = pack.read().unwrap().get_db_path().clone();
+        let live_dir = pack.read().get_db_path().clone();
         let staged_prefix = format!(".{id}.staging-");
         assert!(
             !std::fs::read_dir(live_dir.parent().unwrap())
@@ -208,9 +203,9 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack(name, None, None)
             .await
             .unwrap();
-        site_pack_arc.write().unwrap().reload_db().unwrap();
+        site_pack_arc.write().reload_db().unwrap();
 
-        let site_pack_uuid = site_pack_arc.read().unwrap().get_id().to_string();
+        let site_pack_uuid = site_pack_arc.read().get_id().to_string();
 
         let site_pack = ctx
             .manager
@@ -278,16 +273,16 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("List 1", None, None)
             .await
             .unwrap();
-        l1.write().unwrap().reload_db().unwrap();
-        let id1 = l1.read().unwrap().get_id().to_string();
+        l1.write().reload_db().unwrap();
+        let id1 = l1.read().get_id().to_string();
 
         let l2 = ctx
             .manager
             .add_local_site_pack("List 2", None, None)
             .await
             .unwrap();
-        l2.write().unwrap().reload_db().unwrap();
-        let id2 = l2.read().unwrap().get_id().to_string();
+        l2.write().reload_db().unwrap();
+        let id2 = l2.read().get_id().to_string();
 
         let all_lists = ctx.manager.get_all_site_packs().unwrap();
 
@@ -307,9 +302,9 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Delete Me", None, None)
             .await
             .unwrap();
-        list.write().unwrap().reload_db().unwrap();
-        let site_pack_uuid = list.read().unwrap().get_id().to_string();
-        let db_path = list.read().unwrap().get_db_path().clone();
+        list.write().reload_db().unwrap();
+        let site_pack_uuid = list.read().get_id().to_string();
+        let db_path = list.read().get_db_path().clone();
 
         // Verify it's there
         assert!(
@@ -344,8 +339,8 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Blocked List", None, None)
             .await
             .unwrap();
-        list.write().unwrap().reload_db().unwrap();
-        let site_pack_uuid = list.read().unwrap().get_id().to_string();
+        list.write().reload_db().unwrap();
+        let site_pack_uuid = list.read().get_id().to_string();
 
         let block_id = ctx
             .manager
@@ -384,8 +379,8 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Lock Rule Pack", None, None)
             .await
             .unwrap();
-        list.write().unwrap().reload_db().unwrap();
-        let pack_id = list.read().unwrap().get_id().clone();
+        list.write().reload_db().unwrap();
+        let pack_id = list.read().get_id().clone();
 
         let block_id = ctx
             .manager
@@ -509,7 +504,6 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .get(&pack_id)
             .unwrap()
             .write()
-            .unwrap()
             .close_db();
         assert!(!ctx.manager.is_site_pack_locked(&pack_id));
     }
@@ -572,8 +566,8 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Sources List", None, None)
             .await
             .unwrap();
-        list.write().unwrap().reload_db().unwrap();
-        let site_pack_uuid = list.read().unwrap().get_id().to_string();
+        list.write().reload_db().unwrap();
+        let site_pack_uuid = list.read().get_id().to_string();
 
         ctx.manager
             .add_site_pack_source(

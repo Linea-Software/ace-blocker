@@ -14,7 +14,7 @@ pub(super) async fn get_net_block_to_site_pack_connections(
         .into_iter()
         .map(|c| NetworkBlockToSitePackConnection {
             network_block_id,
-            site_pack_id: c.read().unwrap().get_id().to_string(),
+            site_pack_id: c.read().get_id().to_string(),
         })
         .collect();
 

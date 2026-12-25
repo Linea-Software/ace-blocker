@@ -149,7 +149,6 @@ impl From<NetworkManagerOpErr> for ApiError {
             NetworkManagerOpErr::SitePackNotSynced { id } => {
                 ApiError::BadRequest(format!("Site pack {} is not synced", id))
             }
-            NetworkManagerOpErr::RwLockPoison => ApiError::Internal("Lock poison".to_string()),
             NetworkManagerOpErr::ProPlanRequired => ApiError::ProPlanRequired,
             NetworkManagerOpErr::ProStatusCheckFailed { message } => {
                 ApiError::ProStatusCheckFailed(message)

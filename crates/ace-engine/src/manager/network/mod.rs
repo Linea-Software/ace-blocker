@@ -21,9 +21,10 @@ use crate::core::SafeSearchEnforcement;
 use crate::core::common::injectable_scripts::InjectableScriptTree;
 use crate::manager::resistance::ResistanceModeManager;
 use http;
+use parking_lot::{Mutex, RwLock};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, RwLock},
+    sync::Arc,
 };
 
 use crate::core::{
@@ -156,7 +157,7 @@ impl NetworkManager {
             .collect();
         for (id, pack) in &self.site_packs {
             if !referenced.contains(id) {
-                if let Err(error) = pack.read().unwrap().release_idle_db() {
+                if let Err(error) = pack.read().release_idle_db() {
                     warn!(site_pack_id = %id, %error, "Could not release idle site-pack database");
                 }
             }

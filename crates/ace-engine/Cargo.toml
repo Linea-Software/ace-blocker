@@ -87,6 +87,7 @@ http = "~1.5"
 hyper = { version = "~1.12", features = ["full"] }
 libsqlite3-sys = { version = "~0.38", features = ["bundled"] }
 openapi-to-rust = { version = "~0.24", optional = true }
+parking_lot = "0.12.5"
 rand = "~0.10"
 rcgen = { version = "~0.14", default-features = false, features = [
   "aws_lc_rs",

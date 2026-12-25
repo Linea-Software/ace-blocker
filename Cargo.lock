@@ -125,6 +125,7 @@ dependencies = [
  "moka",
  "nutype",
  "openapi-to-rust",
+ "parking_lot 0.12.5",
  "rand 0.10.5",
  "rcgen",
  "regex",

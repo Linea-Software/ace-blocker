@@ -1,4 +1,5 @@
-use std::sync::{Arc, RwLock};
+use parking_lot::RwLock;
+use std::sync::Arc;
 
 use super::{NetworkManager, error::NetworkManagerOpErr};
 use crate::core::network_block::site_pack::extended_category_remote_id;
@@ -32,9 +33,7 @@ impl NetworkManager {
         let packs = self.get_network_block_to_site_packs(network_block_id)?;
         let mut count = 0;
         for pack_arc in packs {
-            let pack = pack_arc
-                .read()
-                .map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+            let pack = pack_arc.read();
             if pack.is_synced() {
                 count += 1;
             }
@@ -60,7 +59,7 @@ impl NetworkManager {
         }
         let mut ready = Vec::new();
         for (id, pack) in &self.site_packs {
-            let pack = pack.read().map_err(|_| NetworkManagerOpErr::RwLockPoison)?;
+            let pack = pack.read();
             if pack.requires_pro()
                 && pack
                     .get_remote_id()
@@ -118,11 +117,8 @@ impl NetworkManager {
                 id: network_block_id.clone(),
             },
         )?;
-        if site_pack_arc.is_poisoned() {
-            return Err(NetworkManagerOpErr::RwLockPoison);
-        }
         {
-            let pack = site_pack_arc.read().unwrap();
+            let pack = site_pack_arc.read();
             if !pack.is_synced() {
                 return Err(NetworkManagerOpErr::SitePackNotSynced {
                     id: site_pack_id.clone(),

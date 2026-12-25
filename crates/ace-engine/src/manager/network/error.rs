@@ -30,9 +30,6 @@ pub enum NetworkManagerOpErr {
     #[error("Site pack with ID {id} is not synced and cannot be added to network block.")]
     SitePackNotSynced { id: SitePackId },
 
-    #[error("Poisoned RwLock.")]
-    RwLockPoison,
-
     #[error("Ace Blocker Pro plan required.")]
     ProPlanRequired,
 
