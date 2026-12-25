@@ -176,7 +176,7 @@ The original eleven verification goals are expanded into independent test suites
 | SP-10 | P1       | Delete, detach, resync, or modify a synced pack referenced by an active locked Network Block                    | Locked changes are denied; an in-use unlocked pack reports a conflict where applicable                                                |
 | SP-11 | P2       | Test temporary-file cleanup, permission-denied paths, URL schemes and malformed archives/list payloads          | No partial database, unsafe filesystem side effect, misleading success, or unauthorized fetch; record source validation outcomes      |
 
-**References:** `crates/ace-engine/src/core/network_block/site_pack/importer/`, `crates/ace-engine/src/service/api/operations_site_pack.rs` and `apps/ace-app/src/lib/stores/syncing-store.svelte.ts`.
+**References:** `crates/ace-engine/src/core/network_block/site_pack/importer/`, `crates/ace-engine/src/service/api/operations_site_pack.rs` and `apps/ace-app/src/lib/stores/syncing-store.ts`.
 
 ### 9. First-run Terms of Service and Privacy Policy
 
@@ -193,7 +193,7 @@ The original eleven verification goals are expanded into independent test suites
 | LG-07 | P1       | Open Terms and Privacy links in each supported OS/browser setup                                 | Both links open the intended public legal documents; link failure never implies acceptance                                                            |
 | LG-08 | P2       | Use the dev-only consent reset, restart, and switch between separate local user sessions        | Repeatable first-run test behavior is correct and documented; clarify whether consent is per installation or per user rather than assuming            |
 
-**Reference:** `apps/ace-app/src/lib/components/TosModal.svelte`, `apps/ace-app/src/routes/+layout.svelte` and `crates/ace-engine/src/service/api/operations_account.rs`.
+**Reference:** `apps/ace-app/src/lib/components/TosModal.tsx`, `apps/ace-app/src/App.tsx` and `crates/ace-engine/src/service/api/operations_account.rs`.
 
 ### 10. Pro entitlement and license verification
 

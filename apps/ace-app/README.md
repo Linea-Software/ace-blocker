@@ -27,12 +27,10 @@ the engine and watchdog service lifecycle outside the frontend.
 
 ## Engineering documentation
 
-- [Solid 2 architecture and migration invariants](docs/SOLIDJS_2_PORT.md)
 - [AI/agent contributor instructions](AGENTS.md)
 - [Solid 2.0 documentation index](https://docs.solidjs.com/llms.txt)
 - [Complete Solid 2.0 reference corpus](https://docs.solidjs.com/llms-full.txt)
 
-The existing user-facing design must not change as part of the framework port.
 Preserve lock enforcement, device linking, offline behavior, Free/Pro permissions,
 trusted deadlines and cloud backup confirmation. All unprivileged UI code is
 kept separate from the Rust engine's privileged enforcement boundary.

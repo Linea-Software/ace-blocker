@@ -11,7 +11,7 @@ initial snapshot, not a Git-history merge.
 - `crates/ace-watchdog/`: independent Rust watchdog service executable.
 - `crates/ace-watchdog-protocol/`: shared heartbeat / maintenance protocol.
 - `crates/ace-tun/`, `crates/mitm-proxy/`, `crates/ace-domain-blocklist/`: engine dependencies.
-- `apps/ace-app/`: SolidJS 2.0/Vite desktop frontend + Rust Tauri crate in `src-tauri/`. See [frontend porting guide](apps/ace-app/docs/SOLIDJS_2_PORT.md).
+- `apps/ace-app/`: SolidJS 2.0/Vite desktop frontend + Rust Tauri crate in `src-tauri/`. See [app guide](apps/ace-app/AGENTS.md).
 - `installer/`: existing WiX 4 MSI installer, including offline site packs.
 
 **Runtime isolation is unchanged.** The engine and watchdog stay separate
@@ -45,10 +45,6 @@ bun run tauri dev
 # Installer from repository root (Windows, elevated as required)
 .\installer\build.ps1
 ```
-
-See [Build performance and CI strategy](docs/BUILD_PERFORMANCE.md) for
-dependency measurements, official Cargo guidance, and the proposed RPC
-client-boundary refactor.
 
 The Windows x64 CRT and linker settings are in root `.cargo/config.toml`.
 The shared Cargo build output is root `target/`. The app retains its

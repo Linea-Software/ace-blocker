@@ -1,6 +1,6 @@
 # Ace App — Outstanding Refactoring Audit
 
-> **Historical context (pre-SolidJS migration):** Framework-specific SvelteKit findings below document the original `main` baseline. The `solidjs-porting` branch uses SolidJS 2.0 and no longer uses SvelteKit configuration. Current frontend instructions: `apps/ace-app/AGENTS.md` and `apps/ace-app/docs/SOLIDJS_2_PORT.md`.
+> **Historical context (pre-SolidJS migration):** Framework-specific SvelteKit findings below document an earlier baseline. `apps/ace-app` now uses SolidJS 2.0. Current frontend instructions: `apps/ace-app/AGENTS.md`.
 
 **Original audit:** 2026-10-22 · **Last pruned:** 2026-10-22
 

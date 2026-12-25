@@ -8,9 +8,8 @@ structural improvements when they clearly improve usability, hierarchy, clarity,
 or visual craft. Always preserve accessibility, keyboard behavior, translations,
 security/lock invariants, and all engine-facing behavior.
 
-Before editing, read [the Solid port architecture](docs/SOLIDJS_2_PORT.md),
-[the UI identity baseline](docs/ui-identity.md), and the relevant root architecture
-and product documents.
+Before editing, read [the UI identity baseline](docs/ui-identity.md) and the
+relevant root architecture and product documents.
 
 ## Official docs and installed skills
 
