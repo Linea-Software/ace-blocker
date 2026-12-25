@@ -21,7 +21,9 @@ mod imp {
     use std::time::Duration;
     use tracing::{info, warn};
 
-    use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HLOCAL, LocalFree};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree,
+    };
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_KERNEL_OBJECT, SE_SERVICE,
         SetNamedSecurityInfoW, SetSecurityInfo,
@@ -35,8 +37,8 @@ mod imp {
         FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-        WaitForSingleObject,
+        CreateMutexW, GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        TerminateProcess, WaitForSingleObject,
     };
     use windows::core::{BOOL, PCWSTR};
 
@@ -56,6 +58,43 @@ mod imp {
     };
 
     use crate::settings::Settings;
+
+    /// OS-backed guard ensuring only one full-mode engine process runs.
+    pub struct SingleInstanceGuard {
+        handle: HANDLE,
+    }
+
+    // The named mutex is created with `binitialowner = false`, so closing the
+    // handle from any thread is safe.
+    unsafe impl Send for SingleInstanceGuard {}
+    unsafe impl Sync for SingleInstanceGuard {}
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+
+    /// Acquire a named OS mutex for single-instance enforcement.
+    /// Returns `Ok(None)` when another instance already holds it.
+    pub fn acquire_single_instance(name: &str) -> Result<Option<SingleInstanceGuard>> {
+        let wide_name: Vec<u16> = std::ffi::OsStr::new(name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide_name.as_ptr())) }
+            .wrap_err("creating single-instance mutex")?;
+        let last_error = unsafe { GetLastError() };
+        if last_error == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Ok(None);
+        }
+        Ok(Some(SingleInstanceGuard { handle }))
+    }
 
     // -------------------------------------------------------------------
     // Constants
@@ -995,6 +1034,55 @@ mod linux_imp {
     use tracing::info;
 
     const SYSTEMD_UNIT_DIR: &str = "/etc/systemd/system";
+    const ENGINE_RUNTIME_DIR: &str = "/run/ace-blocker-control";
+
+    /// OS-backed lock file guard ensuring only one full-mode engine runs.
+    pub struct SingleInstanceGuard {
+        _lock_file: std::fs::File,
+    }
+
+    fn single_instance_lock_path(name: &str) -> PathBuf {
+        let runtime_dir = Path::new(ENGINE_RUNTIME_DIR);
+        let is_root = unsafe { libc::geteuid() } == 0;
+        let base_dir = if is_root && runtime_dir.is_dir() {
+            runtime_dir.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        base_dir.join(format!("{name}.lock"))
+    }
+
+    fn acquire_flock_at(lock_path: &Path) -> std::io::Result<Option<SingleInstanceGuard>> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(lock_path)?;
+        let flock_result = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if flock_result == 0 {
+            return Ok(Some(SingleInstanceGuard {
+                _lock_file: lock_file,
+            }));
+        }
+        let os_error = std::io::Error::last_os_error();
+        if os_error.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Ok(None);
+        }
+        Err(os_error)
+    }
+
+    /// Acquire a non-blocking exclusive `flock` for single-instance enforcement.
+    /// Returns `Ok(None)` when another instance already holds the lock.
+    pub fn acquire_single_instance(name: &str) -> Result<Option<SingleInstanceGuard>> {
+        let lock_path = single_instance_lock_path(name);
+        acquire_flock_at(&lock_path)
+            .wrap_err_with(|| format!("acquiring single-instance lock {}", lock_path.display()))
+    }
 
     /// Install the engine and watchdog as systemd services. The executable
     /// paths are captured from the installed binaries, so no distro-specific
@@ -1328,6 +1416,23 @@ WantedBy=multi-user.target\n",
             assert!(watchdog.contains("RuntimeDirectoryMode=0700"));
             assert!(watchdog.contains("UMask=0077"));
         }
+
+        #[test]
+        fn single_instance_flock_rejects_second_holder_until_dropped() {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let lock_path = temp_dir.path().join("ace-engine-test.lock");
+
+            let first_guard = acquire_flock_at(&lock_path).unwrap();
+            assert!(first_guard.is_some());
+
+            let second_guard = acquire_flock_at(&lock_path).unwrap();
+            assert!(second_guard.is_none());
+
+            drop(first_guard);
+
+            let third_guard = acquire_flock_at(&lock_path).unwrap();
+            assert!(third_guard.is_some());
+        }
     }
 }
 
@@ -1337,20 +1442,28 @@ WantedBy=multi-user.target\n",
 
 #[cfg(target_os = "windows")]
 pub use imp::{
-    GUARDIAN_ARG, ensure_watchdog_service_running, hide_important_files, in_service_mode,
-    install_service, recover_hung_watchdog_service, report_service_stopped, restore_file_hide,
-    run_guardian, secure_certificate_directory, secure_service_data,
-    secure_windows_capability_file, set_file_hide, spawn_watchdog, try_run_as_service,
-    uninstall_service,
+    GUARDIAN_ARG, SingleInstanceGuard, acquire_single_instance, ensure_watchdog_service_running,
+    hide_important_files, in_service_mode, install_service, recover_hung_watchdog_service,
+    report_service_stopped, restore_file_hide, run_guardian, secure_certificate_directory,
+    secure_service_data, secure_windows_capability_file, set_file_hide, spawn_watchdog,
+    try_run_as_service, uninstall_service,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux_imp::{
-    ensure_watchdog_service_running, in_service_mode, install_service,
-    recover_hung_watchdog_service, uninstall_service,
+    SingleInstanceGuard, acquire_single_instance, ensure_watchdog_service_running,
+    in_service_mode, install_service, recover_hung_watchdog_service, uninstall_service,
 };
 
 // Non-Windows stubs.
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub struct SingleInstanceGuard;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn acquire_single_instance(_name: &str) -> Result<Option<SingleInstanceGuard>> {
+    Ok(Some(SingleInstanceGuard))
+}
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn ensure_watchdog_service_running() -> Result<()> {

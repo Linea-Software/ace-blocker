@@ -107,9 +107,9 @@ fn forward_import_stream<S>(
     mut body: S,
 ) -> remoc::rch::mpsc::Receiver<SitePackCreationStatus>
 where
-    S: futures_util::Stream<Item = SitePackCreationStatus> + Send + Unpin + 'static,
+    S: futures::Stream<Item = SitePackCreationStatus> + Send + Unpin + 'static,
 {
-    use futures_util::StreamExt;
+    use futures::StreamExt;
 
     let (tx, rx) = remoc::rch::mpsc::channel();
     tokio::spawn(async move {
@@ -1078,8 +1078,7 @@ mod remoc_tests {
         let (_temp, state) = state();
         let (left, task_a) = client(state.clone()).await;
         let (right, task_b) = client(state.clone()).await;
-        let calls =
-            futures_util::future::join(left.get_version(None), right.get_version(None)).await;
+        let calls = futures::future::join(left.get_version(None), right.get_version(None)).await;
         assert!(calls.0.unwrap().is_ok());
         assert!(calls.1.unwrap().is_ok());
         drop(left);

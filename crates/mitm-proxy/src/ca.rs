@@ -257,7 +257,8 @@ impl CertAuthority {
             .map_err(|error| eyre!("building issuer from CA cert: {error}"))?;
 
         // Decode the PEM certificate into DER for serving / installation.
-        let cert_der = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+        use rustls_pki_types::pem::PemObject;
+        let cert_der = rustls_pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes())
             .next()
             .ok_or_else(|| eyre!("CA PEM contained no certificate"))?
             .wrap_err("decoding CA certificate DER")?;

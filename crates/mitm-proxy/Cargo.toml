@@ -27,62 +27,48 @@ path = "tests/cli_tests.rs"
 required-features = ["proxy-cli"]
 
 [dependencies]
-async-trait = "0.1.92"
-bytes = "1.12.1"
+async-trait = { workspace = true }
+bytes = { workspace = true }
 clap = { version = "4.6.7", features = ["derive"], optional = true }
-color-eyre = { version = "0.6.5", optional = true }
-eyre = "0.6.14"
-futures = "0.3.34"
+color-eyre = { workspace = true, optional = true }
+eyre = { workspace = true }
 h3 = { version = "0.0.8", optional = true }
 h3-quinn = { version = "0.0.10", optional = true }
-http = "1.5.0"
-http-body-util = "0.1.5"
-hyper = { version = "1", features = ["full"] }
-hyper-util = { version = "0.1.21", features = ["full"] }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1", "http2", "server"] }
+hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 quinn = { version = "0.11.12", optional = true, default-features = false, features = [
   "log",
   "platform-verifier",
   "runtime-tokio",
   "rustls-aws-lc-rs",
 ] }
-rcgen = { version = "0.14.10", default-features = false, features = [
-  "aws_lc_rs",
-  "crypto",
-  "pem",
-  "x509-parser",
-] }
-rustls = { version = "0.23.45", default-features = false, features = [
-  "aws_lc_rs",
-  "logging",
-  "std",
-  "tls12",
-] }
-rustls-pemfile = "2.2.0"
-rustls-pki-types = "1.15.1"
+rcgen = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
 rustls-platform-verifier = "0.7.1"
-thiserror = "2.0.21"
+thiserror = { workspace = true }
 time = "0.3.55"
-tokio = { version = "1.53.2", features = ["full"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = [
-  "aws_lc_rs",
-  "logging",
-  "tls12",
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
 ] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = [
-  "env-filter",
-], optional = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"], optional = true }
 
 [dev-dependencies]
 # Integration-test diagnostics remain available without building the CLI.
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+futures = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 assert_cmd = "2.2"
 predicates = "3.1"
-rcgen = { version = "0.14.10", default-features = false, features = [
-  "aws_lc_rs",
-  "crypto",
-  "pem",
-  "x509-parser",
-] }
-tempfile = "3"
+rcgen = { workspace = true }
+tempfile = { workspace = true }
 x509-parser = { version = "0.18", default-features = false, features = ["verify-aws"] }

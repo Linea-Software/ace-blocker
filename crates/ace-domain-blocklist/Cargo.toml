@@ -5,5 +5,5 @@ edition = "2024"
 description = "Helps to parse many dns list formats"
 
 [dependencies]
-nutype = "~0.8"
-thiserror = "~2.0"
+nutype = { workspace = true }
+thiserror = { workspace = true }

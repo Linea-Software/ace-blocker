@@ -1,4 +1,4 @@
-use futures_util::Stream;
+use futures::Stream;
 
 use crate::core::importer::{Importer, SitePackSource, SitePackSourceId, SitePackSourceType};
 use crate::core::{SitePackId, network_block::site_pack::SitePackCreationStatus};

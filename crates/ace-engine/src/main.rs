@@ -115,14 +115,13 @@ async fn run() -> eyre::Result<()> {
 
     // Single instance guard for the engine.
     #[cfg(not(debug_assertions))]
-    let _instance_guard = {
-        use single_instance::SingleInstance;
-        let instance = SingleInstance::new("ace-engine-full-mode").unwrap();
-        if !instance.is_single() {
+    let _instance_guard = match ace_engine::platform::acquire_single_instance("ace-engine-full-mode")?
+    {
+        Some(guard) => guard,
+        None => {
             eprintln!("Ace Engine is already running in full mode.");
             std::process::exit(1);
         }
-        instance
     };
 
     ace_engine::run().await?;

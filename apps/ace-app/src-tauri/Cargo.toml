@@ -30,9 +30,9 @@ tauri = { version = "2.11.6", features = [] }
 tauri-plugin-wdio = { version = "1.5.1", optional = true }
 tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
 tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true, features = ["rustls", "json"] }
 tauri-plugin-fs = "2.5.2"
 tauri-plugin-log = "2.9"
 tauri-plugin-store = "2.4.5"
@@ -40,8 +40,8 @@ tauri-plugin-dialog = "2.7.3"
 sys-locale = "0.3"
 
 # Native one-shot loopback authorization (not engine IPC).
-base64 = "~0.23"
-rand = "~0.10"
-sha2 = "~0.11"
+base64 = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
 httparse = "1"
-tokio = { version = "~1.54", features = ["net", "io-util", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "macros"] }

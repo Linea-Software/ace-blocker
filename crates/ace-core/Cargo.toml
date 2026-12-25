@@ -7,23 +7,21 @@ description = "Core domain types, schedules, locks, user-defined rules, and shar
 [dependencies]
 ace-engine-protocol = { path = "../ace-engine-protocol" }
 ace-trusted-time = { path = "../ace-trusted-time" }
-chrono = { version = "~0.4", default-features = false, features = ["clock", "std", "serde"] }
-chrono-tz = "~0.10.4"
-hex = "~0.4"
-http = "~1.5"
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
 iana-time-zone = "~0.1.65"
-nutype = { version = "~0.8", features = ["serde", "schemars08", "derive_unchecked"] }
-rand = "~0.10"
-regex = "~1.13"
-schemars = { version = "~1.2", features = ["uuid1", "chrono04"] }
-serde = { version = "~1.0", features = ["derive"] }
-serde_json = "~1.0"
-sha2 = "~0.11"
-strum = { version = "~0.28", features = ["derive"] }
-strum_macros = "~0.28"
-thiserror = "~2.0"
-uuid = { version = "~1.29", features = ["v7", "v5", "v4", "serde"] }
-xxhash-rust = { version = "~0.8", features = ["xxh3"] }
+nutype = { workspace = true, features = ["serde", "schemars08", "derive_unchecked"] }
+regex = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+strum = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["v7", "v4", "serde"] }
+xxhash-rust = { workspace = true }
 
 [dev-dependencies]
-tempfile = "~3.27"
+tempfile = { workspace = true }

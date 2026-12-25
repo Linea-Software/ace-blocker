@@ -5,7 +5,7 @@ use ace_engine::core::importer::{
 use ace_engine::core::network_block::site_pack::site_pack_db::SitePackDB;
 use ace_engine::settings::Settings;
 use eyre::{Context, Result};
-use futures_util::StreamExt;
+use futures::StreamExt;
 use tracing::{Level, info};
 use tracing_subscriber::FmtSubscriber;
 use uuid::Uuid;

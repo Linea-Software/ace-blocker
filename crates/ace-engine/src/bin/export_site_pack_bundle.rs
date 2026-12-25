@@ -49,7 +49,7 @@ use ace_engine::service::bundled_site_packs::{
 };
 use diesel::prelude::*;
 use eyre::{Context, Result, eyre};
-use futures_util::StreamExt;
+use futures::StreamExt;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;

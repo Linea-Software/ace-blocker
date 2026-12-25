@@ -5,12 +5,12 @@ edition = "2024"
 description = "Generated OpenAPI HTTP client and types for the Ace Blocker remote server API"
 
 [dependencies]
-bytes = { version = "~1.12", features = ["serde"] }
-chrono = { version = "~0.4", default-features = false, features = ["clock", "std", "serde"] }
-reqwest = { version = "~0.13", default-features = false, features = ["rustls", "http2", "json", "stream"] }
-reqwest-middleware = { version = "~0.5", features = ["query"] }
-reqwest-tracing = "~0.7"
-serde = { version = "~1.0", features = ["derive"] }
-serde_json = "~1.0"
-thiserror = "~2.0"
-uuid = { version = "~1.29", features = ["serde"] }
+bytes = { workspace = true, features = ["serde"] }
+chrono = { workspace = true }
+reqwest = { workspace = true, features = ["rustls", "http2", "json", "stream"] }
+reqwest-middleware = { workspace = true }
+reqwest-tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }

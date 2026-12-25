@@ -18,8 +18,11 @@ use tempfile::TempDir;
 
 /// Build a Rust h3 client that trusts our proxy CA.
 fn h3_client_config(ca_pem: &str) -> rustls::ClientConfig {
+    use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_pemfile::certs(&mut ca_pem.as_bytes()).filter_map(|r| r.ok()) {
+    for cert in
+        rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()).filter_map(Result::ok)
+    {
         roots.add(cert).unwrap();
     }
     let mut cfg = rustls::ClientConfig::builder()

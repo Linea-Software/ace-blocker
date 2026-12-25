@@ -7,20 +7,15 @@ description = "Diesel/SQLite engine database, pool configuration, migrations, an
 [dependencies]
 ace-core = { path = "../ace-core" }
 ace-engine-protocol = { path = "../ace-engine-protocol" }
-chrono = { version = "~0.4", default-features = false, features = ["clock", "std", "serde"] }
-chrono-tz = "~0.10.4"
-diesel = { version = "~2.3", default-features = false, features = [
-  "32-column-tables",
-  "sqlite",
-  "returning_clauses_for_sqlite_3_35",
-  "r2d2",
-] }
-diesel_migrations = { version = "~2.3", features = ["sqlite"] }
-libsqlite3-sys = { version = "~0.38", features = ["bundled"] }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+diesel = { workspace = true }
+diesel_migrations = { workspace = true }
+libsqlite3-sys = { workspace = true }
 scheduled-thread-pool = "0.2.7"
-tokio = { version = "~1.54", features = ["rt"] }
-tracing = "~0.1"
-uuid = { version = "~1.29", features = ["v7", "v5", "v4", "serde"] }
+tokio = { workspace = true, features = ["rt"] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v7", "v4", "serde"] }
 
 [dev-dependencies]
-tempfile = "~3.27"
+tempfile = { workspace = true }

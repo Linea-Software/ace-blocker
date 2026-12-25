@@ -1188,8 +1188,11 @@ use std::path::Path;
     ) -> Result<(StatusCode, String), Box<dyn std::error::Error>> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+        use rustls::pki_types::pem::PemObject;
         let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls_pemfile::certs(&mut ca_pem.as_bytes()).filter_map(Result::ok) {
+        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes())
+            .filter_map(Result::ok)
+        {
             roots.add(cert)?;
         }
         let mut tls_config = rustls::ClientConfig::builder()

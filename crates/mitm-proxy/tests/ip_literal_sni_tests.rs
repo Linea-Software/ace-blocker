@@ -28,8 +28,11 @@ async fn connect_and_tls(
     sni_host: &str,
     alpn: &[&[u8]],
 ) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+    use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_pemfile::certs(&mut ca_pem.as_bytes()).filter_map(|r| r.ok()) {
+    for cert in
+        rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()).filter_map(Result::ok)
+    {
         roots.add(cert).unwrap();
     }
     let mut tls_cfg = rustls::ClientConfig::builder()

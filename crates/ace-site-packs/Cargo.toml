@@ -7,15 +7,8 @@ description = "Per-pack SQLite database storage, migrations, and XXH3-64 lookup 
 [dependencies]
 ace-core = { path = "../ace-core" }
 ace-db = { path = "../ace-db" }
-diesel = { version = "~2.3", default-features = false, features = [
-  "32-column-tables",
-  "sqlite",
-  "returning_clauses_for_sqlite_3_35",
-  "r2d2",
-] }
-diesel_migrations = { version = "~2.3", features = ["sqlite"] }
-libsqlite3-sys = { version = "~0.38", features = ["bundled"] }
-xxhash-rust = { version = "~0.8", features = ["xxh3"] }
+diesel = { workspace = true }
+diesel_migrations = { workspace = true }
 
 [dev-dependencies]
-tempfile = "~3.27"
+tempfile = { workspace = true }

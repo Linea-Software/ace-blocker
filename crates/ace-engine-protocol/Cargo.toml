@@ -5,27 +5,21 @@ edition = "2024"
 description = "Lightweight Remoc RPC contract, shared DTOs, and client bridge between ace-app and ace-engine"
 
 [dependencies]
-chrono = { version = "~0.4", default-features = false, features = ["clock", "std", "serde"] }
-eyre = "~0.6"
-nutype = { version = "~0.8", features = [
+chrono = { workspace = true }
+eyre = { workspace = true }
+nutype = { workspace = true, features = [
   "serde",
   "schemars08",
   "derive_unchecked",
 ] }
-remoc = { version = "0.20.4", default-features = false, features = [
-  "rch",
-  "rtc",
-] }
-schemars = { version = "~1.2", features = ["uuid1", "chrono04"] }
-serde = { version = "~1.0", features = ["derive"] }
-serde_json = "~1.0"
-strum = { version = "~0.28", features = ["derive"] }
-tokio = { version = "~1.54", features = ["io-util", "net", "sync", "time"] }
-uuid = { version = "~1.29", features = ["v7", "v5", "v4", "serde"] }
-
-[dependencies.xxhash-rust]
-version = "~0.8"
-features = ["xxh3"]
+remoc = { workspace = true, features = ["rch", "rtc"] }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+strum = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+uuid = { workspace = true, features = ["v7", "v4", "serde"] }
+xxhash-rust = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "~0.62", features = ["Win32_Foundation"] }
+windows = { workspace = true, features = ["Win32_Foundation"] }

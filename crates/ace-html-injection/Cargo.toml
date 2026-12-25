@@ -5,8 +5,8 @@ edition = "2024"
 description = "HTML script injection and Content-Security-Policy nonce rewriting for the ACE proxy"
 
 [dependencies]
-base64 = "~0.23"
+base64 = { workspace = true }
 dom_query = { version = "~0.28", default-features = false }
-http = "~1.5"
-rand = "~0.10"
-tracing = "~0.1"
+http = { workspace = true }
+rand = { workspace = true }
+tracing = { workspace = true }
