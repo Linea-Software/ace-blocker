@@ -3,7 +3,7 @@
 //! Main engine and per-site-pack databases keep independent migrations and
 //! repository methods. Only the identical pool/initial migration plumbing lives here.
 
-use diesel::connection::SimpleConnection;
+use diesel::connection::{Connection, SimpleConnection};
 use diesel::prelude::SqliteConnection;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness};
@@ -24,8 +24,12 @@ pub enum PoolProfile {
     /// `ON DELETE CASCADE`), uses WAL + NORMAL sync for concurrent readers and
     /// writers, and waits out transient write contention.
     MainEngine,
-    /// Live per-pack read database: waits briefly on transient contention.
+    /// Live per-pack writable database (used by tooling/staging/tests): waits
+    /// briefly on transient contention and caps page cache memory.
     SitePack,
+    /// Live per-pack read-only database: enforces `query_only = ON`, in-memory
+    /// temp tables, and bounded page cache memory on every pooled connection.
+    SitePackReadOnly,
     /// Disposable single-connection staging database for site-pack builds.
     Staging,
 }
@@ -45,8 +49,16 @@ impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for SqliteConnec
                 .map_err(diesel::r2d2::Error::QueryError)?;
             }
             PoolProfile::SitePack => {
-                conn.batch_execute("PRAGMA busy_timeout = 2000;")
-                    .map_err(diesel::r2d2::Error::QueryError)?;
+                conn.batch_execute(
+                    "PRAGMA busy_timeout = 2000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -2000;",
+                )
+                .map_err(diesel::r2d2::Error::QueryError)?;
+            }
+            PoolProfile::SitePackReadOnly => {
+                conn.batch_execute(
+                    "PRAGMA busy_timeout = 2000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -2000;",
+                )
+                .map_err(diesel::r2d2::Error::QueryError)?;
             }
             PoolProfile::Staging => {}
         }
@@ -95,6 +107,40 @@ pub fn open_pool_with_profile(
             .min_idle(Some(1))
             .idle_timeout(Some(Duration::from_secs(120)));
     }
+    let is_readonly = matches!(profile, PoolProfile::SitePackReadOnly);
+    if is_readonly {
+        if !path.is_file() {
+            return Err(DBError::DatabaseConnectionError {
+                message: format!("read-only database does not exist: {}", path.display()),
+            });
+        }
+        // Run pending migrations (if any) on a transient writable connection
+        // before opening the read-only live pool where `PRAGMA query_only = ON`
+        // is enforced on every acquired connection.
+        let mut migrate_conn =
+            SqliteConnection::establish(database_path).map_err(|error| {
+                DBError::DatabaseConnectionError {
+                    message: format!("failed to open database for migration check: {error}"),
+                }
+            })?;
+        migrate_conn
+            .batch_execute("PRAGMA busy_timeout = 2000;")
+            .map_err(|error| DBError::DatabaseConnectionError {
+                message: format!("failed to configure migration connection: {error}"),
+            })?;
+        migrate_conn
+            .run_pending_migrations(migrations)
+            .map_err(|error| DBError::MigrationError {
+                message: error.to_string(),
+            })?;
+
+        return builder
+            .build(manager)
+            .map_err(|error| DBError::DatabaseConnectionError {
+                message: format!("failed to establish connection pool: {error}"),
+            });
+    }
+
     let pool = builder
         .build(manager)
         .map_err(|error| DBError::DatabaseConnectionError {

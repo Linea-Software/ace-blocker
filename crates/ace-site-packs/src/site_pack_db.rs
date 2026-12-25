@@ -60,6 +60,20 @@ impl SitePackDB {
         Ok(SitePackDB { db_pool: pool })
     }
 
+    /// Opens an existing site-pack database for live read-only lookups.
+    /// Applies pending migrations (if any) before opening the pool with
+    /// `PRAGMA query_only = ON`, `PRAGMA temp_store = MEMORY`, and bounded
+    /// `PRAGMA cache_size = -2000`. Never creates a missing database file.
+    pub fn from_readonly(db_path: &Path) -> Result<SitePackDB, DBError> {
+        let pool = ace_db::sqlite_pool::open_pool_with_profile(
+            db_path,
+            MIGRATIONS,
+            Some(2),
+            ace_db::sqlite_pool::PoolProfile::SitePackReadOnly,
+        )?;
+        Ok(SitePackDB { db_pool: pool })
+    }
+
     /// Fast settings apply exclusively to disposable, newly created staging DBs.
     /// A one-connection pool keeps connection-scoped PRAGMAs consistent.
     pub fn from_staging(db_path: &Path) -> Result<SitePackDB, DBError> {
@@ -344,6 +358,71 @@ mod tests {
         let db = SitePackDB::from(&temp.path().join("pack.db")).unwrap();
         assert_eq!(db.db_pool.max_size(), 2);
         assert_eq!(db.db_pool.min_idle(), Some(1));
+    }
+
+    #[derive(diesel::QueryableByName)]
+    struct PragmaInt {
+        #[diesel(sql_type = diesel::sql_types::Integer)]
+        value: i32,
+    }
+
+    #[test]
+    fn readonly_site_pack_db_rejects_writes_and_bounds_cache_size() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pack.db");
+
+        // Missing file must fail without creating an empty database.
+        assert!(SitePackDB::from_readonly(&path).is_err());
+        assert!(!path.exists());
+
+        // Populate with writable `from`, then reopen read-only.
+        let writer = SitePackDB::from(&path).unwrap();
+        writer.insert_entries(&[hash_host("blocked.example")]).unwrap();
+        writer.insert_pack_meta(valid_pack_meta(1)).unwrap();
+        drop(writer);
+
+        let reader = SitePackDB::from_readonly(&path).unwrap();
+        assert!(
+            reader
+                .blocking_result(&hash_host("blocked.example"))
+                .unwrap()
+                .is_blocked()
+        );
+        assert!(
+            reader
+                .insert_entries(&[hash_host("should-fail.example")])
+                .is_err(),
+            "live read-only site-pack DB must reject writes"
+        );
+
+        let mut conn = reader.get_db_connection().unwrap();
+        let query_only: PragmaInt =
+            diesel::sql_query("SELECT query_only AS value FROM pragma_query_only")
+                .get_result(&mut conn)
+                .unwrap();
+        let cache_size: PragmaInt =
+            diesel::sql_query("SELECT cache_size AS value FROM pragma_cache_size")
+                .get_result(&mut conn)
+                .unwrap();
+        let temp_store: PragmaInt =
+            diesel::sql_query("SELECT temp_store AS value FROM pragma_temp_store")
+                .get_result(&mut conn)
+                .unwrap();
+        assert_eq!(query_only.value, 1);
+        assert_eq!(cache_size.value, -2000);
+        assert_eq!(temp_store.value, 2); // MEMORY
+    }
+
+    #[test]
+    fn readonly_site_pack_db_runs_pending_migrations_before_query_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy.db");
+        // Create an empty valid SQLite file (no migrations yet).
+        drop(SqliteConnection::establish(path.to_str().unwrap()).unwrap());
+
+        let reader = SitePackDB::from_readonly(&path).unwrap();
+        assert_eq!(reader.count_entries().unwrap(), 0);
+        assert!(reader.insert_entries(&[hash_host("denied.example")]).is_err());
     }
 
     fn test_connection() -> SqliteConnection {
