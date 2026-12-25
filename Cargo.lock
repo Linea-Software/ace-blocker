@@ -66,6 +66,7 @@ dependencies = [
  "diesel_migrations",
  "libsqlite3-sys",
  "scheduled-thread-pool",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
