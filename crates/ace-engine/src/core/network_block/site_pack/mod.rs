@@ -319,7 +319,7 @@ impl SitePack {
         let uri_hash = site_pack_db::hash_host(host);
         let mut executed = false;
         // Single moka lookup: cache successful hits and misses only, never transient DB failures.
-        let result = self.membership_cache.try_get_with(uri_hash.clone(), || {
+        let result = self.membership_cache.try_get_with(uri_hash, || {
             executed = true;
             let Some(db) = self.opened_db()? else {
                 return Ok(BlockingResult::NotBlocked);

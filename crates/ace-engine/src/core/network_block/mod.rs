@@ -373,7 +373,7 @@ impl NetworkBlock {
             Ok(blocking_result) => {
                 // Skip insertion if an invalidation raced with this lookup.
                 if self.cache_generation.load(Ordering::Acquire) == generation {
-                    self.results_cache.insert(uri_hash.clone(), blocking_result.clone());
+                    self.results_cache.insert(uri_hash, blocking_result.clone());
                     // Re-check after insert to close the TOCTOU window with invalidate_cache().
                     if self.cache_generation.load(Ordering::Acquire) != generation {
                         self.results_cache.invalidate(&uri_hash);
