@@ -1,6 +1,5 @@
 //! One-shot native browser authorization; never a local engine API.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -14,6 +13,7 @@ use tokio::{
     sync::oneshot,
     time::{timeout, Instant},
 };
+use url::Url;
 
 #[cfg(debug_assertions)]
 const SITE_ORIGIN: &str = "http://localhost:5173";
@@ -153,24 +153,32 @@ struct Exchange {
 }
 
 async fn redeem(code: String, verifier: String, port: u16) -> Result<(), String> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "Could not prepare account connection")?;
-    let response = client
-        .post(format!("{SITE_ORIGIN}/api/desktop-auth/exchange"))
-        .json(&json!({"code": code, "verifier": verifier, "port": port}))
-        .send()
-        .await
-        .map_err(|_| "Account server unavailable")?;
-    if !response.status().is_success() {
-        return Err("Authorization expired or rejected".into());
-    }
-    let exchange: Exchange = response
-        .json()
-        .await
-        .map_err(|_| "Invalid authorization response")?;
+    let exchange = tokio::task::spawn_blocking(move || -> Result<Exchange, String> {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(12)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .build(),
+            )
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let mut response = agent
+            .post(format!("{SITE_ORIGIN}/api/desktop-auth/exchange"))
+            .send_json(json!({"code": code, "verifier": verifier, "port": port}))
+            .map_err(|_| "Account server unavailable".to_string())?;
+        if !response.status().is_success() {
+            return Err("Authorization expired or rejected".into());
+        }
+        response
+            .body_mut()
+            .read_json::<Exchange>()
+            .map_err(|_| "Invalid authorization response".to_string())
+    })
+    .await
+    .map_err(|_| "Account server unavailable".to_string())??;
     if exchange.api_key.is_empty() {
         return Err("Missing authorization".into());
     }

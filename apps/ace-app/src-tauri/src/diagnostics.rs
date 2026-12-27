@@ -173,35 +173,44 @@ pub async fn diagnostics_submit(preview: String, consent: bool) -> Result<Receip
     let body = approved_body(&preview, consent)?;
     // No ambient proxy credentials, cookie store, authorization, redirects or
     // automatic retries. A timeout is ambiguous; only the user may try again.
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .no_proxy()
-        .build()
-        .map_err(|_| "submission_failed")?;
-    let mut response = client
-        .post(format!("{SITE_ORIGIN}/api/v1/diagnostics"))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| "submission_failed")?;
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|n| n > MAX_REPLY_BYTES as u64)
-    {
-        return Err("submission_failed");
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "submission_failed")? {
-        if chunk.len() > MAX_REPLY_BYTES - bytes.len() {
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, &'static str> {
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .timeout_global(Some(Duration::from_secs(10)))
+            .max_redirects(0)
+            .proxy(None)
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .build(),
+            )
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let mut response = agent
+            .post(format!("{SITE_ORIGIN}/api/v1/diagnostics"))
+            .header("content-type", "application/json")
+            .send(body.as_bytes())
+            .map_err(|_| "submission_failed")?;
+        let content_length = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        if !response.status().is_success()
+            || content_length.is_some_and(|n| n > MAX_REPLY_BYTES as u64)
+        {
             return Err("submission_failed");
         }
-        bytes.extend_from_slice(&chunk);
-    }
+        response
+            .body_mut()
+            .with_config()
+            .limit(MAX_REPLY_BYTES as u64)
+            .read_to_vec()
+            .map_err(|_| "submission_failed")
+    })
+    .await
+    .map_err(|_| "submission_failed")??;
     parse_receipt(&bytes)
 }
 

@@ -32,7 +32,8 @@ tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
 tauri-plugin-opener = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
-reqwest = { workspace = true, features = ["native-tls", "json"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+url = { workspace = true }
 tauri-plugin-fs = "2.5.2"
 tauri-plugin-log = "2.9"
 tauri-plugin-store = "2.4.5"
