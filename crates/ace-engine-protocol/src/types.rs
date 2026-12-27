@@ -1,6 +1,7 @@
-use nutype::nutype;
-use serde::{Deserialize, Serialize};
-use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::ops::{Add, AddAssign, Deref, Mul, Sub, SubAssign};
+use std::str::FromStr;
 use strum::{AsRefStr, Display, EnumString};
 
 /// IDs stored as directory names must be safe single components on Windows
@@ -48,16 +49,35 @@ pub fn is_safe_site_pack_id(value: &str) -> bool {
     )
 }
 
-#[nutype(
-    validate(predicate = is_safe_site_pack_id),
-    derive(
-        Debug, Clone, PartialEq, Eq, Hash, TryFrom, FromStr, Display,
-        Deref, AsRef, Serialize, Deserialize
-    )
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SitePackIdError;
+
+impl fmt::Display for SitePackIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid site pack ID")
+    }
+}
+
+impl std::error::Error for SitePackIdError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
 pub struct SitePackId(String);
 
 impl SitePackId {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, SitePackIdError> {
+        let value = value.into();
+        if is_safe_site_pack_id(&value) {
+            Ok(Self(value))
+        } else {
+            Err(SitePackIdError)
+        }
+    }
+
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+
     /// Generates a new UUIDv7 site-pack identifier.
     ///
     /// Canonical hyphenated UUID strings always satisfy [`is_safe_site_pack_id`].
@@ -73,20 +93,89 @@ impl SitePackId {
     }
 }
 
-#[nutype(
-    sanitize(with = |val| val.clamp(0.0, 100.0)),
-    derive(
-        Debug,
-        Display,
-        Clone,
-        Copy,
-        PartialEq,
-        PartialOrd,
-        Serialize,
-        Deserialize,
-    )
-)]
+impl TryFrom<String> for SitePackId {
+    type Error = SitePackIdError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl TryFrom<&str> for SitePackId {
+    type Error = SitePackIdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl FromStr for SitePackId {
+    type Err = SitePackIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_new(s)
+    }
+}
+
+impl fmt::Display for SitePackId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Deref for SitePackId {
+    type Target = String;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SitePackId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for SitePackId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
 pub struct Percentage(f64);
+
+impl Percentage {
+    pub fn new(value: f64) -> Self {
+        Self(value.clamp(0.0, 100.0))
+    }
+
+    pub const fn into_inner(self) -> f64 {
+        self.0
+    }
+}
+
+impl fmt::Display for Percentage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl<'de> Deserialize<'de> for Percentage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = f64::deserialize(deserializer)?;
+        Ok(Self::new(raw))
+    }
+}
 
 impl Add for Percentage {
     type Output = Self;

@@ -1,22 +1,40 @@
 use chrono::{DateTime, Local};
-use nutype::nutype;
+use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-#[nutype(derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    From,
-    Into,
-    Display,
-    Serialize,
-    Deserialize
-))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct UnlockChallengeId(Uuid);
+
+impl UnlockChallengeId {
+    pub const fn new(value: Uuid) -> Self {
+        Self(value)
+    }
+
+    pub const fn into_inner(self) -> Uuid {
+        self.0
+    }
+}
+
+impl From<Uuid> for UnlockChallengeId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl From<UnlockChallengeId> for Uuid {
+    fn from(value: UnlockChallengeId) -> Self {
+        value.0
+    }
+}
+
+impl fmt::Display for UnlockChallengeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
 
 /// A five-minute, in-memory soft-unlock challenge. Only the monotonic
 /// elapsed duration authorizes redemption; local wall-clock changes have

@@ -1,5 +1,103 @@
-use nutype::nutype;
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
+use std::fmt;
+use std::ops::Deref;
+use std::str::FromStr;
+
+macro_rules! validated_string_newtype {
+    (
+        $name:ident,
+        $err:ident,
+        $err_msg:literal,
+        sanitize = |$s:ident| $sanitize:expr,
+        validate = $validate:expr
+    ) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $err;
+
+        impl fmt::Display for $err {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str($err_msg)
+            }
+        }
+
+        impl std::error::Error for $err {}
+
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn try_new(value: impl Into<String>) -> Result<Self, $err> {
+                let $s: String = value.into();
+                let sanitized: String = $sanitize;
+                if ($validate)(&sanitized) {
+                    Ok(Self(sanitized))
+                } else {
+                    Err($err)
+                }
+            }
+
+            pub fn into_inner(self) -> String {
+                self.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = $err;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                Self::try_new(value)
+            }
+        }
+
+        impl TryFrom<&str> for $name {
+            type Error = $err;
+
+            fn try_from(value: &str) -> Result<Self, Self::Error> {
+                Self::try_new(value)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = $err;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Self::try_new(s)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl Deref for $name {
+            type Target = String;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                let raw = String::deserialize(deserializer)?;
+                Self::try_new(raw).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
 
 /// IDs stored as directory names must be safe single components on Windows
 /// and Unix; canonical catalog IDs (e.g. pack-adult-free) need not be UUIDs.
@@ -46,36 +144,21 @@ pub(crate) fn is_safe_site_pack_id(value: &str) -> bool {
     )
 }
 
-#[nutype(
-    validate(predicate = is_safe_site_pack_id),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        Hash,
-        PartialOrd,
-        Ord,
-        TryFrom,
-        FromStr,
-        Display,
-        Deref,
-        AsRef,
-        Serialize,
-        Deserialize
-    )
-)]
-pub struct RemoteSitePackId(String);
+validated_string_newtype!(
+    RemoteSitePackId,
+    RemoteSitePackIdError,
+    "invalid remote site pack ID",
+    sanitize = |s| s,
+    validate = is_safe_site_pack_id
+);
 
-#[nutype(
-    sanitize(trim, lowercase),
-    validate(predicate = is_sha256_hex),
-    derive(
-        Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, TryFrom, FromStr, Display, Deref,
-        AsRef, Serialize, Deserialize
-    )
-)]
-pub struct Sha256Digest(String);
+validated_string_newtype!(
+    Sha256Digest,
+    Sha256DigestError,
+    "invalid SHA-256 digest",
+    sanitize = |s| s.trim().to_lowercase(),
+    validate = is_sha256_hex
+);
 
 impl Sha256Digest {
     pub fn from_bytes(bytes: &[u8]) -> Self {
@@ -99,27 +182,13 @@ fn is_site_pack_version(value: &str) -> bool {
             .all(|part| !part.is_empty() && part.parse::<u64>().is_ok())
 }
 
-#[nutype(
-    sanitize(trim),
-    validate(predicate = is_site_pack_version),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        Hash,
-        PartialOrd,
-        Ord,
-        TryFrom,
-        FromStr,
-        Display,
-        Deref,
-        AsRef,
-        Serialize,
-        Deserialize
-    )
-)]
-pub struct SitePackVersion(String);
+validated_string_newtype!(
+    SitePackVersion,
+    SitePackVersionError,
+    "invalid site pack version",
+    sanitize = |s| s.trim().to_owned(),
+    validate = is_site_pack_version
+);
 
 impl SitePackVersion {
     /// All values have exactly three validated decimal components.
@@ -138,54 +207,127 @@ impl SitePackVersion {
     }
 }
 
-#[nutype(
-    sanitize(trim),
-    validate(not_empty),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        Hash,
-        PartialOrd,
-        Ord,
-        TryFrom,
-        FromStr,
-        Display,
-        Deref,
-        AsRef,
-        Serialize,
-        Deserialize
-    )
-)]
-pub struct PackDbFormatVersion(String);
+validated_string_newtype!(
+    PackDbFormatVersion,
+    PackDbFormatVersionError,
+    "pack DB format version cannot be empty",
+    sanitize = |s| s.trim().to_owned(),
+    validate = |s: &str| !s.is_empty()
+);
 
-#[nutype(
-    validate(greater_or_equal = 1),
-    derive(
-        Debug,
-        Clone,
-        Copy,
-        PartialEq,
-        Eq,
-        Hash,
-        PartialOrd,
-        Ord,
-        TryFrom,
-        Display,
-        Serialize,
-        Deserialize
-    )
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleSchemaVersionError;
+
+impl fmt::Display for BundleSchemaVersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("bundle schema version must be >= 1")
+    }
+}
+
+impl std::error::Error for BundleSchemaVersionError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
 pub struct BundleSchemaVersion(u32);
+
+impl BundleSchemaVersion {
+    pub fn try_new(value: u32) -> Result<Self, BundleSchemaVersionError> {
+        if value >= 1 {
+            Ok(Self(value))
+        } else {
+            Err(BundleSchemaVersionError)
+        }
+    }
+
+    pub const fn into_inner(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for BundleSchemaVersion {
+    type Error = BundleSchemaVersionError;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl fmt::Display for BundleSchemaVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl<'de> Deserialize<'de> for BundleSchemaVersion {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = u32::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKeyError;
+
+impl fmt::Display for ApiKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("API key cannot be empty")
+    }
+}
+
+impl std::error::Error for ApiKeyError {}
 
 /// API keys intentionally do not implement `Debug` or `Display`, which makes
 /// accidental secret exposure through routine logging/formatting harder.
-#[nutype(
-    validate(not_empty),
-    derive(Clone, PartialEq, Eq, Hash, TryFrom, FromStr, AsRef)
-)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ApiKey(String);
+
+impl ApiKey {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, ApiKeyError> {
+        let value = value.into();
+        if value.is_empty() {
+            Err(ApiKeyError)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl TryFrom<String> for ApiKey {
+    type Error = ApiKeyError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl TryFrom<&str> for ApiKey {
+    type Error = ApiKeyError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl FromStr for ApiKey {
+    type Err = ApiKeyError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_new(s)
+    }
+}
+
+impl AsRef<str> for ApiKey {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
 
 #[cfg(test)]
 mod tests {

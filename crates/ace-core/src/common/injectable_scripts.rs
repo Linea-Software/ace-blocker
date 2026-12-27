@@ -1,9 +1,11 @@
-use nutype::nutype;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
+use std::ops::Deref;
 use std::path::Path;
+use std::str::FromStr;
 
 #[derive(Debug, Default, Clone)]
 pub struct InjectableScriptTree {
@@ -24,25 +26,89 @@ struct SiteNode {
     children: HashMap<String, SiteNode>,
 }
 
-#[nutype(
-    sanitize(trim),
-    validate(not_empty),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        Hash,
-        Serialize,
-        Deserialize,
-        TryFrom,
-        FromStr,
-        Display,
-        Deref,
-        AsRef
-    )
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptIdError;
+
+impl fmt::Display for ScriptIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("script ID cannot be empty")
+    }
+}
+
+impl std::error::Error for ScriptIdError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
 pub struct ScriptId(String);
+
+impl ScriptId {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, ScriptIdError> {
+        let trimmed = value.into().trim().to_owned();
+        if trimmed.is_empty() {
+            Err(ScriptIdError)
+        } else {
+            Ok(Self(trimmed))
+        }
+    }
+
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl TryFrom<String> for ScriptId {
+    type Error = ScriptIdError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl TryFrom<&str> for ScriptId {
+    type Error = ScriptIdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl FromStr for ScriptId {
+    type Err = ScriptIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_new(s)
+    }
+}
+
+impl fmt::Display for ScriptId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Deref for ScriptId {
+    type Target = String;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ScriptId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ScriptId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ScriptEntry {

@@ -1,6 +1,5 @@
 use std::fmt::{self, Write as _};
 
-use nutype::nutype;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 struct Xxh3Writer(Xxh3);
@@ -12,8 +11,30 @@ impl fmt::Write for Xxh3Writer {
     }
 }
 
-#[nutype(derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display, AsRef))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UriHash(u64);
+
+impl UriHash {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn into_inner(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for UriHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl AsRef<u64> for UriHash {
+    fn as_ref(&self) -> &u64 {
+        &self.0
+    }
+}
 
 impl UriHash {
     pub fn from_uri(uri: &http::uri::Uri) -> UriHash {

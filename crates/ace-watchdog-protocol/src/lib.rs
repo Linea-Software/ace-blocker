@@ -4,42 +4,57 @@
 //! secrets, URLs, domains, user activity, and certificate material do not
 //! belong here.
 
-use nutype::nutype;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Uniquely identifies one engine process lifetime, not an installation.
-#[nutype(derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    From,
-    Into,
-    Display,
-    Serialize,
-    Deserialize
-))]
-pub struct EngineInstanceId(Uuid);
+macro_rules! uuid_newtype {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident;) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        $vis struct $name(Uuid);
 
-/// Per-ping challenge echoed by the engine to bind each pong to its ping.
-#[nutype(derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    From,
-    Into,
-    Display,
-    Serialize,
-    Deserialize
-))]
-pub struct WatchdogNonce(Uuid);
+        impl $name {
+            pub const fn new(value: Uuid) -> Self {
+                Self(value)
+            }
+
+            pub const fn into_inner(self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl From<Uuid> for $name {
+            fn from(value: Uuid) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<$name> for Uuid {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+    };
+}
+
+uuid_newtype! {
+    /// Uniquely identifies one engine process lifetime, not an installation.
+    pub struct EngineInstanceId;
+}
+
+uuid_newtype! {
+    /// Per-ping challenge echoed by the engine to bind each pong to its ping.
+    pub struct WatchdogNonce;
+}
 
 pub const ENGINE_SERVICE_NAME: &str = "AceEngine";
 pub const WATCHDOG_SERVICE_NAME: &str = "AceEngineWatchdog";

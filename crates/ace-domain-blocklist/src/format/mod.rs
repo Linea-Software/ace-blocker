@@ -6,15 +6,38 @@ pub use adblock::AdblockFormat;
 pub use hosts::HostsListStandardFormat;
 pub use wildcard::WildcardDomainsFormat;
 
-use nutype::nutype;
+use std::fmt;
 use std::net::IpAddr;
 use thiserror::Error;
 
-#[nutype(
-    validate(predicate = is_valid_domain),
-    derive(Debug, PartialEq)
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainNameError;
+
+impl fmt::Display for DomainNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid domain name")
+    }
+}
+
+impl std::error::Error for DomainNameError {}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct DomainName(String);
+
+impl DomainName {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, DomainNameError> {
+        let value = value.into();
+        if is_valid_domain(&value) {
+            Ok(Self(value))
+        } else {
+            Err(DomainNameError)
+        }
+    }
+
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
 
 /// Validates a domain name as found in blocklists.
 ///

@@ -7,10 +7,6 @@ description = "Lightweight Remoc RPC contract, shared DTOs, and client bridge be
 [dependencies]
 chrono = { workspace = true }
 eyre = { workspace = true }
-nutype = { workspace = true, features = [
-  "serde",
-  "derive_unchecked",
-] }
 remoc = { workspace = true, features = ["rch", "rtc"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
