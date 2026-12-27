@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-use crate::db::EngineDB;
+use ace_db::EngineDB;
 
 const BATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
-pub(super) struct BlockedAttemptRecorder {
+pub struct BlockedAttemptRecorder {
     pending: AtomicU64,
     notification: Notify,
 }

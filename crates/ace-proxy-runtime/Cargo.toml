@@ -1,0 +1,33 @@
+[package]
+name = "ace-proxy-runtime"
+version = "0.1.0"
+edition = "2024"
+description = "MITM proxy runtime, TUN redirect wiring, HTML/CSP resistance injection, and CA certificate management for ACE"
+
+[features]
+default = ["bundled-sqlite"]
+bundled-sqlite = ["ace-db/bundled-sqlite"]
+
+[dependencies]
+ace-core = { path = "../ace-core" }
+ace-db = { path = "../ace-db", default-features = false }
+ace-html-injection = { path = "../ace-html-injection" }
+ace-tun = { path = "../ace-tun" }
+async-compression = { version = "~0.4", features = [
+  "tokio",
+  "gzip",
+  "brotli",
+  "deflate",
+  "zstd",
+] }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+eyre = { workspace = true }
+http = { workspace = true }
+mitm-proxy = { path = "../mitm-proxy", features = ["http3"] }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }

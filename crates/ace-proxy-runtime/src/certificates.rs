@@ -7,29 +7,31 @@ use eyre::{Context, Result};
 use tracing::debug;
 use tracing::{info, warn};
 
-use crate::settings::Settings;
-
 // ---------------------------------------------------------------------------
 // Certificate management (used by startup and the install-cert binary)
 // ---------------------------------------------------------------------------
 
 /// Ensure both Ace TLS certificates exist and are trusted before networking starts.
-pub fn prepare_certificates() -> Result<()> {
-    install_certificate().wrap_err("preparing MITM root certificate")?;
+pub fn prepare_certificates<F>(cert_dir: &Path, secure_cert_dir: F) -> Result<()>
+where
+    F: FnOnce(&Path) -> Result<()>,
+{
+    install_certificate(cert_dir, secure_cert_dir).wrap_err("preparing MITM root certificate")?;
     Ok(())
 }
 
 /// Generate a root CA and install it into the system trust store.
 ///
 /// Uses mitm-proxy's `CertAuthority` to generate and manage the root CA.
-pub fn install_certificate() -> Result<()> {
-    let cert_dir = Settings::get_cert_dir();
+pub fn install_certificate<F>(cert_dir: &Path, secure_cert_dir: F) -> Result<()>
+where
+    F: FnOnce(&Path) -> Result<()>,
+{
     if !cert_dir.exists() {
-        std::fs::create_dir_all(&cert_dir)?;
+        std::fs::create_dir_all(cert_dir)?;
     }
 
-    #[cfg(target_os = "windows")]
-    crate::platform::secure_certificate_directory(&cert_dir)?;
+    secure_cert_dir(cert_dir)?;
 
     let cert_path = cert_dir.join("mitm_ca.pem");
     let key_path = cert_dir.join("mitm_ca.key");
@@ -97,7 +99,7 @@ pub(super) fn write_public_policy_file(path: &Path, contents: &[u8], mode: u32) 
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn publish_firefox_certificate(policy_path: &Path, cert_path: &Path) -> Result<bool> {
+pub fn publish_firefox_certificate(policy_path: &Path, cert_path: &Path) -> Result<bool> {
     let parent = policy_path
         .parent()
         .ok_or_else(|| eyre::eyre!("Firefox policy path has no parent directory"))?;
@@ -111,7 +113,7 @@ pub(super) fn publish_firefox_certificate(policy_path: &Path, cert_path: &Path) 
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn ensure_firefox_certificate_policy(policy_path: &Path, cert_path: &Path) -> Result<bool> {
+pub fn ensure_firefox_certificate_policy(policy_path: &Path, cert_path: &Path) -> Result<bool> {
     if !cert_path.is_absolute() {
         return Err(eyre::eyre!(
             "Firefox certificate policy requires an absolute path: {}",

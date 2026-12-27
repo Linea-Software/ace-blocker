@@ -84,12 +84,11 @@ dependencies = [
  "ace-db",
  "ace-domain-blocklist",
  "ace-engine-protocol",
- "ace-html-injection",
+ "ace-proxy-runtime",
  "ace-server-api",
  "ace-site-pack-importer",
  "ace-site-packs",
  "ace-trusted-time",
- "ace-tun",
  "ace-update-security",
  "ace-watchdog-protocol",
  "async-compression",
@@ -166,6 +165,28 @@ dependencies = [
  "http",
  "rand",
  "tracing",
+]
+
+[[package]]
+name = "ace-proxy-runtime"
+version = "0.1.0"
+dependencies = [
+ "ace-core",
+ "ace-db",
+ "ace-html-injection",
+ "ace-tun",
+ "async-compression",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "eyre",
+ "http",
+ "mitm-proxy",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]

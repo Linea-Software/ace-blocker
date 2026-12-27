@@ -10,6 +10,7 @@ bundled-sqlite = [
   "ace-db/bundled-sqlite",
   "ace-site-packs/bundled-sqlite",
   "ace-site-pack-importer/bundled-sqlite",
+  "ace-proxy-runtime/bundled-sqlite",
 ]
 # Opt-in local development build. Never enable in production releases.
 no-license = []
@@ -55,21 +56,14 @@ ace-core = { path = "../ace-core" }
 ace-db = { path = "../ace-db", default-features = false }
 ace-site-packs = { path = "../ace-site-packs", default-features = false }
 ace-site-pack-importer = { path = "../ace-site-pack-importer", default-features = false }
+ace-proxy-runtime = { path = "../ace-proxy-runtime", default-features = false }
 ace-engine-protocol = { path = "../ace-engine-protocol" }
 ace-trusted-time = { path = "../ace-trusted-time" }
-ace-html-injection = { path = "../ace-html-injection" }
 ace-server-api = { path = "../ace-server-api" }
 ace-watchdog-protocol = { path = "../ace-watchdog-protocol" }
 ace-update-security = { path = "../ace-update-security" }
 semver = { workspace = true }
 ace-domain-blocklist = { path = "../ace-domain-blocklist" }
-async-compression = { version = "~0.4", features = [
-  "tokio",
-  "gzip",
-  "brotli",
-  "deflate",
-  "zstd",
-] }
 async-stream = "~0.3"
 base64 = { workspace = true }
 bytes = { workspace = true }
@@ -92,8 +86,6 @@ regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
-mitm-proxy = { path = "../mitm-proxy", features = ["http3"] }
-ace-tun = { path = "../ace-tun" }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -127,6 +119,14 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 # Local HTTP fixtures still verify legitimate content downloads and proxy behavior.
+async-compression = { version = "~0.4", features = [
+  "tokio",
+  "gzip",
+  "brotli",
+  "deflate",
+  "zstd",
+] }
+mitm-proxy = { path = "../mitm-proxy", features = ["http3"] }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
 rcgen = { workspace = true }

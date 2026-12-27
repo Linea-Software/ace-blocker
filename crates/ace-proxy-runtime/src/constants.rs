@@ -103,7 +103,7 @@ pub const LOCAL_PROXY_PROCESSES: &[&str] = &["tor.exe", "torservice.exe", "obfs4
 pub const BROWSER_HTTPS_PROXY_RELAY_TCP_PORTS: &str = "4443";
 
 /// The exact guard installed by AceProxy, exposed locally for policy tests.
-pub(super) fn browser_https_proxy_relay_guard(protected_browsers: &str) -> ace_tun::Rule {
+pub fn browser_https_proxy_relay_guard(protected_browsers: &str) -> ace_tun::Rule {
     ace_tun::Rule::new(protected_browsers)
         .ports(BROWSER_HTTPS_PROXY_RELAY_TCP_PORTS)
         .protocol(ace_tun::RuleProtocol::Tcp)
