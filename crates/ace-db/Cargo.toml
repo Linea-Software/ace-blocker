@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Diesel/SQLite engine database, pool configuration, migrations, and repositories for ACE"
 
+[features]
+default = ["bundled-sqlite"]
+bundled-sqlite = ["libsqlite3-sys/bundled"]
+
 [dependencies]
 ace-core = { path = "../ace-core" }
 ace-engine-protocol = { path = "../ace-engine-protocol" }

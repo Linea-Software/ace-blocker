@@ -4,9 +4,13 @@ version = "0.1.0"
 edition = "2024"
 description = "Per-pack SQLite database storage, migrations, and XXH3-64 lookup engine for ACE site packs"
 
+[features]
+default = ["bundled-sqlite"]
+bundled-sqlite = ["ace-db/bundled-sqlite"]
+
 [dependencies]
 ace-core = { path = "../ace-core" }
-ace-db = { path = "../ace-db" }
+ace-db = { path = "../ace-db", default-features = false }
 diesel = { workspace = true }
 diesel_migrations = { workspace = true }
 

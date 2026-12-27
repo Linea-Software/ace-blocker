@@ -5,7 +5,8 @@ edition = "2024"
 default-run = "ace-engine"
 
 [features]
-default = []
+default = ["bundled-sqlite"]
+bundled-sqlite = ["ace-db/bundled-sqlite", "ace-site-packs/bundled-sqlite"]
 # Opt-in local development build. Never enable in production releases.
 no-license = []
 # Developer-only tool binaries (not shipped): build/lint them with
@@ -47,8 +48,8 @@ required-features = ["dev-tools"]
 
 [dependencies]
 ace-core = { path = "../ace-core" }
-ace-db = { path = "../ace-db" }
-ace-site-packs = { path = "../ace-site-packs" }
+ace-db = { path = "../ace-db", default-features = false }
+ace-site-packs = { path = "../ace-site-packs", default-features = false }
 ace-engine-protocol = { path = "../ace-engine-protocol" }
 ace-trusted-time = { path = "../ace-trusted-time" }
 ace-html-injection = { path = "../ace-html-injection" }
