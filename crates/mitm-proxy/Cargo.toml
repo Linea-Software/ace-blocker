@@ -38,6 +38,7 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "http2", "server"] }
 hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
+moka = { workspace = true }
 quinn = { version = "0.11.12", optional = true, default-features = false, features = [
   "log",
   "platform-verifier",

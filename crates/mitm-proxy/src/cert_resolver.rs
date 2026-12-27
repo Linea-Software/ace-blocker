@@ -6,119 +6,33 @@
 //! signed by the proxy CA. The same resolver instance is shared by the TCP
 //! (HTTP/1.x + h2) and QUIC (HTTP/3) listeners.
 
-use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
+use moka::sync::Cache;
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use time::{Duration, OffsetDateTime};
 use tracing::{debug, warn};
 
 use crate::ca::CertAuthority;
 use crate::util::normalize_host_cow;
 
-type InFlightEntry = Arc<(Mutex<Option<Option<Arc<CertifiedKey>>>>, Condvar)>;
-
 /// Generates leaf certificates on demand and caches them by host.
 #[derive(Debug)]
 pub struct DynamicCertResolver {
     ca: Arc<CertAuthority>,
-    cache: Mutex<CertificateCache>,
-    in_flight: Mutex<HashMap<String, InFlightEntry>>,
+    cache: Cache<String, Arc<CertifiedKey>>,
     #[cfg(test)]
     issue_count: AtomicUsize,
 }
 
-const MAX_CACHED_LEAF_CERTIFICATES: usize = 512;
+const MAX_CACHED_LEAF_CERTIFICATES: u64 = 512;
 // Re-mint cached leaf certificates well before their 365-day expiry so
 // long-running desktop services never serve expired certificates.
-const MAX_CACHED_LEAF_AGE: Duration = Duration::days(300);
-
-#[derive(Debug, Clone)]
-struct CachedLeaf {
-    key: Arc<CertifiedKey>,
-    issued_at: OffsetDateTime,
-}
-
-impl CachedLeaf {
-    fn is_fresh(&self, now: OffsetDateTime) -> bool {
-        now - self.issued_at < MAX_CACHED_LEAF_AGE
-    }
-}
-
-#[derive(Debug, Default)]
-struct CertificateCache {
-    entries: HashMap<String, CachedLeaf>,
-    lru_order: VecDeque<String>,
-}
-
-impl CertificateCache {
-    fn touch(&mut self, host: &str) {
-        if self.lru_order.back().map(String::as_str) == Some(host) {
-            return;
-        }
-        if let Some(pos) = self.lru_order.iter().position(|item| item == host) {
-            self.lru_order.remove(pos);
-        }
-        self.lru_order.push_back(host.to_owned());
-    }
-
-    fn get_fresh(&mut self, host: &str, now: OffsetDateTime) -> Option<Arc<CertifiedKey>> {
-        let key = self
-            .entries
-            .get(host)
-            .filter(|leaf| leaf.is_fresh(now))
-            .map(|leaf| leaf.key.clone())?;
-        self.touch(host);
-        Some(key)
-    }
-
-    fn insert(&mut self, host: String, key: Arc<CertifiedKey>, issued_at: OffsetDateTime) {
-        let leaf = CachedLeaf { key, issued_at };
-        if let Some(existing) = self.entries.get_mut(&host) {
-            *existing = leaf;
-            self.touch(&host);
-            return;
-        }
-        if self.entries.len() >= MAX_CACHED_LEAF_CERTIFICATES
-            && let Some(oldest) = self.lru_order.pop_front()
-        {
-            self.entries.remove(&oldest);
-        }
-        self.lru_order.push_back(host.clone());
-        self.entries.insert(host, leaf);
-    }
-}
-
-struct InFlightGuard<'a> {
-    map: &'a Mutex<HashMap<String, InFlightEntry>>,
-    host: String,
-    entry: InFlightEntry,
-    result: Option<Option<Arc<CertifiedKey>>>,
-}
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        let value = self.result.take().unwrap_or(None);
-        {
-            let mut slot = self
-                .entry
-                .0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *slot = Some(value);
-            self.entry.1.notify_all();
-        }
-        let mut map = self
-            .map
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.remove(&self.host);
-    }
-}
+const MAX_CACHED_LEAF_AGE: Duration = Duration::from_secs(300 * 24 * 60 * 60);
 
 // `CertAuthority` holds an rcgen `Issuer`, which is not `Debug`; provide a
 // minimal manual impl so the resolver can derive/participate in `Debug`.
@@ -130,125 +44,68 @@ impl std::fmt::Debug for CertAuthority {
 
 impl DynamicCertResolver {
     pub fn new(ca: Arc<CertAuthority>) -> Self {
+        Self::with_ttl(ca, MAX_CACHED_LEAF_AGE)
+    }
+
+    fn with_ttl(ca: Arc<CertAuthority>, ttl: Duration) -> Self {
         Self {
             ca,
-            cache: Mutex::new(CertificateCache::default()),
-            in_flight: Mutex::new(HashMap::new()),
+            cache: Cache::builder()
+                .max_capacity(MAX_CACHED_LEAF_CERTIFICATES)
+                .time_to_live(ttl)
+                .build(),
             #[cfg(test)]
             issue_count: AtomicUsize::new(0),
         }
     }
 
     /// Get a cached certified key for `host`, or mint and cache a new one with
-    /// per-host singleflight deduplication.
+    /// per-host singleflight deduplication provided by `moka`.
     pub(crate) fn certified_key(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         let normalized = normalize_host_cow(host);
-        let now = OffsetDateTime::now_utc();
-        if let Some(existing) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_fresh(normalized.as_ref(), now)
-        {
+        if let Some(existing) = self.cache.get(normalized.as_ref()) {
             return Some(existing);
         }
 
         let host_key = normalized.into_owned();
-        let leader_entry = {
-            let mut in_flight = self
-                .in_flight
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(existing_flight) = in_flight.get(&host_key) {
-                let waiter = existing_flight.clone();
-                drop(in_flight);
-                let mut slot = waiter
-                    .0
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                while slot.is_none() {
-                    slot = waiter
-                        .1
-                        .wait(slot)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.cache.optionally_get_with(host_key.clone(), || {
+            #[cfg(test)]
+            self.issue_count.fetch_add(1, Ordering::SeqCst);
+
+            let (chain, key_der) = match self.ca.issue_leaf(&host_key) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    warn!("failed to issue leaf for {host_key}: {error:#}");
+                    return None;
                 }
-                return slot.clone().flatten();
-            }
-            let entry: InFlightEntry = Arc::new((Mutex::new(None), Condvar::new()));
-            in_flight.insert(host_key.clone(), entry.clone());
-            entry
-        };
+            };
 
-        let mut guard = InFlightGuard {
-            map: &self.in_flight,
-            host: host_key.clone(),
-            entry: leader_entry,
-            result: None,
-        };
+            let signing_key = match any_supported_type(&key_der) {
+                Ok(k) => k,
+                Err(error) => {
+                    warn!("unsupported leaf key type for {host_key}: {error}");
+                    return None;
+                }
+            };
 
-        // Re-check cache in case another leader finished just before we registered.
-        if let Some(existing) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_fresh(&host_key, now)
-        {
-            guard.result = Some(Some(existing.clone()));
-            return Some(existing);
-        }
-
-        #[cfg(test)]
-        self.issue_count.fetch_add(1, Ordering::SeqCst);
-
-        let (chain, key_der) = match self.ca.issue_leaf(&host_key) {
-            Ok(pair) => pair,
-            Err(error) => {
-                warn!("failed to issue leaf for {host_key}: {error:#}");
-                guard.result = Some(None);
-                return None;
-            }
-        };
-
-        let signing_key = match any_supported_type(&key_der) {
-            Ok(k) => k,
-            Err(error) => {
-                warn!("unsupported leaf key type for {host_key}: {error}");
-                guard.result = Some(None);
-                return None;
-            }
-        };
-
-        let certified = Arc::new(CertifiedKey::new(chain, signing_key));
-        debug!("issued leaf certificate for {host_key}");
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.insert(host_key, certified.clone(), now);
-        drop(cache);
-        guard.result = Some(Some(certified.clone()));
-        Some(certified)
+            let certified = Arc::new(CertifiedKey::new(chain, signing_key));
+            debug!("issued leaf certificate for {host_key}");
+            Some(certified)
+        })
     }
 
     /// Expose the cache size for testing.
     #[cfg(test)]
     pub(crate) fn cache_len(&self) -> usize {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entries
-            .len()
+        self.cache.run_pending_tasks();
+        self.cache.entry_count() as usize
     }
 
     /// Whether a leaf certificate is cached for `host`. Test-only: used to
     /// assert that tunneled (non-intercepted) hosts never get a cert minted.
     #[cfg(test)]
     pub(crate) fn has_cached_key(&self, host: &str) -> bool {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entries
-            .contains_key(normalize_host_cow(host).as_ref())
+        self.cache.contains_key(normalize_host_cow(host).as_ref())
     }
 }
 
@@ -376,39 +233,15 @@ mod tests {
         );
     }
     #[test]
-    fn leaf_certificate_cache_evicts_oldest_entries() {
+    fn leaf_certificate_cache_stays_bounded() {
         let resolver = DynamicCertResolver::new(make_ca());
         let key = resolver.certified_key("first.example").unwrap();
-        let now = OffsetDateTime::now_utc();
-        let mut cache = resolver.cache.lock().unwrap();
-        for n in 0..MAX_CACHED_LEAF_CERTIFICATES {
-            cache.insert(format!("host-{n}.example"), key.clone(), now);
+        for n in 0..(MAX_CACHED_LEAF_CERTIFICATES * 2) {
+            resolver
+                .cache
+                .insert(format!("host-{n}.example"), key.clone());
         }
-        assert_eq!(cache.entries.len(), MAX_CACHED_LEAF_CERTIFICATES);
-        assert!(!cache.entries.contains_key("first.example"));
-        assert!(cache.entries.contains_key("host-0.example"));
-    }
-
-    #[test]
-    fn leaf_certificate_cache_refreshes_lru_on_hit_and_overwrite() {
-        let resolver = DynamicCertResolver::new(make_ca());
-        let key = resolver.certified_key("first.example").unwrap();
-        let now = OffsetDateTime::now_utc();
-        let mut cache = resolver.cache.lock().unwrap();
-        for n in 0..(MAX_CACHED_LEAF_CERTIFICATES - 1) {
-            cache.insert(format!("host-{n}.example"), key.clone(), now);
-        }
-        // Hit refreshes first.example to MRU so host-0.example is evicted instead.
-        assert!(cache.get_fresh("first.example", now).is_some());
-        cache.insert("new-1.example".to_string(), key.clone(), now);
-        assert!(cache.entries.contains_key("first.example"));
-        assert!(!cache.entries.contains_key("host-0.example"));
-
-        // Overwrite refreshes host-1.example to MRU so host-2.example is evicted instead.
-        cache.insert("host-1.example".to_string(), key.clone(), now);
-        cache.insert("new-2.example".to_string(), key, now);
-        assert!(cache.entries.contains_key("host-1.example"));
-        assert!(!cache.entries.contains_key("host-2.example"));
+        assert_eq!(resolver.cache_len(), MAX_CACHED_LEAF_CERTIFICATES as usize);
     }
 
     #[test]
@@ -448,16 +281,9 @@ mod tests {
 
     #[test]
     fn resolve_refreshes_expired_cached_leaf() {
-        let resolver = DynamicCertResolver::new(make_ca());
+        let resolver = DynamicCertResolver::with_ttl(make_ca(), Duration::from_millis(20));
         let stale = resolver.certified_key("aging.example").unwrap();
-        {
-            let mut cache = resolver.cache.lock().unwrap();
-            cache.insert(
-                "aging.example".to_string(),
-                stale.clone(),
-                OffsetDateTime::now_utc() - MAX_CACHED_LEAF_AGE - Duration::days(1),
-            );
-        }
+        std::thread::sleep(Duration::from_millis(40));
         let refreshed = resolver.certified_key("aging.example").unwrap();
         assert!(!Arc::ptr_eq(&stale, &refreshed));
     }

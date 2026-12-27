@@ -6,7 +6,7 @@
 //! protocol stream.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
@@ -23,6 +23,7 @@ use http::{Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, combinators::UnsyncBoxBody};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use moka::sync::Cache;
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
@@ -66,16 +67,6 @@ enum AlpnMode {
 struct OriginKey {
     host: String,
     port: u16,
-}
-
-impl OriginKey {
-    #[cfg(test)]
-    fn new(host: &str, port: u16) -> Self {
-        Self {
-            host: crate::util::normalize_host(host),
-            port,
-        }
-    }
 }
 
 trait OriginKeyLike {
@@ -315,92 +306,27 @@ impl OriginSlot {
     }
 }
 
-struct BoundedSlotCache<V> {
-    slots: HashMap<OriginKey, Arc<V>>,
-    lru_order: VecDeque<OriginKey>,
-    capacity: usize,
-}
-
-impl<V> BoundedSlotCache<V> {
-    fn new(capacity: usize) -> Self {
-        Self {
-            slots: HashMap::new(),
-            lru_order: VecDeque::new(),
-            capacity,
-        }
+fn get_or_insert_origin<V: Send + Sync + 'static>(
+    cache: &Cache<OriginKey, Arc<V>>,
+    host: &str,
+    port: u16,
+    create: impl FnOnce() -> V,
+) -> Arc<V> {
+    let normalized = normalize_host_cow(host);
+    let lookup = BorrowedOriginKey {
+        host: normalized.as_ref(),
+        port,
+    };
+    if let Some(existing) = cache.get(&lookup as &dyn OriginKeyLike) {
+        return existing;
     }
-
-    fn touch_borrowed(&mut self, host: &str, port: u16) {
-        if self
-            .lru_order
-            .back()
-            .is_some_and(|key| key.host == host && key.port == port)
-        {
-            return;
-        }
-        if let Some(pos) = self
-            .lru_order
-            .iter()
-            .position(|key| key.host == host && key.port == port)
-            && let Some(key) = self.lru_order.remove(pos)
-        {
-            self.lru_order.push_back(key);
-        }
-    }
-
-    fn get_or_insert_by_host(
-        &mut self,
-        host: &str,
-        port: u16,
-        create: impl FnOnce() -> V,
-    ) -> Arc<V> {
-        let normalized = normalize_host_cow(host);
-        let lookup = BorrowedOriginKey {
-            host: normalized.as_ref(),
+    cache.get_with(
+        OriginKey {
+            host: normalized.into_owned(),
             port,
-        };
-        if let Some(existing) = self.slots.get(&lookup as &dyn OriginKeyLike) {
-            let slot = existing.clone();
-            self.touch_borrowed(normalized.as_ref(), port);
-            return slot;
-        }
-        self.insert_new(
-            OriginKey {
-                host: normalized.into_owned(),
-                port,
-            },
-            create,
-        )
-    }
-
-    #[cfg(test)]
-    fn get_or_insert_with(&mut self, key: OriginKey, create: impl FnOnce() -> V) -> Arc<V> {
-        if let Some(existing) = self.slots.get(&key) {
-            let slot = existing.clone();
-            self.touch_borrowed(&key.host, key.port);
-            return slot;
-        }
-        self.insert_new(key, create)
-    }
-
-    fn insert_new(&mut self, key: OriginKey, create: impl FnOnce() -> V) -> Arc<V> {
-        if self.slots.len() >= self.capacity {
-            while let Some(oldest) = self.lru_order.pop_front() {
-                if self.slots.remove(&oldest).is_some() {
-                    break;
-                }
-            }
-        }
-        let slot = Arc::new(create());
-        self.lru_order.push_back(key.clone());
-        self.slots.insert(key, slot.clone());
-        slot
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.slots.len()
-    }
+        },
+        || Arc::new(create()),
+    )
 }
 
 /// Connect TCP to `host:port` with a bounded timeout, properly handling
@@ -440,8 +366,8 @@ pub struct Upstream {
     tls: Arc<ClientConfig>,
     tls_h1: Arc<ClientConfig>,
     tls_h2: Arc<ClientConfig>,
-    origins: Arc<StdMutex<BoundedSlotCache<OriginSlot>>>,
-    client_auth_required: Arc<StdMutex<BoundedSlotCache<AsyncMutex<ClientCertProbeState>>>>,
+    origins: Cache<OriginKey, Arc<OriginSlot>>,
+    client_auth_required: Cache<OriginKey, Arc<AsyncMutex<ClientCertProbeState>>>,
 }
 
 impl Upstream {
@@ -452,12 +378,8 @@ impl Upstream {
             tls,
             tls_h1,
             tls_h2,
-            origins: Arc::new(StdMutex::new(BoundedSlotCache::new(
-                MAX_CACHED_CONNECTION_ORIGINS,
-            ))),
-            client_auth_required: Arc::new(StdMutex::new(BoundedSlotCache::new(
-                MAX_CACHED_ORIGINS,
-            ))),
+            origins: Cache::new(MAX_CACHED_CONNECTION_ORIGINS as u64),
+            client_auth_required: Cache::new(MAX_CACHED_ORIGINS as u64),
         }
     }
 
@@ -473,11 +395,9 @@ impl Upstream {
             Err(_) => return false,
         };
 
-        let probe_slot = self
-            .client_auth_required
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_by_host(host, port, || AsyncMutex::new(ClientCertProbeState::Empty));
+        let probe_slot = get_or_insert_origin(&self.client_auth_required, host, port, || {
+            AsyncMutex::new(ClientCertProbeState::Empty)
+        });
         let mut cached = probe_slot.lock().await;
         let now = Instant::now();
         match &*cached {
@@ -868,10 +788,7 @@ impl Upstream {
     }
 
     fn origin_slot(&self, host: &str, port: u16) -> Arc<OriginSlot> {
-        self.origins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_by_host(host, port, OriginSlot::new)
+        get_or_insert_origin(&self.origins, host, port, OriginSlot::new)
     }
 
     async fn connect_tcp(&self, host: &str, port: u16, authority: &str) -> Result<TcpStream> {
@@ -1184,9 +1101,10 @@ mod tests {
         for origin in 0..(MAX_CACHED_CONNECTION_ORIGINS * 2) {
             upstream.origin_slot(&format!("origin-{origin}.test"), 443);
         }
+        upstream.origins.run_pending_tasks();
         assert_eq!(
-            upstream.origins.lock().unwrap().len(),
-            MAX_CACHED_CONNECTION_ORIGINS
+            upstream.origins.entry_count(),
+            MAX_CACHED_CONNECTION_ORIGINS as u64
         );
     }
 
@@ -1303,42 +1221,21 @@ mod tests {
     }
 
     #[test]
-    fn bounded_slot_cache_evicts_oldest_in_fifo_order() {
-        let mut cache = BoundedSlotCache::new(MAX_CACHED_CONNECTION_ORIGINS);
-        let _first =
-            cache.get_or_insert_with(OriginKey::new("first.example", 443), OriginSlot::new);
-        for index in 0..MAX_CACHED_CONNECTION_ORIGINS {
-            let _ = cache.get_or_insert_with(
-                OriginKey::new(&format!("host-{index}.example"), 443),
+    fn origin_cache_normalizes_host_and_bounds_capacity() {
+        let cache = Cache::new(MAX_CACHED_CONNECTION_ORIGINS as u64);
+        let first = get_or_insert_origin(&cache, "Example.COM.", 443, OriginSlot::new);
+        let second = get_or_insert_origin(&cache, "example.com", 443, OriginSlot::new);
+        assert!(Arc::ptr_eq(&first, &second));
+        for index in 0..(MAX_CACHED_CONNECTION_ORIGINS * 2) {
+            let _ = get_or_insert_origin(
+                &cache,
+                &format!("host-{index}.example"),
+                443,
                 OriginSlot::new,
             );
         }
-        assert_eq!(cache.len(), MAX_CACHED_CONNECTION_ORIGINS);
-        assert!(
-            !cache
-                .slots
-                .contains_key(&OriginKey::new("first.example", 443))
-        );
-        assert!(
-            cache
-                .slots
-                .contains_key(&OriginKey::new("host-0.example", 443))
-        );
-    }
-
-    #[test]
-    fn bounded_slot_cache_refreshes_lru_on_hit() {
-        let mut cache = BoundedSlotCache::new(3);
-        let _a = cache.get_or_insert_by_host("a.example", 443, OriginSlot::new);
-        let _b = cache.get_or_insert_by_host("b.example", 443, OriginSlot::new);
-        let _c = cache.get_or_insert_by_host("c.example", 443, OriginSlot::new);
-        // Hit refreshes a.example to MRU so b.example is evicted next.
-        let _a2 = cache.get_or_insert_by_host("A.EXAMPLE.", 443, OriginSlot::new);
-        let _d = cache.get_or_insert_by_host("d.example", 443, OriginSlot::new);
-        assert!(cache.slots.contains_key(&OriginKey::new("a.example", 443)));
-        assert!(!cache.slots.contains_key(&OriginKey::new("b.example", 443)));
-        assert!(cache.slots.contains_key(&OriginKey::new("c.example", 443)));
-        assert!(cache.slots.contains_key(&OriginKey::new("d.example", 443)));
+        cache.run_pending_tasks();
+        assert_eq!(cache.entry_count(), MAX_CACHED_CONNECTION_ORIGINS as u64);
     }
 
     #[tokio::test]
@@ -1350,13 +1247,9 @@ mod tests {
         drop(listener);
 
         assert!(!upstream.requires_client_certificate("127.0.0.1", port).await);
-        let slot = upstream
-            .client_auth_required
-            .lock()
-            .unwrap()
-            .get_or_insert_by_host("127.0.0.1", port, || {
-                AsyncMutex::new(ClientCertProbeState::Empty)
-            });
+        let slot = get_or_insert_origin(&upstream.client_auth_required, "127.0.0.1", port, || {
+            AsyncMutex::new(ClientCertProbeState::Empty)
+        });
         assert!(matches!(
             *slot.lock().await,
             ClientCertProbeState::TransientError { .. }
