@@ -7,12 +7,12 @@ description = "Lightweight Remoc RPC contract, shared DTOs, and client bridge be
 [dependencies]
 chrono = { workspace = true }
 eyre = { workspace = true }
-remoc = { workspace = true, features = ["rch", "rtc"] }
+remoc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 strum = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
-uuid = { workspace = true, features = ["v7", "v4", "serde"] }
+tokio = { workspace = true }
+uuid = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

@@ -5,9 +5,9 @@ edition = "2024"
 
 [dependencies]
 serde = { workspace = true }
-uuid = { workspace = true, features = ["v4", "v7", "serde"] }
+uuid = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-remoc = { workspace = true, features = ["rch"] }
-tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
+remoc = { workspace = true }
+tokio = { workspace = true }

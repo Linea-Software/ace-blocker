@@ -68,7 +68,7 @@ rcgen = { version = "0.14", default-features = false, features = [
   "x509-parser",
 ] }
 regex = "1.13"
-remoc = { version = "0.20.4", default-features = false }
+remoc = { version = "0.20.4", default-features = false, features = ["rch", "rtc"] }
 reqwest = { version = "0.13", default-features = false }
 reqwest-middleware = { version = "0.5", features = ["query"] }
 reqwest-tracing = "0.7"
@@ -86,7 +86,17 @@ sha2 = "0.11"
 strum = { version = "0.28", features = ["derive"] }
 tempfile = "3.27"
 thiserror = "2.0"
-tokio = "1.54"
+tokio = { version = "1.54", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
 tokio-rustls = { version = "0.26", default-features = false, features = [
   "aws_lc_rs",
   "logging",
@@ -95,7 +105,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 tracing = "0.1"
 tracing-subscriber = "0.3"
 url = "2.5"
-uuid = "1.29"
+uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 widestring = "1.2"
 windows = "0.62"
 windows-service = "0.8"

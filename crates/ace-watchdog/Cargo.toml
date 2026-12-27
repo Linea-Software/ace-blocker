@@ -15,17 +15,9 @@ experimental-ace-guard = ["dep:ace-engine", "ace-engine/experimental-ace-guard"]
 ace-watchdog-protocol = { path = "../ace-watchdog-protocol" }
 ace-engine = { path = "../ace-engine", optional = true }
 eyre = { workspace = true }
-remoc = { workspace = true, features = ["rch"] }
-tokio = { workspace = true, features = [
-  "io-util",
-  "macros",
-  "net",
-  "process",
-  "rt-multi-thread",
-  "signal",
-  "time",
-] }
-uuid = { workspace = true, features = ["v4", "v7", "serde"] }
+remoc = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = { workspace = true }

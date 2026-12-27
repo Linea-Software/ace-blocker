@@ -80,7 +80,7 @@ rand = { workspace = true }
 hex = { workspace = true }
 flate2 = { version = "~1.1", optional = true }
 reqwest = { workspace = true, features = ["rustls", "http2", "json", "stream"] }
-remoc = { workspace = true, features = ["rch", "rtc"] }
+remoc = { workspace = true }
 sha2 = { workspace = true }
 subtle = "~2.6"
 regex = { workspace = true }
@@ -90,17 +90,7 @@ url = { workspace = true }
 mitm-proxy = { path = "../mitm-proxy", features = ["http3"] }
 ace-tun = { path = "../ace-tun" }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = [
-  "fs",
-  "io-util",
-  "macros",
-  "net",
-  "process",
-  "rt-multi-thread",
-  "signal",
-  "sync",
-  "time",
-] }
+tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = "~0.2"
 tracing-subscriber = { workspace = true, features = [
@@ -108,7 +98,7 @@ tracing-subscriber = { workspace = true, features = [
   "fmt",
   "registry",
 ] }
-uuid = { workspace = true, features = ["v7", "v4", "serde"] }
+uuid = { workspace = true }
 zip = { version = "~9.0", default-features = false, features = ["zstd", "deflate"] }
 eyre = { workspace = true }
 async-trait = { workspace = true }

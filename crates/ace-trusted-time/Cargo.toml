@@ -9,9 +9,9 @@ ace-engine-protocol = { path = "../ace-engine-protocol" }
 chrono = { workspace = true }
 rand = { workspace = true }
 roughtime = { version = "0.2.1", default-features = false }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true }
 tracing = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

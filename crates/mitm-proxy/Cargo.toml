@@ -50,15 +50,7 @@ rustls-pki-types = { workspace = true }
 rustls-platform-verifier = "0.7.1"
 thiserror = { workspace = true }
 time = "0.3.55"
-tokio = { workspace = true, features = [
-  "io-util",
-  "macros",
-  "net",
-  "rt-multi-thread",
-  "signal",
-  "sync",
-  "time",
-] }
+tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"], optional = true }

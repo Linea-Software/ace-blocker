@@ -12,7 +12,7 @@ ipstack = "1.0.1"
 regex = { workspace = true }
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
