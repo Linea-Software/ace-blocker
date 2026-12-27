@@ -10,8 +10,6 @@
 //! ```
 
 fn main() -> eyre::Result<()> {
-    color_eyre::install()?;
-
     println!("Ace Engine — Root CA Certificate Installer\n");
 
     let cert_dir = ace_engine::settings::Settings::get_cert_dir();

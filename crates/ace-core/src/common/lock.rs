@@ -1,5 +1,4 @@
 use chrono::Local;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use strum::{AsRefStr, Display, EnumString};
@@ -22,7 +21,6 @@ use crate::Schedule;
     PartialOrd,
     EnumString,
     Display,
-    JsonSchema,
     AsRefStr,
     Serialize,
     Deserialize,

@@ -26,12 +26,34 @@ pub(super) async fn get_version() -> VersionInfo {
 
 pub(super) async fn open_pro_page() -> Result<&'static str, ApiError> {
     #[cfg(debug_assertions)]
-    let url = "http://localhost:5173/get-pro?origin=aceblocker".to_string();
+    let url = "http://localhost:5173/get-pro?origin=aceblocker";
     #[cfg(not(debug_assertions))]
-    let url = "https://aceblocker.com/get-pro?origin=aceblocker".to_string();
+    let url = "https://aceblocker.com/get-pro?origin=aceblocker";
 
-    webbrowser::open(&url).map_err(|error| ApiError::Internal(error.to_string()))?;
+    open_url_in_browser(url).map_err(|error| ApiError::Internal(error.to_string()))?;
     Ok("Pro page opened")
+}
+
+fn open_url_in_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32.exe");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.spawn().map(|_| ())
 }
 
 pub(super) async fn check_updates(state: AppState) -> Result<UpdateCheckResponse, ApiError> {

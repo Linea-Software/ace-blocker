@@ -4,7 +4,8 @@
         SitePackFormat, SitePackId, SitePackSource, SitePackSourceId, SitePackSourceType,
     };
     use crate::core::network_block::site_pack::site_pack_db::hash_host;
-    use axum::routing::get;
+    use crate::core::utils::test_http::{TestHttpServer, ok_response, status_response};
+    use http::StatusCode;
     use std::path::Path;
     use tempfile::tempdir;
     use uuid::Uuid;
@@ -584,18 +585,15 @@
 
     #[tokio::test]
     async fn imports_from_url() {
-        let router =
-            axum::Router::new().route("/list.txt", get(|| async { "example.com\nother.com\n" }));
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/list.txt").unwrap();
+        let server =
+            TestHttpServer::start(|_| async { ok_response("example.com\nother.com\n") }).await;
+        let url = server.url("/list.txt");
 
         let temp = tempdir().unwrap();
         let db = test_db(&temp.path().join("pack.db"));
         let statuses = run_import(
             &db,
-            vec![url_source(url.to_string(), SitePackFormat::WildCardDomains)],
+            vec![url_source(url, SitePackFormat::WildCardDomains)],
         )
         .await;
 
@@ -620,34 +618,20 @@
     #[tokio::test]
     async fn downloads_multiple_sources_concurrently_before_importing() {
         let rendezvous = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-        let first = rendezvous.clone();
-        let second = rendezvous.clone();
-        let router = axum::Router::new()
-            .route(
-                "/first",
-                get(move || {
-                    let rendezvous = first.clone();
-                    async move {
-                        rendezvous.wait().await;
-                        "example.com\n"
-                    }
-                }),
-            )
-            .route(
-                "/second",
-                get(move || {
-                    let rendezvous = second.clone();
-                    async move {
-                        rendezvous.wait().await;
-                        "second.example\n"
-                    }
-                }),
-            );
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let first_url = server.server_url("/first").unwrap();
-        let second_url = server.server_url("/second").unwrap();
+        let server = TestHttpServer::start(move |path| {
+            let rendezvous = rendezvous.clone();
+            async move {
+                rendezvous.wait().await;
+                match path.as_str() {
+                    "/first" => ok_response("example.com\n"),
+                    "/second" => ok_response("second.example\n"),
+                    _ => status_response(StatusCode::NOT_FOUND, ""),
+                }
+            }
+        })
+        .await;
+        let first_url = server.url("/first");
+        let second_url = server.url("/second");
         let temp = tempdir().unwrap();
         let db = test_db(&temp.path().join("pack.db"));
         let statuses = tokio::time::timeout(
@@ -655,8 +639,8 @@
             run_import(
                 &db,
                 vec![
-                    url_source(first_url.to_string(), SitePackFormat::WildCardDomains),
-                    url_source(second_url.to_string(), SitePackFormat::WildCardDomains),
+                    url_source(first_url, SitePackFormat::WildCardDomains),
+                    url_source(second_url, SitePackFormat::WildCardDomains),
                 ],
             ),
         )
@@ -683,24 +667,19 @@
         let peak = std::sync::Arc::new(AtomicUsize::new(0));
         let requests = active.clone();
         let maximum = peak.clone();
-        let router = axum::Router::new().route(
-            "/list",
-            get(move || {
-                let active = requests.clone();
-                let peak = maximum.clone();
-                async move {
-                    let in_flight = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    peak.fetch_max(in_flight, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    "example.com\n"
-                }
-            }),
-        );
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/list").unwrap().to_string();
+        let server = TestHttpServer::start(move |_| {
+            let active = requests.clone();
+            let peak = maximum.clone();
+            async move {
+                let in_flight = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(in_flight, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                ok_response("example.com\n")
+            }
+        })
+        .await;
+        let url = server.url("/list");
         let temp = tempdir().unwrap();
         let db = test_db(&temp.path().join("pack.db"));
         let sources = (0..5)
@@ -726,20 +705,17 @@
 
     #[tokio::test]
     async fn http_error_during_import_emits_download_failure() {
-        let router = axum::Router::new().route(
-            "/error",
-            get(|| async { (axum::http::StatusCode::BAD_GATEWAY, "temporary failure") }),
-        );
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/error").unwrap();
+        let server = TestHttpServer::start(|_| async {
+            status_response(StatusCode::BAD_GATEWAY, "temporary failure")
+        })
+        .await;
+        let url = server.url("/error");
         let temp = tempdir().unwrap();
         let db = test_db(&temp.path().join("pack.db"));
 
         let statuses = run_import(
             &db,
-            vec![url_source(url.to_string(), SitePackFormat::WildCardDomains)],
+            vec![url_source(url, SitePackFormat::WildCardDomains)],
         )
         .await;
         assert!(statuses.iter().any(|status| matches!(

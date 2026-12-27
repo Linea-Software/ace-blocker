@@ -12,9 +12,8 @@ chrono-tz = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
 iana-time-zone = "~0.1.65"
-nutype = { workspace = true, features = ["serde", "schemars08", "derive_unchecked"] }
+nutype = { workspace = true, features = ["serde", "derive_unchecked"] }
 regex = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

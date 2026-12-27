@@ -1,5 +1,4 @@
 use nutype::nutype;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 use strum::{AsRefStr, Display, EnumString};
@@ -53,7 +52,7 @@ pub fn is_safe_site_pack_id(value: &str) -> bool {
     validate(predicate = is_safe_site_pack_id),
     derive(
         Debug, Clone, PartialEq, Eq, Hash, TryFrom, FromStr, Display,
-        Deref, AsRef, Serialize, Deserialize, JsonSchema
+        Deref, AsRef, Serialize, Deserialize
     )
 )]
 pub struct SitePackId(String);
@@ -85,7 +84,6 @@ impl SitePackId {
         PartialOrd,
         Serialize,
         Deserialize,
-        JsonSchema,
     )
 )]
 pub struct Percentage(f64);
@@ -127,7 +125,7 @@ impl Mul for Percentage {
 }
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Display, EnumString, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Display, EnumString,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SitePackFormat {
@@ -142,7 +140,7 @@ pub enum SitePackFormat {
 }
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Display, EnumString, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Display, EnumString,
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
@@ -154,7 +152,7 @@ pub enum SitePackSourceType {
 }
 
 /// Represents the current phase of a site pack import/resync operation.
-#[derive(Serialize, Deserialize, JsonSchema, Display, AsRefStr, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Display, AsRefStr, Clone, Debug, PartialEq)]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SitePackImportPhase {
@@ -167,7 +165,7 @@ pub enum SitePackImportPhase {
     Completed,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Display, AsRefStr, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Display, AsRefStr, Clone, Debug, PartialEq)]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SitePackCreationStatus {
@@ -193,7 +191,7 @@ pub enum SitePackCreationStatus {
 }
 
 /// Whether an enabled block enforces continuously or only in configured windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScheduleMode {
     Always,
@@ -217,7 +215,7 @@ impl ScheduleMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDefinedRuleType {
     Domain,
@@ -246,7 +244,7 @@ impl std::str::FromStr for UserDefinedRuleType {
 }
 
 /// Machine-readable enforcement status for Resistance Mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnforcementStatus {
     Operational,
@@ -256,7 +254,7 @@ pub enum EnforcementStatus {
     NoScriptsEnabled,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserDefinedRule {
     pub rule: String,
@@ -295,7 +293,7 @@ impl DebugProPolicy {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupSitePackSource {
     pub source: String,
@@ -303,7 +301,7 @@ pub struct BackupSitePackSource {
     pub format: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupSitePack {
     pub id: String,
@@ -319,7 +317,7 @@ pub struct BackupSitePack {
     pub sources: Vec<BackupSitePackSource>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupScheduleEntry {
     pub start_time: String,
@@ -333,7 +331,7 @@ pub struct BackupScheduleEntry {
     pub sunday: bool,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupNetworkBlock {
     pub id: uuid::Uuid,
@@ -348,7 +346,7 @@ pub struct BackupNetworkBlock {
     pub connected_site_packs: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineBackup {
     pub version: String,

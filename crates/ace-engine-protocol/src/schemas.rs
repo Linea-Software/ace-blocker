@@ -1,10 +1,9 @@
 pub use crate::types::{ScheduleMode, SitePackFormat, SitePackSourceType, UserDefinedRule, UserDefinedRuleType};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 // --- network_list.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkBlockSchema {
     pub id: uuid::Uuid,
@@ -18,13 +17,13 @@ pub struct NetworkBlockSchema {
     pub icon: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAllNetworkBlocksResponse {
     pub network_blocks: Vec<NetworkBlockSchema>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNetworkBlockRequest {
     pub block_name: String,
@@ -32,7 +31,7 @@ pub struct CreateNetworkBlockRequest {
 }
 
 /// Entire editor draft, persisted in one SQLite transaction.
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveNetworkBlockRequest {
     /// Omit the ID when creating a new block.
@@ -46,25 +45,25 @@ pub struct SaveNetworkBlockRequest {
     pub site_pack_ids: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveNetworkBlockResponse {
     pub network_block: NetworkBlockSchema,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SetIconRequest {
     pub icon: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNetworkBlockResponse {
     pub network_block: NetworkBlockSchema,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameNetworkBlockRequest {
     pub new_name: String,
@@ -72,7 +71,7 @@ pub struct RenameNetworkBlockRequest {
 
 // --- sites_list.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SitePackSchema {
     pub id: String,
@@ -100,13 +99,13 @@ pub struct SitePackSchema {
     pub is_locked: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAllSitePacksResponse {
     pub site_packs: Vec<SitePackSchema>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseSitePackSourceSchema {
     pub source: String,
@@ -114,7 +113,7 @@ pub struct BaseSitePackSourceSchema {
     pub format: SitePackFormat,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSitePackRequest {
     pub name: String,
@@ -124,7 +123,7 @@ pub struct CreateSitePackRequest {
     pub sources: Vec<BaseSitePackSourceSchema>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SitePackSourceSchema {
     pub id: String,
@@ -134,13 +133,13 @@ pub struct SitePackSourceSchema {
     pub format: SitePackFormat,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSitePackSourcesResponse {
     pub sources: Vec<SitePackSourceSchema>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddSitePackSourceRequest {
     pub source: String,
@@ -148,7 +147,7 @@ pub struct AddSitePackSourceRequest {
     pub format: SitePackFormat,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddSitePackSourceResponse {
     pub source: SitePackSourceSchema,
@@ -156,7 +155,7 @@ pub struct AddSitePackSourceResponse {
 
 // --- user_rules.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserDefinedRuleSchema {
     pub id: uuid::Uuid,
@@ -165,25 +164,25 @@ pub struct UserDefinedRuleSchema {
     pub rule_type: UserDefinedRuleType,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetUserDefinedRulesResponse {
     pub user_defined_rules: Vec<UserDefinedRuleSchema>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddUserDefinedRulesRequest {
     pub rules: Vec<UserDefinedRule>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddUserDefinedRulesResponse {
     pub user_defined_rules: Vec<UserDefinedRuleSchema>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteUserRuleRequest {
     pub rule_id: uuid::Uuid,
@@ -191,7 +190,7 @@ pub struct DeleteUserRuleRequest {
 
 // --- exceptions.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Exception {
     pub id: uuid::Uuid,
@@ -199,25 +198,25 @@ pub struct Exception {
     pub network_block_id: uuid::Uuid,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetExceptionsResponse {
     pub exceptions: Vec<Exception>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddExceptionsRequest {
     pub exceptions: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddExceptionsResponse {
     pub exceptions: Vec<Exception>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteExceptionRequest {
     pub exception_id: uuid::Uuid,
@@ -226,7 +225,7 @@ pub struct DeleteExceptionRequest {
 // --- schedule.rs ---
 
 /// Represents the data of a ScheduleEntry without the ID
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseScheduleEntrySchema {
     pub start_time: chrono::NaiveTime,
@@ -262,7 +261,7 @@ impl BaseScheduleEntrySchema {
 
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEntrySchema {
     pub id: uuid::Uuid,
@@ -278,13 +277,13 @@ pub struct ScheduleEntrySchema {
     pub sunday: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetScheduleEntriesResponse {
     pub schedule_entries: Vec<ScheduleEntrySchema>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddScheduleEntriesRequest {
     pub schedule_entries: Vec<BaseScheduleEntrySchema>,
@@ -292,7 +291,7 @@ pub struct AddScheduleEntriesRequest {
 
 // --- lock.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkListLockSchema {
     pub network_block_id: uuid::Uuid,
@@ -301,20 +300,20 @@ pub struct NetworkListLockSchema {
     pub lock_end: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetNetworkLockResponse {
     pub lock: NetworkListLockSchema,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SetNetworkLockRequest {
     pub lock_state: String,
     pub lock_end: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SetNetworkLockResponse {
     pub lock: NetworkListLockSchema,
@@ -322,26 +321,26 @@ pub struct SetNetworkLockResponse {
 
 // --- connection.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkBlockToSitePackConnection {
     pub network_block_id: uuid::Uuid,
     pub site_pack_id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetNetListToSitePacksResponse {
     pub connections: Vec<NetworkBlockToSitePackConnection>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddNetListToSitePackRequest {
     pub sites_list_id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddNetListToSitePackResponse {
     pub connection: NetworkBlockToSitePackConnection,
@@ -355,7 +354,7 @@ pub struct AddNetListToSitePackResponse {
 /// is enabled: scripts must be loaded, eligible for injection, and have at least one enabled intervention.
 pub use crate::types::EnforcementStatus;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ResistanceModeSettings {
     pub enabled: bool,
@@ -376,7 +375,7 @@ pub struct ResistanceModeSettings {
     pub enforcement_status: EnforcementStatus,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptInfo {
     pub id: String,
@@ -387,13 +386,13 @@ pub struct ScriptInfo {
     pub requires_pro: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SetEnabledRequest {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAllScriptsResponse {
     pub scripts: Vec<ScriptInfo>,
@@ -405,7 +404,7 @@ pub struct ApiDocError {
     pub error: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfoResponse {
     pub is_connected: bool,
@@ -425,7 +424,7 @@ pub use crate::types::{
 };
 pub type EngineBackupSchema = EngineBackup;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LockState {
     pub state: String,
@@ -435,7 +434,7 @@ pub struct LockState {
 
 // --- System / Update routes ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum BinaryUpdateStatus {
     /// A signed release check is currently in progress.
@@ -456,7 +455,7 @@ pub enum BinaryUpdateStatus {
     Error,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BinaryUpdateInfo {
     pub current_version: String,
@@ -465,7 +464,7 @@ pub struct BinaryUpdateInfo {
     pub status: BinaryUpdateStatus,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SitePackUpdateEntry {
     pub id: String,
@@ -474,14 +473,14 @@ pub struct SitePackUpdateEntry {
     pub latest_version: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentUpdateInfo {
     pub site_packs_needing_update: Vec<SitePackUpdateEntry>,
     pub resistance_scripts_need_update: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResponse {
     pub engine: BinaryUpdateInfo,
@@ -490,7 +489,7 @@ pub struct UpdateCheckResponse {
 
 // --- route_system.rs (version) ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionInfo {
     /// Semantic version of the engine (from Cargo.toml)
@@ -501,7 +500,7 @@ pub struct VersionInfo {
 
 // --- route_unlock.rs ---
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockChallengeInitiateResponse {
     pub challenge_id: uuid::Uuid,
@@ -511,13 +510,13 @@ pub struct UnlockChallengeInitiateResponse {
     pub initiated_at: String,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockChallengeConfirmRequest {
     pub challenge_id: uuid::Uuid,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockChallengeConfirmResponse {
     pub network_block: NetworkBlockSchema,
@@ -526,7 +525,7 @@ pub struct UnlockChallengeConfirmResponse {
 // --- route_dashboard.rs ---
 
 /// A flattened snapshot of a single network block with all nested data included.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkBlockSnapshot {
     pub block: NetworkBlockSchema,
@@ -537,7 +536,7 @@ pub struct NetworkBlockSnapshot {
 }
 
 /// Single-call response that returns all data the dashboard needs.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSnapshotResponse {
     pub blocks: Vec<NetworkBlockSnapshot>,
@@ -547,7 +546,7 @@ pub struct DashboardSnapshotResponse {
 }
 
 /// Body for the 425 Too Early response — includes how many seconds to wait.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TooEarlyResponse {
     pub error: String,

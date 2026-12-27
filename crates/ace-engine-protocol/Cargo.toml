@@ -9,11 +9,9 @@ chrono = { workspace = true }
 eyre = { workspace = true }
 nutype = { workspace = true, features = [
   "serde",
-  "schemars08",
   "derive_unchecked",
 ] }
 remoc = { workspace = true, features = ["rch", "rtc"] }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 strum = { workspace = true }

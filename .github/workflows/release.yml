@@ -57,6 +57,29 @@ jobs:
         run: |
           python3 -m unittest discover -s installer/tests -p 'test_*.py' -v
           python3 -m unittest tests.test_release_candidates -v
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('apps/ace-app/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Install locked frontend dependencies
+        working-directory: apps/ace-app
+        run: bun install --frozen-lockfile
+      - name: Build release frontend once
+        working-directory: apps/ace-app
+        run: bun run build
+      - name: Share built release frontend with platform jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-frontend-dist-${{ inputs.version }}
+          path: apps/ace-app/build
+          if-no-files-found: error
+          retention-days: 1
 
   windows:
     name: Package Windows x64 MSI and branded Setup EXE
@@ -64,25 +87,23 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.0"
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          cache-targets: false
+          shared-key: release-windows
+          cache-targets: true
           cache-on-failure: true
-      - name: Install locked frontend dependencies
-        working-directory: apps/ace-app
-        run: bun install --frozen-lockfile
+      - name: Reuse built release frontend
+        uses: actions/download-artifact@v8
+        with:
+          name: release-frontend-dist-${{ inputs.version }}
+          path: apps/ace-app/build
       - name: Build engine and watchdog
         env:
           # Public, compile-time trust roots (not private signing keys).
@@ -91,8 +112,7 @@ jobs:
           ACE_RELEASE_PUBLISHER_CERT_SHA256: ${{ vars.ACE_RELEASE_PUBLISHER_CERT_SHA256 }}
         run: cargo build --release --locked -p ace-engine -p ace-watchdog --bins
       - name: Build desktop app
-        working-directory: apps/ace-app
-        run: bun run tauri build --no-bundle
+        run: cargo build --release --locked -p ace-app --features custom-protocol
       - name: Install WiX 4
         shell: pwsh
         run: |
@@ -203,9 +223,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v7
         with:
@@ -213,7 +232,7 @@ jobs:
       - name: Install Tauri Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential lld curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev desktop-file-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential mold curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev desktop-file-utils
       - name: Validate Linux installer and desktop metadata
         run: |
           bash -n installer/linux/install.sh
@@ -226,23 +245,21 @@ jobs:
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          cache-targets: false
+          shared-key: release-linux
+          cache-targets: true
           cache-on-failure: true
-      - uses: oven-sh/setup-bun@v2
+      - name: Reuse built release frontend
+        uses: actions/download-artifact@v8
         with:
-          bun-version: "1.4.0"
-      - name: Install locked frontend dependencies
-        working-directory: apps/ace-app
-        run: bun install --frozen-lockfile
+          name: release-frontend-dist-${{ inputs.version }}
+          path: apps/ace-app/build
       - name: Build Linux services and utilities
         run: cargo build --release --locked -p ace-engine -p ace-watchdog --bins
       - name: Build Linux desktop app
-        working-directory: apps/ace-app
-        run: bun run tauri build --no-bundle
+        run: cargo build --release --locked -p ace-app --features custom-protocol
       - name: Package Linux candidate with offline packs
         env:
           VERSION: ${{ inputs.version }}

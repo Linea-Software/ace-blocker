@@ -373,8 +373,10 @@ pub fn extract_zip_safely(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::get;
+    use crate::core::utils::test_http::{TestHttpServer, ok_response, stream_body};
+    use bytes::Bytes;
     use futures::StreamExt;
+    use http::{Response, StatusCode};
     use sha2::{Digest, Sha256};
 
     /// Pins and collects a [`download_file_with_limit`] stream.
@@ -390,11 +392,8 @@ mod tests {
 
     #[tokio::test]
     async fn streamed_download_enforces_the_size_cap() {
-        let router = axum::Router::new().route("/big.txt", get(|| async { "x".repeat(4096) }));
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/big.txt").unwrap();
+        let server = TestHttpServer::start(|_| async { ok_response("x".repeat(4096)) }).await;
+        let url = server.url("/big.txt");
 
         let temp = tempfile::tempdir().unwrap();
         let target = temp.path().join("big.txt");
@@ -416,14 +415,15 @@ mod tests {
 
     #[tokio::test]
     async fn content_length_is_checked_up_front() {
-        let router = axum::Router::new().route(
-            "/big.txt",
-            get(|| async { ([("content-length", "5000")], "x".repeat(4096)) }),
-        );
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/big.txt").unwrap();
+        let server = TestHttpServer::start(|_| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-length", "5000")
+                .body(stream_body(vec![Bytes::from("x".repeat(4096))]))
+                .unwrap()
+        })
+        .await;
+        let url = server.url("/big.txt");
 
         let temp = tempfile::tempdir().unwrap();
         let target = temp.path().join("big.txt");
@@ -440,12 +440,12 @@ mod tests {
         let body = b"example.com\nother.com\n".to_vec();
         let expected = hex::encode(Sha256::digest(&body));
         let body_for_handler = body.clone();
-        let router =
-            axum::Router::new().route("/list.zip", get(move || async { body_for_handler }));
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/list.zip").unwrap();
+        let server = TestHttpServer::start(move |_| {
+            let body = body_for_handler.clone();
+            async move { ok_response(body) }
+        })
+        .await;
+        let url = server.url("/list.zip");
 
         let result =
             download_and_verify(url.as_str(), &expected, "test bundle", 2, 1024 * 1024).await;
@@ -455,11 +455,12 @@ mod tests {
     #[tokio::test]
     async fn download_and_verify_rejects_a_mismatched_sha256() {
         let body = b"example.com\n".to_vec();
-        let router = axum::Router::new().route("/list.zip", get(|| async { body }));
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/list.zip").unwrap();
+        let server = TestHttpServer::start(move |_| {
+            let body = body.clone();
+            async move { ok_response(body) }
+        })
+        .await;
+        let url = server.url("/list.zip");
 
         let result = download_and_verify(
             url.as_str(),
@@ -474,19 +475,14 @@ mod tests {
 
     #[tokio::test]
     async fn download_and_verify_caps_chunked_responses_before_buffering() {
-        use bytes::Bytes;
-        let router = axum::Router::new().route(
-            "/stream",
-            get(|| async {
-                axum::body::Body::from_stream(futures::stream::iter(
-                    (0..16).map(|_| Ok::<_, std::io::Error>(Bytes::from_static(&[b'x'; 128]))),
-                ))
-            }),
-        );
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let url = server.server_url("/stream").unwrap();
+        let server = TestHttpServer::start(|_| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .body(stream_body(vec![Bytes::from_static(&[b'x'; 128]); 16]))
+                .unwrap()
+        })
+        .await;
+        let url = server.url("/stream");
         let expected = hex::encode(Sha256::digest([b'x'; 2048]));
         let result = download_and_verify(url.as_str(), &expected, "chunked", 1, 1024).await;
         assert!(result.unwrap_err().to_string().contains("body exceeds"));
@@ -494,14 +490,19 @@ mod tests {
 
     #[tokio::test]
     async fn download_and_verify_accepts_exact_cap_and_empty_body() {
-        let router = axum::Router::new()
-            .route("/exact", get(|| async { "1234" }))
-            .route("/empty", get(|| async { "" }));
-        let server = axum_test::TestServer::builder()
-            .transport(axum_test::Transport::HttpRandomPort)
-            .build(router);
-        let exact_url = server.server_url("/exact").unwrap();
-        let empty_url = server.server_url("/empty").unwrap();
+        let server = TestHttpServer::start(|path| async move {
+            match path.as_str() {
+                "/exact" => ok_response("1234"),
+                "/empty" => ok_response(""),
+                _ => Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(stream_body(vec![]))
+                    .unwrap(),
+            }
+        })
+        .await;
+        let exact_url = server.url("/exact");
+        let empty_url = server.url("/empty");
         assert_eq!(
             download_and_verify(
                 exact_url.as_str(),

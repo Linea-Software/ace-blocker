@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 nutype = { workspace = true, features = [
   "serde",
-  "schemars08",
   "derive_unchecked",
 ] }
 serde = { workspace = true }

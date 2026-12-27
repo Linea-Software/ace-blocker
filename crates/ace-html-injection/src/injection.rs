@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 
-use dom_query::Document;
 use tracing::info;
 
 use crate::csp::modify_csp_header_value_with_nonce;
@@ -58,31 +57,15 @@ fn escape_script_end_tags(script: &str) -> Cow<'_, str> {
     }
 }
 
-fn modify_meta_csp_with_nonce(doc: &Document, nonce: &str) {
-    let meta_tags = doc.select("meta[http-equiv]");
-
-    for meta_tag in &meta_tags {
-        let Some(http_equiv) = meta_tag.attr("http-equiv") else {
-            continue;
-        };
-        if !http_equiv.eq_ignore_ascii_case("content-security-policy") {
-            continue;
-        }
-
-        let Some(content) = meta_tag.attr("content") else {
-            continue;
-        };
-        let modified = modify_csp_header_value_with_nonce(content.as_ref(), nonce);
-        meta_tag.set_attr("content", &modified);
-    }
-}
-
 /// Injects resistance scripts into HTML content with CSP nonce support.
 ///
 /// Both response-header CSP and HTML `<meta http-equiv="Content-Security-Policy">`
 /// policies must authorize the same nonce. The response layer rewrites headers;
 /// this function rewrites meta policies before adding the scripts so a second
 /// in-document policy cannot reject the injection.
+///
+/// Uses the DOM-free HTML5 scanner so no full DOM tree (`html5ever`/`dom_query`)
+/// is allocated or compiled.
 ///
 /// # Arguments
 /// * `host` - The hostname to get scripts for
@@ -108,30 +91,11 @@ pub fn inject_scripts_with_nonce(
         host
     );
 
-    let doc = Document::from(html_content);
-    modify_meta_csp_with_nonce(&doc, nonce);
-
-    let head_id = doc.select("head").nodes().first().map(|node| node.id);
-    let Some(head_id) = head_id else {
-        return doc.html().to_string();
-    };
-
-    for script in scripts {
-        let escaped_script = escape_script_end_tags(script);
-        let mut script_body =
-            String::with_capacity(SCRIPT_NODE_CLEANUP_PRELUDE.len() + 1 + escaped_script.len());
-        script_body.push_str(SCRIPT_NODE_CLEANUP_PRELUDE);
-        script_body.push('\n');
-        script_body.push_str(&escaped_script);
-
-        let script_node = doc.tree.new_element("script");
-        script_node.set_attr("nonce", nonce);
-        script_node.set_attr("data-ace-resistance", "script");
-        script_node.append_child(&doc.tree.new_text(script_body));
-        doc.tree.append_child_of(&head_id, &script_node.id);
+    let scan_limit = html_content.len();
+    match scan_and_inject(html_content, scripts, nonce, scan_limit, true) {
+        PrefixInjectionOutcome::Injected(output) => output,
+        PrefixInjectionOutcome::HeadNotFound => unreachable!("fallback always produces output"),
     }
-
-    doc.html().to_string()
 }
 
 fn build_serialized_script_tags(scripts: &[String], nonce: &str) -> String {
@@ -486,12 +450,34 @@ pub fn inject_scripts_prefix_with_nonce(
         return PrefixInjectionOutcome::Injected(html_content);
     }
 
+    let scan_limit = html_content.len().min(MAX_PREFIX_HEAD_SCAN_BYTES);
+    let outcome = scan_and_inject(html_content, scripts, nonce, scan_limit, false);
+    if matches!(outcome, PrefixInjectionOutcome::Injected(_)) {
+        info!(
+            "Injecting {} interventions for oversized host: {} via prefix head rewrite",
+            scripts.len(),
+            host
+        );
+    }
+    outcome
+}
+
+fn scan_and_inject(
+    html_content: String,
+    scripts: &[String],
+    nonce: &str,
+    scan_limit: usize,
+    allow_fallback: bool,
+) -> PrefixInjectionOutcome {
     let bytes = html_content.as_bytes();
-    let scan_limit = bytes.len().min(MAX_PREFIX_HEAD_SCAN_BYTES);
+    let scan_limit = bytes.len().min(scan_limit);
     let mut index = 0;
     let mut template_depth = 0usize;
     let mut meta_edits: Vec<(usize, usize, String)> = Vec::new();
     let mut insert_at: Option<usize> = None;
+    let mut after_head_open: Option<usize> = None;
+    let mut after_html_open: Option<usize> = None;
+    let mut after_doctype: Option<usize> = None;
 
     while index < scan_limit {
         if bytes[index] != b'<' {
@@ -505,15 +491,27 @@ pub fn inject_scripts_prefix_with_nonce(
                 index = comment_end;
                 continue;
             }
-            return PrefixInjectionOutcome::HeadNotFound;
+            if !allow_fallback {
+                return PrefixInjectionOutcome::HeadNotFound;
+            }
+            break;
         }
 
         let Some(tag_end) = find_tag_end(bytes, index, scan_limit) else {
-            return PrefixInjectionOutcome::HeadNotFound;
+            if !allow_fallback {
+                return PrefixInjectionOutcome::HeadNotFound;
+            }
+            break;
         };
 
         // Ignore declarations (`<!DOCTYPE ...>`) and processing instructions (`<?...>`).
         if index + 1 >= tag_end || bytes[index + 1] == b'!' || bytes[index + 1] == b'?' {
+            if after_doctype.is_none()
+                && bytes[index..tag_end].len() >= 9
+                && bytes[index..index + 9].eq_ignore_ascii_case(b"<!doctype")
+            {
+                after_doctype = Some(tag_end);
+            }
             index = tag_end;
             continue;
         }
@@ -543,7 +541,10 @@ pub fn inject_scripts_prefix_with_nonce(
                     index = raw_end;
                     continue;
                 }
-                return PrefixInjectionOutcome::HeadNotFound;
+                if !allow_fallback {
+                    return PrefixInjectionOutcome::HeadNotFound;
+                }
+                break;
             }
             index = tag_end;
             continue;
@@ -554,6 +555,18 @@ pub fn inject_scripts_prefix_with_nonce(
                 insert_at = Some(index);
                 break;
             }
+            index = tag_end;
+            continue;
+        }
+
+        if tag_name.eq_ignore_ascii_case(b"head") && after_head_open.is_none() {
+            after_head_open = Some(tag_end);
+            index = tag_end;
+            continue;
+        }
+
+        if tag_name.eq_ignore_ascii_case(b"html") && after_html_open.is_none() {
+            after_html_open = Some(tag_end);
             index = tag_end;
             continue;
         }
@@ -588,21 +601,23 @@ pub fn inject_scripts_prefix_with_nonce(
                 index = raw_end;
                 continue;
             }
-            return PrefixInjectionOutcome::HeadNotFound;
+            if !allow_fallback {
+                return PrefixInjectionOutcome::HeadNotFound;
+            }
+            break;
         }
 
         index = tag_end;
     }
 
-    let Some(insert_pos) = insert_at else {
-        return PrefixInjectionOutcome::HeadNotFound;
+    let insert_pos = match insert_at {
+        Some(pos) => pos,
+        None if allow_fallback => after_head_open
+            .or(after_html_open)
+            .or(after_doctype)
+            .unwrap_or(0),
+        None => return PrefixInjectionOutcome::HeadNotFound,
     };
-
-    info!(
-        "Injecting {} interventions for oversized host: {} via prefix head rewrite",
-        scripts.len(),
-        host
-    );
 
     let injected_tags = build_serialized_script_tags(scripts, nonce);
     let mut final_len = html_content.len() + injected_tags.len();
@@ -612,14 +627,24 @@ pub fn inject_scripts_prefix_with_nonce(
 
     let mut output = String::with_capacity(final_len);
     let mut cursor = 0;
+    let mut inserted = false;
     for (start, end, replacement) in meta_edits {
+        if !inserted && insert_pos <= start {
+            output.push_str(&html_content[cursor..insert_pos]);
+            output.push_str(&injected_tags);
+            cursor = insert_pos;
+            inserted = true;
+        }
         output.push_str(&html_content[cursor..start]);
         output.push_str(&replacement);
         cursor = end;
     }
-    output.push_str(&html_content[cursor..insert_pos]);
-    output.push_str(&injected_tags);
-    output.push_str(&html_content[insert_pos..]);
+    if !inserted {
+        output.push_str(&html_content[cursor..insert_pos]);
+        output.push_str(&injected_tags);
+        cursor = insert_pos;
+    }
+    output.push_str(&html_content[cursor..]);
 
     PrefixInjectionOutcome::Injected(output)
 }
@@ -656,11 +681,8 @@ mod tests {
 
         let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, "abc123");
 
-        let result_doc = Document::from(result);
-        let meta = result_doc.select("meta[http-equiv]").first();
-        let content = meta.attr("content").unwrap();
-        assert!(content.contains("script-src 'self' 'nonce-abc123'"));
-        assert!(content.contains("script-src-elem 'self' 'nonce-abc123'"));
+        assert!(result.contains("script-src 'self' 'nonce-abc123'"));
+        assert!(result.contains("script-src-elem 'self' 'nonce-abc123'"));
     }
 
     #[test]
@@ -672,13 +694,7 @@ mod tests {
 
         let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, "abc123");
 
-        let result_doc = Document::from(result);
-        let content = result_doc
-            .select("meta[http-equiv]")
-            .first()
-            .attr("content")
-            .unwrap();
-        assert!(content.contains("script-src 'self' 'nonce-abc123'"));
+        assert!(result.contains("script-src 'self' 'nonce-abc123'"));
     }
 
     #[test]
@@ -712,11 +728,11 @@ mod tests {
         ];
 
         let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, "abc123");
-        let reparsed = Document::from(result.clone());
 
-        assert_eq!(reparsed.select("script").length(), 1);
-        assert_eq!(reparsed.select("img").length(), 0);
-        assert_eq!(reparsed.select("p").length(), 0);
+        assert_eq!(result.matches("<script ").count(), 1);
+        assert_eq!(result.matches("</script>").count(), 1);
+        assert!(!result.contains("</script><img"));
+        assert!(!result.contains("</SCRIPT><p>"));
         assert!(result.contains(r"<\/script>"));
         assert!(result.contains(r"<\/SCRIPT>"));
     }
@@ -727,9 +743,9 @@ mod tests {
         let scripts = vec![r#"const tag = "</ScRiPt "; const end = "</script/";"#.to_string()];
 
         let result = inject_scripts_with_nonce("example.com", html.to_string(), &scripts, "n1");
-        let reparsed = Document::from(result.clone());
 
-        assert_eq!(reparsed.select("script").length(), 1);
+        assert_eq!(result.matches("<script ").count(), 1);
+        assert_eq!(result.matches("</script>").count(), 1);
         assert!(result.contains(r"<\/ScRiPt "));
         assert!(result.contains(r"<\/script/"));
     }

@@ -1,4 +1,6 @@
 pub mod file_download;
+#[cfg(test)]
+pub(crate) mod test_http;
 
 use std::io::ErrorKind;
 use std::path::Path;

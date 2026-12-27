@@ -110,8 +110,6 @@ tracing-subscriber = { workspace = true, features = [
 uuid = { workspace = true, features = ["v7", "v4", "serde"] }
 zip = { version = "~9.0", default-features = false, features = ["zstd", "deflate"] }
 eyre = { workspace = true }
-color-eyre = { workspace = true }
-webbrowser = "~1.2"
 async-trait = { workspace = true }
 moka = { workspace = true }
 
@@ -133,10 +131,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 # Local HTTP fixtures still verify legitimate content downloads and proxy behavior.
-axum = { version = "~0.8", features = ["tokio", "http1", "macros"] }
 http-body-util = { workspace = true }
-axum-test = { version = "~21.1", features = ["ws"] }
-hyper = { workspace = true, features = ["client", "http1"] }
+hyper = { workspace = true, features = ["client", "http1", "server"] }
 rcgen = { workspace = true }
 tempfile = { workspace = true }
 # TLS stack for the CONNECT interception regression tests (see

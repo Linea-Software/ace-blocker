@@ -242,7 +242,6 @@ pub const DEFAULT_PACKS: &[DefaultSitePacks] = &[
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    color_eyre::install()?;
     let subscriber = FmtSubscriber::builder()
         .with_max_level(Level::INFO)
         .finish();

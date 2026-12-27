@@ -111,8 +111,6 @@ async fn main() {
 }
 
 async fn run() -> eyre::Result<()> {
-    color_eyre::install()?;
-
     // Single instance guard for the engine.
     #[cfg(not(debug_assertions))]
     let _instance_guard = match ace_engine::platform::acquire_single_instance("ace-engine-full-mode")?

@@ -37,7 +37,6 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> mitm_proxy::Result<()> {
-    color_eyre::install()?;
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
