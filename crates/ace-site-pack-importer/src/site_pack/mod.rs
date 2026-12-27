@@ -897,6 +897,29 @@ mod tests {
         assert!(pack.db.lock().unwrap().is_some());
     }
 
+    fn remove_file_waiting_for_pool_release(path: &Path) {
+        // `r2d2` executes `add_connection` and `reap_connections` on the shared
+        // `ScheduledThreadPool` (`ace-sqlite-*`). Those workers hold an upgraded
+        // `Arc<SharedPool>` and can keep the SQLite handle open briefly after
+        // `wait_for_initialization()` returns or `release_idle_db()` drops the
+        // pool. On Windows that surfaces as `ERROR_SHARING_VIOLATION` (os error 32).
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match std::fs::remove_file(path) {
+                Ok(()) => return,
+                Err(error)
+                    if cfg!(windows)
+                        && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("failed to remove {}: {error}", path.display()),
+            }
+        }
+    }
+
     #[test]
     fn missing_idle_database_is_an_error_and_is_never_recreated() {
         let temp = tempfile::tempdir().unwrap();
@@ -905,7 +928,7 @@ mod tests {
         let pack = test_pack(temp.path());
         pack.release_idle_db().unwrap();
 
-        std::fs::remove_file(&path).unwrap();
+        remove_file_waiting_for_pool_release(&path);
         assert!(pack.try_blocking_result("uncached.example").is_err());
         assert!(!path.exists());
     }
