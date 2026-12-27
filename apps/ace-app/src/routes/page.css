@@ -1,15 +1,17 @@
-h2 {
-    font-family: var(--font-sans);
-}
-
 .control-dashboard {
     display: grid;
     gap: 14px;
 }
 
-.status-band,
-.surface-panel,
-.resistance-strip {
+.control-dashboard h2,
+.control-dashboard h3 {
+    font-family: var(--font-sans);
+}
+
+.control-dashboard .status-band,
+.control-dashboard .surface-panel,
+.control-dashboard .resistance-strip,
+.control-dashboard .quick-link {
     min-width: 0;
     overflow: hidden;
     border: 1px solid var(--border);
@@ -17,169 +19,365 @@ h2 {
     background: var(--card);
 }
 
-.status-band {
+/* ── Top Status Band ─────────────────────────────────────────────────── */
+
+.control-dashboard .status-band {
     display: flex;
     align-items: center;
-    gap: 17px;
-    padding: 18px 22px;
+    gap: 16px;
+    padding: 16px 20px;
     border-top: 3px solid var(--ace-success);
 }
 
-.status-band.quiet {
+.control-dashboard .status-band.quiet {
     border-top-color: var(--muted-foreground);
 }
 
-.status-icon {
+.control-dashboard .status-icon {
     display: grid;
-    width: 46px;
-    height: 46px;
+    width: 42px;
+    height: 42px;
     flex: none;
     place-items: center;
-    border: 1px solid
-        color-mix(in srgb, var(--foreground) 35%, var(--border));
+    border: 1px solid color-mix(in srgb, var(--ace-success) 40%, var(--border));
     border-radius: 5px;
     background: color-mix(in srgb, var(--ace-success) 10%, var(--card));
-    color: var(--foreground);
+    color: var(--ace-success);
 }
 
-.quiet .status-icon {
+.control-dashboard .status-band.quiet .status-icon {
     border-color: var(--border);
     background: var(--muted);
     color: var(--muted-foreground);
 }
 
-.status-copy {
+.control-dashboard .status-copy {
     min-width: 0;
     flex: 1 1 auto;
 }
 
-.status-copy h2 {
+.control-dashboard .status-copy h2 {
     margin: 0;
-    font-size: 25px;
+    font-size: 20px;
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 1.25;
 }
 
-.status-copy p {
-    max-width: 570px;
-    margin: 5px 0 0;
+.control-dashboard .status-copy p {
+    max-width: 560px;
+    margin: 3px 0 0;
     color: var(--muted-foreground);
     font-size: 12px;
-    line-height: 1.5;
+    line-height: 1.45;
 }
 
-.status-metrics {
+.control-dashboard .status-actions {
+    flex: none;
+}
+
+.control-dashboard .engine-ready-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border: 1px solid color-mix(in srgb, var(--ace-success) 35%, var(--border));
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--ace-success) 8%, var(--card));
+    color: var(--ace-success);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.control-dashboard .ready-dot,
+.control-dashboard .coverage-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--ace-success);
+    flex: none;
+}
+
+.control-dashboard .status-metrics {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 23px;
-    padding-left: 23px;
+    gap: 20px;
+    padding-left: 20px;
     border-left: 1px solid var(--border);
 }
 
-.inline-metric {
+.control-dashboard .inline-metric {
     display: grid;
-    gap: 4px;
+    gap: 3px;
     text-align: right;
 }
 
-.inline-metric strong {
+.control-dashboard .inline-metric strong {
     font-family: "IBM Plex Mono", monospace;
-    font-size: 21px;
+    font-size: 19px;
     font-weight: 600;
     line-height: 1.15;
     white-space: nowrap;
 }
 
-.inline-metric strong span {
+.control-dashboard .inline-metric strong span {
     color: var(--muted-foreground);
     font-size: 13px;
     font-weight: 400;
 }
 
-.inline-metric small {
+.control-dashboard .inline-metric small {
     color: var(--muted-foreground);
     font-size: 10px;
-    line-height: 1.4;
+    line-height: 1.35;
+    white-space: nowrap;
 }
 
-.dashboard-grid {
+/* ── Main Two-Column Grid ────────────────────────────────────────────── */
+
+.control-dashboard .dashboard-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.65fr) minmax(285px, 0.9fr);
+    grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr);
     align-items: start;
     gap: 14px;
 }
 
-.enforcement-column {
+.control-dashboard .primary-column,
+.control-dashboard .side-column {
     display: grid;
     min-width: 0;
     gap: 14px;
 }
 
-.panel-heading {
+/* ── Panel Headers ───────────────────────────────────────────────────── */
+
+.control-dashboard .panel-heading {
     display: flex;
-    min-height: 62px;
+    min-height: 52px;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 15px 19px;
+    gap: 10px;
+    padding: 12px 18px;
     border-bottom: 1px solid var(--border);
 }
 
-.panel-heading h2 {
-    margin: 0;
-    font-size: 21px;
-    font-weight: 600;
-    line-height: 1.2;
+.control-dashboard .panel-heading.compact {
+    min-height: 46px;
+    padding: 10px 16px;
 }
 
-.panel-heading :global(svg) {
+.control-dashboard .panel-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.control-dashboard .panel-heading h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.control-dashboard .panel-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.control-dashboard .panel-heading svg {
     color: var(--muted-foreground);
     flex: none;
 }
 
-.panel-link {
+.control-dashboard .panel-heading-actions {
     display: inline-flex;
-    flex: none;
     align-items: center;
-    gap: 6px;
+    gap: 12px;
+    flex: none;
+}
+
+.control-dashboard .header-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--muted);
     color: var(--foreground);
     font-size: 12px;
     font-weight: 600;
     text-decoration: none;
+    white-space: nowrap;
+    transition: background 140ms ease, border-color 140ms ease;
 }
 
-.panel-link:hover {
+.control-dashboard .header-action-btn:hover {
+    border-color: var(--foreground);
+}
+
+.control-dashboard .panel-link {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.control-dashboard .panel-link:hover {
+    color: var(--foreground);
     text-decoration: underline;
     text-underline-offset: 3px;
 }
 
-.enforcement-list {
+/* ── Policies List ───────────────────────────────────────────────────── */
+
+.control-dashboard .enforcement-list {
     display: grid;
 }
 
-.enforcement-row {
+.control-dashboard .enforcement-row {
     display: grid;
     position: relative;
     min-width: 0;
-    min-height: 65px;
+    min-height: 62px;
     grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 12px;
-    padding: 11px 16px 11px 20px;
+    padding: 12px 16px 12px 20px;
     border-bottom: 1px solid var(--border);
     color: var(--foreground);
     text-decoration: none;
     transition: background 140ms ease;
 }
 
-.enforcement-row:last-child {
+.control-dashboard .enforcement-row:last-child {
     border-bottom: 0;
 }
 
-.preview-footer {
+.control-dashboard .enforcement-row:hover,
+.control-dashboard .preview-footer:hover,
+.control-dashboard .resistance-strip:hover,
+.control-dashboard .quick-link:hover {
+    background: color-mix(in srgb, var(--muted) 65%, transparent);
+}
+
+.control-dashboard .policy-rail {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    background: var(--muted-foreground);
+}
+
+.control-dashboard .enforcement-row.state-enforcing .policy-rail {
+    background: var(--ace-success);
+}
+
+.control-dashboard .enforcement-row.state-paused .policy-rail {
+    opacity: 0.45;
+}
+
+.control-dashboard .policy-copy {
+    min-width: 0;
+    display: grid;
+    gap: 4px;
+}
+
+.control-dashboard .policy-title-line {
     display: flex;
-    min-height: 44px;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.control-dashboard .policy-title-line strong {
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.control-dashboard .policy-state-tag {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+}
+
+.control-dashboard .policy-state-tag.state-enforcing {
+    background: color-mix(in srgb, var(--ace-success) 14%, var(--card));
+    color: var(--ace-success);
+}
+
+.control-dashboard .policy-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    color: var(--muted-foreground);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.control-dashboard .policy-facts span:not(:last-child)::after {
+    content: "·";
+    margin-left: 10px;
+    opacity: 0.6;
+}
+
+.control-dashboard .sealed-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.control-dashboard .sealed-note.locked {
+    color: var(--foreground);
+}
+
+.control-dashboard .row-arrow {
+    color: var(--muted-foreground);
+    flex: none;
+}
+
+.control-dashboard .preview-footer {
+    display: flex;
+    min-height: 42px;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -191,377 +389,401 @@ h2 {
     text-decoration: none;
 }
 
-.enforcement-row:hover,
-.preview-footer:hover,
-.resistance-strip:hover {
-    background: color-mix(in srgb, var(--muted) 65%, transparent);
+/* ── Empty State Setup Card ──────────────────────────────────────────── */
+
+.control-dashboard .setup-card {
+    display: grid;
+    gap: 18px;
+    padding: 22px 20px;
 }
 
-.policy-rail {
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 4px;
-    background: var(--ace-success);
+.control-dashboard .setup-card-body {
+    display: grid;
+    gap: 8px;
 }
 
-.policy-copy {
+.control-dashboard .setup-card h3 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.control-dashboard .setup-card p {
+    margin: 0;
+    max-width: 500px;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.control-dashboard .setup-capabilities {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.control-dashboard .setup-capabilities li {
+    padding: 4px 9px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--foreground);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+}
+
+.control-dashboard .setup-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.control-dashboard .primary-cta {
+    display: inline-flex;
+    min-height: 38px;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border: 1px solid var(--foreground);
+    border-radius: 5px;
+    background: var(--foreground);
+    color: var(--background);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: opacity 140ms ease;
+}
+
+.control-dashboard .primary-cta:hover {
+    opacity: 0.9;
+}
+
+/* ── Resistance Mode Card ────────────────────────────────────────────── */
+
+.control-dashboard .resistance-strip {
+    display: grid;
+    gap: 10px;
+    padding: 15px 16px;
+    color: var(--foreground);
+    text-decoration: none;
+    transition: background 140ms ease;
+}
+
+.control-dashboard .resistance-strip.active {
+    border-left: 4px solid var(--ace-success);
+    padding-left: 14px;
+}
+
+.control-dashboard .resistance-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.control-dashboard .resistance-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
     min-width: 0;
 }
 
-.policy-copy strong,
-.policy-facts {
-    display: block;
+.control-dashboard .resistance-icon {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    flex: none;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--foreground);
 }
 
-.policy-copy strong {
-    overflow: hidden;
-    font-family: var(--font-sans);
-    font-size: 18px;
+.control-dashboard .resistance-title-group strong {
+    font-size: 15px;
     font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
-.policy-facts {
-    margin-top: 3px;
+.control-dashboard .resistance-badge {
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--muted);
     color: var(--muted-foreground);
     font-family: "IBM Plex Mono", monospace;
-    font-size: 10px;
-    line-height: 1.4;
-}
-
-.policy-facts span {
-    margin-inline: 5px;
-}
-
-.sealed-note {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--muted-foreground);
     font-size: 11px;
     font-weight: 600;
     white-space: nowrap;
 }
 
-.enforcement-row :global(.row-arrow) {
-    color: var(--muted-foreground);
+.control-dashboard .resistance-badge.on {
+    background: color-mix(in srgb, var(--ace-success) 14%, var(--card));
+    color: var(--ace-success);
 }
 
-.empty-enforcement {
-    display: grid;
-    min-height: 175px;
-    place-items: center;
-    align-content: center;
-    gap: 7px;
-    padding: 21px;
-    text-align: center;
-}
-
-.empty-enforcement :global(svg),
-.upcoming-empty :global(svg) {
-    color: var(--muted-foreground);
-}
-
-.empty-enforcement strong {
-    font-family: var(--font-sans);
-    font-size: 18px;
-    font-weight: 600;
-}
-
-.empty-enforcement p {
-    max-width: 360px;
+.control-dashboard .resistance-desc {
     margin: 0;
     color: var(--muted-foreground);
     font-size: 12px;
     line-height: 1.45;
 }
 
-.empty-action {
-    display: inline-flex;
-    min-height: 34px;
+.control-dashboard .resistance-meta {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    margin-top: 7px;
-    padding: 0 11px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
+    gap: 8px 12px;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
+.control-dashboard .resistance-lock {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--foreground);
+}
+
+.control-dashboard .resistance-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
     color: var(--foreground);
     font-size: 12px;
     font-weight: 600;
-    text-decoration: none;
 }
 
-.empty-action:hover {
-    background: var(--muted);
-}
+/* ── Upcoming Schedule & Commitments Card ────────────────────────────── */
 
-.upcoming-list {
+.control-dashboard .upcoming-list {
     display: grid;
     margin: 0;
     padding: 0;
     list-style: none;
 }
 
-.upcoming-list li {
+.control-dashboard .upcoming-list li {
     display: grid;
     position: relative;
-    grid-template-columns: 4px minmax(0, 1fr);
-    gap: 3px 11px;
-    align-items: center;
-    padding: 13px 18px;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 10px;
+    padding: 11px 16px 11px 18px;
     border-bottom: 1px solid var(--border);
 }
 
-.upcoming-list li:last-child {
+.control-dashboard .upcoming-list li:last-child {
     border-bottom: 0;
 }
 
-.timeline-rail {
-    grid-row: span 2;
-    align-self: stretch;
-    border-radius: 3px;
+.control-dashboard .timeline-rail {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
     background: var(--border);
 }
 
-.upcoming-list li.next .timeline-rail {
-    background: var(--ace-success);
+.control-dashboard .upcoming-list li.next .timeline-rail {
+    background: var(--ace-info, #426784);
 }
 
-.upcoming-list time {
+.control-dashboard .upcoming-list time {
     color: var(--muted-foreground);
     font-family: "IBM Plex Mono", monospace;
     font-size: 11px;
-    line-height: 1.4;
+    white-space: nowrap;
 }
 
-.upcoming-list li.next time {
-    color: var(--foreground);
-    font-size: 16px;
-    font-weight: 600;
-}
-
-.upcoming-copy {
+.control-dashboard .upcoming-copy {
     display: grid;
     min-width: 0;
     gap: 2px;
 }
 
-.upcoming-copy strong {
+.control-dashboard .upcoming-copy strong {
     overflow: hidden;
-    font-family: var(--font-sans);
-    font-size: 16px;
+    font-size: 13px;
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.upcoming-copy small {
+.control-dashboard .upcoming-copy small {
     color: var(--muted-foreground);
     font-size: 11px;
 }
 
-.upcoming-empty {
-    display: flex;
-    min-height: 65px;
-    align-items: center;
+.control-dashboard .commitments-body {
+    display: grid;
     gap: 10px;
-    padding: 14px 18px;
-    color: var(--muted-foreground);
+    padding: 14px 16px;
 }
 
-.upcoming-empty svg {
-    flex: none;
-}
-
-.upcoming-empty p {
-    min-width: 0;
-    margin: 0;
-    font-size: 12px;
-    line-height: 1.5;
-}
-
-.resistance-strip {
-    display: flex;
-    flex-wrap: wrap;
-    min-height: 61px;
+.control-dashboard .coverage-pill {
+    display: inline-flex;
     align-items: center;
-    gap: 13px;
-    padding: 11px 17px;
+    gap: 7px;
+    width: fit-content;
+    padding: 4px 9px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--ace-success) 10%, var(--card));
+    color: var(--ace-success);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.control-dashboard .commitments-summary {
+    display: grid;
+    gap: 4px;
+}
+
+.control-dashboard .commitments-summary strong {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.control-dashboard .commitments-summary p {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.control-dashboard .commitments-date {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px !important;
+}
+
+/* ── Quick Links ─────────────────────────────────────────────────────── */
+
+.control-dashboard .quick-links {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.control-dashboard .quick-link {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 9px 12px;
     color: var(--foreground);
+    font-size: 12px;
+    font-weight: 600;
     text-decoration: none;
     transition: background 140ms ease;
 }
 
-.resistance-icon {
-    display: grid;
-    width: 34px;
-    height: 34px;
-    flex: none;
-    place-items: center;
-    border: 1px solid var(--border);
-    border-radius: 4px;
+.control-dashboard .quick-link span {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.control-dashboard .quick-link svg {
     color: var(--muted-foreground);
-}
-
-.resistance-strip > strong {
-    min-width: 0;
-    font-family: var(--font-sans);
-    font-size: 18px;
-    font-weight: 600;
-}
-
-.resistance-lock {
-    display: inline-flex;
-    min-width: 0;
-    align-items: center;
-    gap: 6px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-}
-
-.resistance-lock :global(svg) {
     flex: none;
 }
 
-.resistance-strip > .resistance-state {
-    margin-left: auto;
-    color: var(--muted-foreground);
-    font-size: 12px;
-    font-weight: 600;
-    white-space: normal;
-}
-
-.resistance-strip > :global(svg) {
-    flex: none;
-    color: var(--muted-foreground);
-}
+/* ── Offline / Error Board ───────────────────────────────────────────── */
 
 .offline-board {
     display: flex;
-    gap: 13px;
-    padding: 18px;
-    border: 1px solid color-mix(in srgb, var(--ace-danger) 38%, var(--border));
-    border-left: 6px solid var(--ace-danger);
-    border-radius: 5px;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
     background: var(--card);
 }
 
+.offline-board svg {
+    color: var(--muted-foreground);
+    flex: none;
+    margin-top: 2px;
+}
+
 .offline-board strong {
-    font-family: var(--font-sans);
-    font-size: 16px;
+    display: block;
+    font-size: 15px;
+    font-weight: 600;
 }
 
 .offline-board p {
     margin: 4px 0 0;
     color: var(--muted-foreground);
-    font-size: 12px;
-}
-
-.offline-board button {
-    min-height: 34px;
-    margin-top: 12px;
-    padding: 0 11px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: transparent;
-    color: var(--foreground);
-    cursor: pointer;
+    font-size: 13px;
+    line-height: 1.5;
 }
 
 .offline-guide-link {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    margin-top: 13px;
+    gap: 5px;
+    margin-top: 10px;
     color: var(--foreground);
     font-size: 12px;
     font-weight: 600;
+    text-decoration: none;
+}
+
+.offline-guide-link:hover {
     text-decoration: underline;
     text-underline-offset: 3px;
 }
 
-.control-dashboard :is(a, button):focus-visible,
-.offline-board :is(a, button):focus-visible {
-    outline: 2px solid var(--foreground);
-    outline-offset: 3px;
-}
+/* ── Responsive (800×600 Tauri default & narrow mobile) ──────────────── */
 
-@container page (max-width: 930px) {
-    .dashboard-grid {
-        grid-template-columns: minmax(0, 1fr);
-    }
-}
-
-@container page (max-width: 700px) {
-    .status-band {
+@media (max-width: 920px) {
+    .control-dashboard .status-band {
         flex-wrap: wrap;
-        padding: 16px;
         gap: 12px;
+        padding: 14px 16px;
     }
 
-    .status-metrics {
+    .control-dashboard .status-metrics {
         width: 100%;
         justify-content: flex-start;
-        gap: 35px;
-        padding: 12px 0 0;
+        gap: 20px;
+        padding: 10px 0 0;
         border-top: 1px solid var(--border);
         border-left: 0;
     }
 
-    .inline-metric {
+    .control-dashboard .inline-metric {
         text-align: left;
     }
+
+    .control-dashboard .dashboard-grid {
+        grid-template-columns: 1fr;
+    }
 }
 
-@container page (max-width: 480px) {
-    .status-icon {
-        width: 40px;
-        height: 40px;
-    }
-
-    .status-copy h2 {
-        font-size: 22px;
-    }
-
-    .status-metrics {
-        justify-content: space-between;
-        gap: 12px;
-    }
-
-    .panel-heading {
+@media (max-width: 520px) {
+    .control-dashboard .panel-heading {
         flex-wrap: wrap;
-        padding: 14px 15px;
     }
 
-    .enforcement-row {
+    .control-dashboard .enforcement-row {
         grid-template-columns: minmax(0, 1fr) auto;
-        padding: 12px 14px 12px 18px;
     }
 
-    .enforcement-row :global(.row-arrow) {
-        display: none;
+    .control-dashboard .sealed-note {
+        grid-column: 1 / -1;
+        width: fit-content;
     }
 
-    .sealed-note {
-        font-size: 10px;
-    }
-
-    .resistance-strip {
-        flex-wrap: wrap;
-        gap: 8px 12px;
-    }
-
-    .resistance-lock {
-        order: 5;
-        flex-basis: 100%;
-        padding-left: 46px;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .enforcement-row,
-    .resistance-strip {
-        transition: none;
+    .control-dashboard .quick-links {
+        grid-template-columns: 1fr;
     }
 }

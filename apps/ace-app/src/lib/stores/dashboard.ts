@@ -21,6 +21,8 @@ class DashboardStore {
     isLocked = false;
     lockEndRaw: string | null = null;
     resistanceStatus: EnforcementStatus = "disabled";
+    scriptsEnabled = 0;
+    scriptsTotal = 0;
 
     constructor() {
         reactiveFields(this, [
@@ -35,6 +37,8 @@ class DashboardStore {
             "isLocked",
             "lockEndRaw",
             "resistanceStatus",
+            "scriptsEnabled",
+            "scriptsTotal",
         ]);
     }
 
@@ -74,6 +78,8 @@ class DashboardStore {
             this.isLocked = settings.isLocked;
             this.lockEndRaw = settings.lockEnd || null;
             this.resistanceStatus = settings.enforcementStatus;
+            this.scriptsEnabled = settings.scriptsEnabled ?? 0;
+            this.scriptsTotal = settings.scriptsTotal ?? 0;
         }
 
         this.isLoading = false;
