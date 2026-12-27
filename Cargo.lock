@@ -170,7 +170,7 @@ name = "ace-html-injection"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "dom_query 0.28.0",
+ "dom_query 0.30.1",
  "http",
  "rand 0.10.5",
  "tracing",

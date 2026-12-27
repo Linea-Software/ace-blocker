@@ -6,7 +6,7 @@ description = "HTML script injection and Content-Security-Policy nonce rewriting
 
 [dependencies]
 base64 = { workspace = true }
-dom_query = { version = "~0.28", default-features = false }
+dom_query = { version = "~0.30", default-features = false }
 http = { workspace = true }
 rand = { workspace = true }
 tracing = { workspace = true }
