@@ -24,7 +24,7 @@
         "@lucide/solid": "^1.95.0",
         "@solidjs/router": "^2.0.1",
         "@solidjs/web": "^2.0.6",
-        "@tauri-apps/api": "^2.13.0",
+        "@tauri-apps/api": "~2.12.5",
         "@tauri-apps/plugin-dialog": "2.8.4",
         "@tauri-apps/plugin-fs": "2.7.1",
         "@tauri-apps/plugin-opener": "~2.7.3",
