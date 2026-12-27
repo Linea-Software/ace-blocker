@@ -18,6 +18,7 @@ pub use common::schedule::{
     Schedule, ScheduleEntry, ScheduleEntryId, bitmask_to_weekday_set, weekday_set_to_bitmask,
 };
 pub use db_error::DBError;
+pub use network_block::{CacheCounters, CacheMetricsSnapshot};
 pub use network_block::regex_rules::RegexRules;
 pub use network_block::uri_hash::UriHash;
 pub use network_block::user_defined_rules::{

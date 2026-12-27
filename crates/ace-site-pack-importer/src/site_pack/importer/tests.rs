@@ -1,10 +1,10 @@
     use super::*;
-    use crate::core::network_block::UriHash;
-    use crate::core::network_block::site_pack::importer::{
+    use ace_core::UriHash;
+    use crate::site_pack::importer::{
         SitePackFormat, SitePackId, SitePackSource, SitePackSourceId, SitePackSourceType,
     };
-    use crate::core::network_block::site_pack::site_pack_db::hash_host;
-    use crate::core::utils::test_http::{TestHttpServer, ok_response, status_response};
+    use crate::site_pack::site_pack_db::hash_host;
+    use crate::test_http::{TestHttpServer, ok_response, status_response};
     use http::StatusCode;
     use std::path::Path;
     use tempfile::tempdir;
@@ -108,11 +108,16 @@
 
     #[tokio::test]
     async fn inline_sources_survive_database_reopen_and_backup_restore() {
-        use crate::db::{
+        use ace_db::{
             EngineDB,
             models::{SitePackModel, SitePackSourceModel},
         };
-        use crate::manager::network::backup::BackupSitePackSource;
+        #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct BackupSitePackSource {
+            source: String,
+            source_type: String,
+            format: String,
+        }
 
         let temp = tempdir().unwrap();
         let db_path = temp.path().join("engine.db");

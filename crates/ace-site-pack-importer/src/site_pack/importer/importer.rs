@@ -6,8 +6,8 @@
 
 use super::stream::{SitePackCreationStatus, SitePackImportPhase, SitePackImportStream};
 use super::{SitePackFormat, SitePackId, SitePackImportError, SitePackSource, SitePackSourceType};
-use crate::core::common::percentage::Percentage;
-use crate::core::network_block::site_pack::site_pack_db::{
+use ace_core::Percentage;
+use crate::site_pack::site_pack_db::{
     EntryModel, NewPackMetaModel, SitePackDB, hash_host_i64,
 };
 
@@ -26,7 +26,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::core::utils::file_download;
+use crate::file_download;
 
 /// Number of hashes accumulated before flushing to SQLite (which uses smaller SQL statements).
 const INSERT_BATCH_SIZE: usize = 50_000;
@@ -100,7 +100,7 @@ struct BatchWriter {
     full_tx: Option<mpsc::Sender<Vec<EntryModel>>>,
     free_rx: mpsc::Receiver<Vec<EntryModel>>,
     cancel: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<Result<WriteStats, crate::db::error::DBError>>>,
+    worker: Option<std::thread::JoinHandle<Result<WriteStats, ace_db::error::DBError>>>,
 }
 
 #[derive(Default)]
@@ -739,7 +739,7 @@ impl Importer {
                     built_at: Utc::now().to_rfc3339(),
                 };
                 db_for_finalize.insert_pack_meta(pack_meta)?;
-                Ok::<i64, crate::db::error::DBError>(entry_count)
+                Ok::<i64, ace_db::error::DBError>(entry_count)
             })
             .await
             {
@@ -798,7 +798,7 @@ fn flush_entry_batch(
     db: &SitePackDB,
     batch: &mut Vec<EntryModel>,
     cancel: &AtomicBool,
-) -> Result<Option<usize>, crate::db::error::DBError> {
+) -> Result<Option<usize>, ace_db::error::DBError> {
     if cancel.load(Ordering::Acquire) {
         batch.clear();
         return Ok(None);

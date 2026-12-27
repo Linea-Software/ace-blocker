@@ -28,8 +28,8 @@ pub enum SitePackImportError {
     BackupFailure { message: String },
 }
 
-impl From<crate::db::error::DBError> for SitePackImportError {
-    fn from(error: crate::db::error::DBError) -> Self {
+impl From<ace_db::error::DBError> for SitePackImportError {
+    fn from(error: ace_db::error::DBError) -> Self {
         SitePackImportError::DatabaseFailure {
             message: error.to_string(),
         }

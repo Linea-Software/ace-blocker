@@ -86,6 +86,7 @@ dependencies = [
  "ace-engine-protocol",
  "ace-html-injection",
  "ace-server-api",
+ "ace-site-pack-importer",
  "ace-site-packs",
  "ace-trusted-time",
  "ace-tun",
@@ -180,6 +181,38 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "ace-site-pack-importer"
+version = "0.1.0"
+dependencies = [
+ "ace-core",
+ "ace-db",
+ "ace-domain-blocklist",
+ "ace-engine-protocol",
+ "ace-site-packs",
+ "async-stream",
+ "bytes",
+ "chrono",
+ "diesel",
+ "futures",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "moka",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

@@ -1,0 +1,39 @@
+[package]
+name = "ace-site-pack-importer"
+version = "0.1.0"
+edition = "2024"
+description = "Site-pack container, outbound download utilities, and streaming blocklist importer for ACE"
+
+[features]
+default = ["bundled-sqlite"]
+bundled-sqlite = ["ace-db/bundled-sqlite", "ace-site-packs/bundled-sqlite"]
+
+[dependencies]
+ace-core = { path = "../ace-core" }
+ace-db = { path = "../ace-db", default-features = false }
+ace-domain-blocklist = { path = "../ace-domain-blocklist" }
+ace-engine-protocol = { path = "../ace-engine-protocol" }
+ace-site-packs = { path = "../ace-site-packs", default-features = false }
+async-stream = "~0.3"
+bytes = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+moka = { workspace = true }
+reqwest = { workspace = true, features = ["rustls", "http2", "json", "stream"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+zip = { version = "~9.0", default-features = false, features = ["zstd", "deflate"] }
+
+[dev-dependencies]
+diesel = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }

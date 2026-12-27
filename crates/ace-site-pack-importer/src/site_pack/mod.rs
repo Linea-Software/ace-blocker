@@ -1,10 +1,10 @@
 pub mod importer;
 pub use ace_site_packs::site_pack_db;
 
-use crate::core::common::domain_types::{RemoteSitePackId, SitePackVersion};
-use crate::core::network_block::site_pack::site_pack_db::SitePackDB;
-use crate::core::network_block::{BlockingResult, CacheCounters, CacheMetricsSnapshot, UriHash};
-use crate::db::error::DBError;
+use ace_core::common::domain_types::{RemoteSitePackId, SitePackVersion};
+use ace_core::{BlockingResult, CacheCounters, CacheMetricsSnapshot, UriHash};
+use ace_db::error::DBError;
+use crate::site_pack::site_pack_db::SitePackDB;
 pub use importer::{
     Importer, SitePackCreationStatus, SitePackFormat, SitePackId, SitePackImportError,
     SitePackImportStream, SitePackSource,
@@ -20,9 +20,11 @@ use zip::ZipArchive;
 
 /// Name of the SQLite database file inside a site pack's directory.
 const PACK_DB_FILE: &str = "pack.db";
+/// Marker file placed next to `pack.db` when a site pack was seeded from an installer bundle.
+pub const BUNDLED_MARKER_FILE: &str = ".bundled";
 
 /// Canonical editions whose Extended release includes the Basic category.
-pub(crate) fn extended_category_remote_id(id: &str) -> Option<&'static str> {
+pub fn extended_category_remote_id(id: &str) -> Option<&'static str> {
     match id {
         "pack-adult-free" => Some("pack-adult-pro"),
         "pack-gambling-free" => Some("pack-gambling-pro"),
@@ -152,7 +154,7 @@ impl SitePack {
             db: Mutex::new(db),
             cached_entry_count: Mutex::new(cached_entry_count),
             membership_cache: moka::sync::Cache::builder()
-                .max_capacity(crate::core::common::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
+                .max_capacity(ace_core::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
                 .build(),
             cache_counters: CacheCounters::default(),
             sources,
@@ -210,7 +212,7 @@ impl SitePack {
             db: Mutex::new(db),
             cached_entry_count: Mutex::new(cached_entry_count),
             membership_cache: moka::sync::Cache::builder()
-                .max_capacity(crate::core::common::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
+                .max_capacity(ace_core::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
                 .build(),
             cache_counters: CacheCounters::default(),
             sources,
@@ -223,7 +225,7 @@ impl SitePack {
     /// staged import has not completed yet so a failed or cancelled import
     /// never marks an empty pack as synced.
     #[expect(clippy::too_many_arguments)]
-    pub(crate) fn from_unsynced(
+    pub fn from_unsynced(
         id: SitePackId,
         remote_id: Option<RemoteSitePackId>,
         name: String,
@@ -248,7 +250,7 @@ impl SitePack {
             db: Mutex::new(None),
             cached_entry_count: Mutex::new(None),
             membership_cache: moka::sync::Cache::builder()
-                .max_capacity(crate::core::common::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
+                .max_capacity(ace_core::constants::SITE_PACK_MEMBERSHIP_CACHE_MAX_SIZE)
                 .build(),
             cache_counters: CacheCounters::default(),
             sources,
@@ -283,7 +285,7 @@ impl SitePack {
     }
 
     /// Release connections, not persisted coverage or cached decisions.
-    pub(crate) fn release_idle_db(&self) -> Result<(), DBError> {
+    pub fn release_idle_db(&self) -> Result<(), DBError> {
         let mut guard = self
             .db
             .lock()
@@ -295,13 +297,13 @@ impl SitePack {
     }
 
     /// Validate that an existing pack opens before attaching it to live policy.
-    pub(crate) fn ensure_db_open(&self) -> Result<(), DBError> {
+    pub fn ensure_db_open(&self) -> Result<(), DBError> {
         self.opened_db().map(|_| ())
     }
 
     /// Returns a cached membership decision without touching SQLite or opening
     /// an idle pool. Returns `None` on a cache miss when `db_available` is true.
-    pub(crate) fn peek_blocking_result(&self, host: &str) -> Option<BlockingResult> {
+    pub fn peek_blocking_result(&self, host: &str) -> Option<BlockingResult> {
         if !self.db_available {
             return Some(BlockingResult::NotBlocked);
         }
@@ -429,7 +431,7 @@ impl SitePack {
     /// On failure, the staging directory is cleaned up before returning `Err`.
     /// On success, the caller owns the returned staging directory and should
     /// activate it via [`Self::install_staged_db`].
-    pub(crate) fn stage_and_validate_backup(
+    pub fn stage_and_validate_backup(
         archive_path: &Path,
         live_db_path: &Path,
         pack_id: &SitePackId,
@@ -496,7 +498,7 @@ impl SitePack {
 
     /// Activates a completed database built beside the live pack.
     /// The caller removes the staging directory on failure or cancellation.
-    pub(crate) fn install_staged_db(
+    pub fn install_staged_db(
         &mut self,
         staging_dir: &Path,
     ) -> Result<(), SitePackImportError> {
@@ -545,7 +547,7 @@ impl SitePack {
 ///
 /// On any failure after moving `live_dir` aside, `old_dir` is restored back to
 /// `live_dir`. On success, `old_dir` is removed on a best-effort basis.
-pub(crate) fn swap_pack_directory<F>(
+pub fn swap_pack_directory<F>(
     live_dir: &Path,
     staging_dir: &Path,
     old_dir: &Path,
@@ -572,7 +574,7 @@ where
         }
         return Err(error);
     }
-    if let Err(error) = crate::core::utils::remove_superseded_dir(old_dir) {
+    if let Err(error) = crate::remove_superseded_dir(old_dir) {
         warn!(
             "failed to delete superseded site list database at {}: {}",
             old_dir.display(),
@@ -599,7 +601,7 @@ const MAX_BACKUP_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// backslashes are rejected outright (defense in depth against malicious
 /// archives — see also `file_download::extract_zip_safely`), and the
 /// extracted size is capped. Returns the path of the staged database file.
-pub(crate) fn stage_backup_archive(
+pub fn stage_backup_archive(
     archive_path: &Path,
     staging_dir: &Path,
 ) -> Result<PathBuf, SitePackImportError> {
@@ -657,10 +659,36 @@ pub(crate) fn stage_backup_archive(
     })
 }
 
+impl TryFrom<&SitePack> for ace_engine_protocol::schemas::SitePackSchema {
+    type Error = DBError;
+
+    fn try_from(pack: &SitePack) -> Result<Self, Self::Error> {
+        let is_bundled = pack.get_db_path().join(BUNDLED_MARKER_FILE).is_file();
+        Ok(Self {
+            id: pack.get_id().to_string(),
+            name: pack.get_name().to_string(),
+            description: pack.get_description().unwrap_or_default().to_string(),
+            icon: pack.get_icon().map(str::to_string).or_else(|| {
+                pack.is_remote()
+                    .then(|| ace_db::site_pack_repo::derive_icon_from_name(pack.get_name()))
+                    .flatten()
+            }),
+            is_synced: pack.is_synced(),
+            is_bundled,
+            entries_count: pack.get_entry_count()?,
+            requires_pro: pack.requires_pro(),
+            is_remote: pack.is_remote(),
+            last_updated_at: pack.get_last_updated_at().map(|dt| dt.to_rfc3339()),
+            version: pack.get_version().map(|v| v.to_string()),
+            is_locked: false,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::network_block::site_pack::site_pack_db::{NewPackMetaModel, hash_host};
+    use crate::site_pack::site_pack_db::{NewPackMetaModel, hash_host};
     use chrono::Utc;
 
     fn make_valid_pack_db(db_path: &Path, hosts: &[&str]) {
@@ -772,8 +800,7 @@ mod tests {
 
         // Listing and schema serialization read metadata without reopening a pool.
         for _ in 0..3 {
-            let schema = crate::service::api::schemas::SitePackSchema::try_from(&pack).unwrap();
-            assert_eq!(schema.entries_count, 1);
+            assert_eq!(pack.get_entry_count().unwrap(), 1);
             assert!(pack.db.lock().unwrap().is_none());
         }
 

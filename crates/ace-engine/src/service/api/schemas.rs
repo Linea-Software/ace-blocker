@@ -32,45 +32,6 @@ pub fn network_block_to_schema(
     }
 }
 
-impl TryFrom<&crate::core::network_block::site_pack::SitePack> for SitePackSchema {
-    type Error = crate::db::error::DBError;
-    fn try_from(
-        pack: &crate::core::network_block::site_pack::SitePack,
-    ) -> Result<Self, Self::Error> {
-        // The bundle-origin label reflects disk state: a `.bundled` marker
-        // file exists next to `pack.db` exactly while the data came from the
-        // installer bundle (any engine update swaps the whole directory and
-        // clears it).
-        let is_bundled = pack
-            .get_db_path()
-            .join(crate::service::bundled_site_packs::BUNDLED_MARKER_FILE)
-            .is_file();
-        Ok(Self {
-            id: pack.get_id().to_string(),
-            name: pack.get_name().to_string(),
-            description: pack.get_description().unwrap_or_default().to_string(),
-            // Older managed packs may have been registered before the engine
-            // supported their canonical icon slug. Keep user-imported icons
-            // untouched, but derive a stable display icon for remote packs.
-            icon: pack.get_icon().map(str::to_string).or_else(|| {
-                pack.is_remote()
-                    .then(|| crate::db::site_pack_repo::derive_icon_from_name(pack.get_name()))
-                    .flatten()
-            }),
-            is_synced: pack.is_synced(),
-            is_bundled,
-            entries_count: pack.get_entry_count()?,
-            requires_pro: pack.requires_pro(),
-            is_remote: pack.is_remote(),
-            last_updated_at: pack.get_last_updated_at().map(|dt| dt.to_rfc3339()),
-            version: pack.get_version().map(|v| v.to_string()),
-            // Default false; the route enriches it with the manager's lock
-            // predicate (a bare SitePack cannot know which blocks reference it).
-            is_locked: false,
-        })
-    }
-}
-
 // --- Lock state schema (already has From<core::LockState>) ---
 
 pub fn network_list_lock_schema_from_lock(

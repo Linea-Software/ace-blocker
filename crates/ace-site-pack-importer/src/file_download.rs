@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio::{fs::File, io::AsyncWriteExt};
 use tracing::{error, info, warn};
 
-use crate::core::common::percentage::Percentage;
+use ace_core::Percentage;
 
 pub type DownloadError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -373,7 +373,7 @@ pub fn extract_zip_safely(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::utils::test_http::{TestHttpServer, ok_response, stream_body};
+    use crate::test_http::{TestHttpServer, ok_response, stream_body};
     use bytes::Bytes;
     use futures::StreamExt;
     use http::{Response, StatusCode};

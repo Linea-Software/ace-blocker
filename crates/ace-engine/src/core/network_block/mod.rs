@@ -1,7 +1,7 @@
 //! Per-block rule evaluation. Activation (enabled flag and schedule) and
 //! mutation guards (locks) are applied by the caller, not by URI matching.
 
-pub mod site_pack;
+pub use ace_site_pack_importer::site_pack;
 pub use ace_core::network_block::{regex_rules, uri_hash, user_defined_rules};
 
 use chrono::{DateTime, Local};
@@ -30,37 +30,7 @@ pub use ace_core::NetworkBlockId;
 
 pub use ace_engine_protocol::types::ScheduleMode;
 
-/// A cache's cumulative counters and current approximate number of entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CacheMetricsSnapshot {
-    pub hits: u64,
-    pub misses: u64,
-    pub entries: u64,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct CacheCounters {
-    hits: AtomicU64,
-    misses: AtomicU64,
-}
-
-impl CacheCounters {
-    pub(crate) fn record_hit(&self) {
-        self.hits.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn record_miss(&self) {
-        self.misses.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn snapshot(&self, entries: u64) -> CacheMetricsSnapshot {
-        CacheMetricsSnapshot {
-            hits: self.hits.load(Ordering::Relaxed),
-            misses: self.misses.load(Ordering::Relaxed),
-            entries,
-        }
-    }
-}
+pub use ace_core::{CacheCounters, CacheMetricsSnapshot};
 
 /// One independently scheduled rule set with shared site-pack handles.
 /// URI decisions are cached per block, separately from activation checks.
