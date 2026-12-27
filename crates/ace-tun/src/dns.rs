@@ -89,12 +89,21 @@ impl DnsCache {
             map.retain(|_, entry| entry.expires_at() > now);
             let high_watermark = MAX_DNS_CACHE_IPS * 9 / 10;
             if map.len() >= high_watermark {
-                // DNS snooping is advisory; evict a batch so we do not run an
-                // O(MAX_DNS_CACHE_IPS) retain scan on every subsequent insert.
-                let evict_count = (map.len() - high_watermark).max(MAX_DNS_CACHE_IPS / 10);
-                let keys_to_remove: Vec<IpAddr> = map.keys().take(evict_count).copied().collect();
-                for stale_ip in keys_to_remove {
-                    map.remove(&stale_ip);
+                // Evict the oldest-expiring entries (least recently refreshed) in a
+                // batch so we neither scan on every insert nor drop fresh IPs.
+                let evict_count = (map.len() - high_watermark)
+                    .max(MAX_DNS_CACHE_IPS / 10)
+                    .min(map.len());
+                if evict_count > 0 {
+                    let mut by_expiry: Vec<(IpAddr, Instant)> = map
+                        .iter()
+                        .map(|(&ip, entry)| (ip, entry.expires_at()))
+                        .collect();
+                    let cutoff = evict_count - 1;
+                    by_expiry.select_nth_unstable_by_key(cutoff, |&(_, expires_at)| expires_at);
+                    for &(stale_ip, _) in &by_expiry[..evict_count] {
+                        map.remove(&stale_ip);
+                    }
                 }
             }
         }
@@ -421,6 +430,19 @@ mod tests {
         }
         assert!(cache.len() <= MAX_DNS_CACHE_IPS);
         assert!(cache.len() >= MAX_DNS_CACHE_IPS * 8 / 10);
+    }
+
+    #[test]
+    fn dns_cache_evicts_oldest_expiring_entries_first() {
+        let cache = DnsCache::default();
+        let oldest_ip = IpAddr::V4(Ipv4Addr::from(0));
+        let newest_ip = IpAddr::V4(Ipv4Addr::from(MAX_DNS_CACHE_IPS as u32));
+        for value in 0..(MAX_DNS_CACHE_IPS as u32) {
+            cache.store(IpAddr::V4(Ipv4Addr::from(value)), "example.com");
+        }
+        cache.store(newest_ip, "fresh.example");
+        assert!(cache.lookup(oldest_ip).is_none());
+        assert_eq!(cache.lookup(newest_ip).as_deref(), Some("fresh.example"));
     }
 
     #[test]
