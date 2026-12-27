@@ -96,7 +96,7 @@ tracing-subscriber = { workspace = true, features = [
   "registry",
 ] }
 uuid = { workspace = true }
-zip = { version = "~9.0", default-features = false, features = ["zstd", "deflate"] }
+zip = { version = "~9.10", default-features = false, features = ["zstd", "deflate"] }
 eyre = { workspace = true }
 async-trait = { workspace = true }
 moka = { workspace = true }
