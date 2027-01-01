@@ -26,7 +26,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zip = { version = "~9.0", default-features = false, features = ["deflate"] }
+zip = { version = "~9.10", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 http = { workspace = true }

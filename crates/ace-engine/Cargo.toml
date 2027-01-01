@@ -76,7 +76,7 @@ openapi-to-rust = { version = "~0.24", optional = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
-flate2 = { version = "~1.1", optional = true }
+flate2 = { version = "~1.2", optional = true }
 reqwest = { workspace = true, features = ["rustls", "http2", "json", "stream"] }
 remoc = { workspace = true }
 sha2 = { workspace = true }
@@ -95,7 +95,7 @@ tracing-subscriber = { workspace = true, features = [
   "registry",
 ] }
 uuid = { workspace = true }
-zip = { version = "~9.0", default-features = false, features = ["zstd", "deflate"] }
+zip = { version = "~9.10", default-features = false, features = ["zstd", "deflate"] }
 eyre = { workspace = true }
 async-trait = { workspace = true }
 moka = { workspace = true }
