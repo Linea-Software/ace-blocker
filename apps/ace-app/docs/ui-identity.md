@@ -137,9 +137,9 @@ Keep ordinary panels flat.
 
 ### Meaning
 
-Amber identifies **Pro entitlement and upgrade actions**. Use a solid amber CTA only for a direct upgrade. Keep gated feature controls neutral with a compact amber lock/Pro marker. The brand amber is #FFB000 in both themes; in light mode use dark text on or next to the amber marker instead of darkening the brand color.
+Amber identifies **Pro entitlement and upgrade actions**. Use a solid amber CTA only for a direct upgrade. Keep gated feature controls neutral with a crisp **crown icon** (`Crown`, in readable amber ink `--ace-pro-ink`) and subtle label—never a black lock on a solid yellow box or an aggressive uppercase badge. Reserve lock icons (`LockKeyhole`) strictly for Time Locks and protection seals.
 
-Network Block activity uses a 5px success-green rail, status dot and state text; inactive states use gray. Locks use neutral surfaces, typography and a lock icon, not amber. The Network Block editor uses full-surface inverted contrast for the current step and forward/save actions. Inactive steps have distinct bordered surfaces; completed steps display a check mark. Selected categories and schedule modes use monochrome borders and check/radio indicators. Blue is reserved for informational states. Errors use danger red; informational notices use the information token. Keep focus indicators visible in both themes.
+Network Block activity uses a 4–5px success-green rail, status dot and state text; inactive states use gray. Locks use neutral surfaces, typography and a lock icon, not amber. The Network Block editor is a single-page flow using inverted-contrast segmented controls for Content tabs and Schedule mode, plus a sticky commit bar. Selected categories use monochrome borders and check indicators. Blue is reserved for informational states and Resistance interventions. Errors use danger red; informational notices use the information token. Keep focus indicators visible in both themes.
 
 ## 6. Typography
 

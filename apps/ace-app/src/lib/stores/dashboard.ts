@@ -1,10 +1,14 @@
 import { reactiveFields } from "./reactive-fields";
 import { getDashboardSnapshot } from "$engine-client";
 import {
+    type BlockMetricSummary,
+    type DailyMetricPoint,
     type EnforcementStatus,
     type NetworkBlockSchema,
     type NetworkBlockSnapshot,
 } from "$engine-client";
+
+const EMPTY_HOURLY: number[] = Array.from({ length: 24 }, () => 0);
 
 class DashboardStore {
     isLoading = true;
@@ -12,6 +16,12 @@ class DashboardStore {
     /** Today's aggregate blocked-attempts count (computed locally from block
      *  decisions; no usage or per-site data). */
     blockedAttempts: number = 0;
+    blockedAttemptsDaily: DailyMetricPoint[] = [];
+    resistanceInterventionsDaily: DailyMetricPoint[] = [];
+    resistanceInterventionsToday: number = 0;
+    blockedByBlock: BlockMetricSummary[] = [];
+    blockedByHour: number[] = [...EMPTY_HOURLY];
+
     activeBlocksCount = 0;
     totalBlocksCount = 0;
     networkBlocks: NetworkBlockSchema[] = [];
@@ -29,6 +39,11 @@ class DashboardStore {
             "isLoading",
             "loadError",
             "blockedAttempts",
+            "blockedAttemptsDaily",
+            "resistanceInterventionsDaily",
+            "resistanceInterventionsToday",
+            "blockedByBlock",
+            "blockedByHour",
             "activeBlocksCount",
             "totalBlocksCount",
             "networkBlocks",
@@ -59,6 +74,20 @@ class DashboardStore {
         // Blocked-attempts aggregate (local, block decisions only)
         if (typeof snapshot?.blockedAttempts === "number") {
             this.blockedAttempts = snapshot.blockedAttempts;
+        }
+
+        if (snapshot?.metrics) {
+            this.blockedAttemptsDaily =
+                snapshot.metrics.blockedAttemptsDaily ?? [];
+            this.resistanceInterventionsDaily =
+                snapshot.metrics.resistanceInterventionsDaily ?? [];
+            this.resistanceInterventionsToday =
+                snapshot.metrics.resistanceInterventionsToday ?? 0;
+            this.blockedByBlock = snapshot.metrics.blockedByBlock ?? [];
+            this.blockedByHour =
+                snapshot.metrics.blockedByHour?.length === 24
+                    ? snapshot.metrics.blockedByHour
+                    : [...EMPTY_HOURLY];
         }
 
         // Network blocks

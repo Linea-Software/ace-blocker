@@ -51,7 +51,7 @@ test.describe("Desktop UI friction", () => {
         await expect(label).toHaveText("Create Custom List");
 
         const search = page.getByRole("searchbox", {
-            name: "Search categories and Custom Lists...",
+            name: /Search categories and Custom Lists/,
         });
         await search.fill("social");
         await page.getByRole("button", { name: "Clear search" }).click();
@@ -238,8 +238,10 @@ test.describe("Desktop UI friction", () => {
         const board = page.locator(".control-dashboard");
         await expect(board).toBeVisible();
         await expect(board.locator(".status-band")).toBeVisible();
-        await expect(board.locator(".inline-metric")).toHaveCount(2);
-        await expect(board.locator(".enforcement-row")).toHaveCount(5);
+        await expect(board.locator(".inline-metric")).toHaveCount(4);
+        await expect(board.getByTestId("control-today-coverage")).toBeVisible();
+        await expect(board.getByTestId("control-metrics-panel")).toBeVisible();
+        await expect(board.locator(".enforcement-row")).toHaveCount(6);
         await expect(board.locator(".preview-footer")).toBeVisible();
         await expect(board.locator(".sealed-note")).toHaveCount(1);
         await expect(board.locator(".upcoming-list li")).toHaveCount(4);
@@ -283,7 +285,7 @@ test.describe("Desktop UI friction", () => {
         }
     });
 
-    test("Resistance stays directly below a single active block regardless of upcoming schedules", async ({
+    test("Control keeps policies, local activity charts, and Resistance aligned with a single active block", async ({
         page,
     }) => {
         await page.goto("/");
@@ -319,24 +321,34 @@ test.describe("Desktop UI friction", () => {
             if (scheduled) {
                 await expect(board.locator(".upcoming-list li")).toHaveCount(4);
             } else {
-                await expect(board.locator(".upcoming-empty")).toBeVisible();
+                await expect(board.locator(".commitments-panel")).toBeVisible();
             }
             for (const width of [1600, 1200, 800, 400, 320]) {
                 await page.setViewportSize({ width, height: 800 });
                 const layout = await board.evaluate(node => {
                     const active = node.querySelector(".active-panel")!.getBoundingClientRect();
+                    const metrics = node.querySelector(".metrics-panel")!.getBoundingClientRect();
                     const resistance = node.querySelector(".resistance-strip")!.getBoundingClientRect();
                     return {
-                        gap: resistance.top - active.bottom,
-                        offset: Math.abs(resistance.left - active.left),
-                        widthDifference: Math.abs(resistance.width - active.width),
+                        metricsGap: metrics.top - active.bottom,
+                        metricsOffset: Math.abs(metrics.left - active.left),
+                        metricsWidthDiff: Math.abs(metrics.width - active.width),
+                        topAlignDiff: Math.abs(resistance.top - active.top),
+                        sideBySide: resistance.left >= active.right - 1,
+                        stackedBelow: resistance.top >= metrics.bottom - 1,
                         overflow: node.scrollWidth > node.clientWidth + 1,
                     };
                 });
-                expect(layout.gap).toBeGreaterThanOrEqual(13);
-                expect(layout.gap).toBeLessThanOrEqual(15);
-                expect(layout.offset).toBeLessThanOrEqual(1);
-                expect(layout.widthDifference).toBeLessThanOrEqual(1);
+                expect(layout.metricsGap).toBeGreaterThanOrEqual(13);
+                expect(layout.metricsGap).toBeLessThanOrEqual(15);
+                expect(layout.metricsOffset).toBeLessThanOrEqual(1);
+                expect(layout.metricsWidthDiff).toBeLessThanOrEqual(1);
+                if (width >= 1200) {
+                    expect(layout.sideBySide).toBe(true);
+                    expect(layout.topAlignDiff).toBeLessThanOrEqual(1);
+                } else {
+                    expect(layout.stackedBelow).toBe(true);
+                }
                 expect(layout.overflow).toBe(false);
                 if (width === 1200 || width === 400) {
                     await page.screenshot({
@@ -346,6 +358,34 @@ test.describe("Desktop UI friction", () => {
                 }
             }
         }
+
+        // Capture metrics panel screenshots in both light and dark modes (including tabs).
+        await page.setViewportSize({ width: 1200, height: 900 });
+        const metricsPanel = board.getByTestId("control-metrics-panel");
+        await metricsPanel.scrollIntoViewIfNeeded();
+        for (const dark of [false, true]) {
+            await page.evaluate(
+                (value) => document.documentElement.classList.toggle("dark", value),
+                dark,
+            );
+            await expect(metricsPanel).toHaveCSS(
+                "background-color",
+                dark ? "rgb(32, 45, 69)" : "rgb(249, 248, 244)",
+            );
+            await metricsPanel.getByRole("tab", { name: "14 days" }).click();
+            await page.screenshot({
+                path: `test-results/ui-audit/control-metrics-14d-${dark ? "dark" : "light"}.png`,
+            });
+            await metricsPanel.getByRole("tab", { name: "By hour" }).click();
+            await page.screenshot({
+                path: `test-results/ui-audit/control-metrics-hour-${dark ? "dark" : "light"}.png`,
+            });
+            await metricsPanel.getByRole("tab", { name: "By block" }).click();
+            await page.screenshot({
+                path: `test-results/ui-audit/control-metrics-block-${dark ? "dark" : "light"}.png`,
+            });
+        }
+        await page.evaluate(() => document.documentElement.classList.remove("dark"));
     });
 
     test("Control shows a direct create action without extra panels when empty", async ({
@@ -355,7 +395,7 @@ test.describe("Desktop UI friction", () => {
         await page.goto("/");
 
         // Wait for the initial browser snapshot before replacing its data.
-        await expect(page.locator(".control-dashboard .enforcement-row")).toHaveCount(2);
+        await expect(page.locator(".control-dashboard .enforcement-row")).toHaveCount(3);
 
         // Only simulate the browser's reactive UI stores. No engine IPC is used.
         await page.evaluate(async () => {
@@ -947,6 +987,7 @@ for (const isPro of [false, true]) {
                         if (cmd === "system_locale") return "en-US";
                         if (cmd === "engine_call") {
                             if (args?.op === "getAllSitePacks") return { sitePacks };
+                            if (args?.op === "getDashboardSnapshot") return { blockedAttempts: 0, blocks: [], resistanceModeSettings: null };
                             if (args?.op === "getAccountInfo" || args?.op === "refreshAccount") return { isConnected: pro, isPro: pro, tosAccepted: true };
                             if (args?.op === "ping" || args?.op === "triggerContentUpdate") return null;
                         }
@@ -1013,11 +1054,11 @@ test("Pro upgrade CTA is amber and feature gates stay neutral in both themes", a
         await expect(upgrade).toHaveCSS("color", "rgb(20, 29, 50)");
         await expect(upgrade.locator("svg.lucide-crown")).toBeVisible();
         await expect(gated).toHaveCSS("background-color", dark ? "rgb(32, 45, 69)" : "rgb(249, 248, 244)");
-        await expect(gated.locator(".pro-flag")).toHaveCSS("color", dark ? "rgb(255, 176, 0)" : "rgb(37, 45, 57)");
-        const marker = gated.locator(".pro-flag svg.lucide-lock-keyhole");
+        await expect(gated.locator(".pro-flag")).toHaveCSS("color", dark ? "rgb(255, 197, 51)" : "rgb(154, 93, 0)");
+        const marker = gated.locator(".pro-flag svg.lucide-crown");
         await expect(marker).toBeVisible();
-        await expect(marker).toHaveCSS("background-color", "rgb(255, 176, 0)");
-        await expect(marker).toHaveCSS("color", "rgb(20, 29, 50)");
+        await expect(marker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await expect(marker).toHaveCSS("color", dark ? "rgb(255, 197, 51)" : "rgb(154, 93, 0)");
         await page.screenshot({ path: `test-results/upgrade-palette-${dark ? "dark" : "light"}.png` });
     }
     await upgrade.click();

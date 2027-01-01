@@ -174,6 +174,24 @@ export type CreateSitePackRequest = {
     sources: Array<BaseSitePackSourceSchema>;
 };
 
+export type DailyMetricPoint = {
+    date: string;
+    count: number;
+};
+
+export type BlockMetricSummary = {
+    networkBlockId: string;
+    attemptsLast7Days: number;
+};
+
+export type DashboardMetrics = {
+    blockedAttemptsDaily: Array<DailyMetricPoint>;
+    resistanceInterventionsDaily: Array<DailyMetricPoint>;
+    resistanceInterventionsToday: number;
+    blockedByBlock: Array<BlockMetricSummary>;
+    blockedByHour: Array<number>;
+};
+
 /**
  * Single-call response that returns all data the dashboard needs.
  */
@@ -184,6 +202,7 @@ export type DashboardSnapshotResponse = {
     blockedAttempts: number;
     blocks: Array<NetworkBlockSnapshot>;
     resistanceModeSettings?: null | ResistanceModeSettings;
+    metrics?: DashboardMetrics;
 };
 
 export type DebugProPolicy = "Pro" | "Free" | "Default";

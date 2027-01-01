@@ -1,4 +1,5 @@
-import { createEffect, createMemo, For, onSettled } from "solid-js";
+import { createEffect, createMemo, For, onSettled, Show } from "solid-js";
+import { Dynamic } from "@solidjs/web";
 import { dashboardStore } from "$lib/stores/dashboard";
 import { engineStore } from "$lib/stores/engine";
 import {
@@ -7,6 +8,7 @@ import {
     BookOpen,
     Clock3,
     FolderTree,
+    Globe,
     LockKeyhole,
     Plus,
     Shield,
@@ -20,7 +22,10 @@ import { getLocale } from "$lib/paraglide/runtime";
 import type { NetworkBlockSnapshot } from "$engine-client";
 import PageLayout from "$lib/components/PageLayout";
 import PageHeader from "$lib/components/PageHeader";
+import { getPackIcon } from "$lib/components/ace/solid-pack-icons";
 import { findUpcomingBlockTransitions } from "$lib/utils/dashboard-transitions";
+import TodayCoverageBar from "./_components/TodayCoverageBar";
+import ControlMetricsPanel from "./_components/ControlMetricsPanel";
 import "./page.css";
 
 const MAX_PREVIEW_BLOCKS = 6;
@@ -63,6 +68,16 @@ export default function DashboardPage() {
             ).length,
     );
 
+    const blockAttempts7d = createMemo(
+        () =>
+            new Map(
+                dashboardStore.blockedByBlock.map((item) => [
+                    item.networkBlockId,
+                    item.attemptsLast7Days,
+                ]),
+            ),
+    );
+
     const orderedSnapshots = createMemo(() => {
         const rank = (snapshot: NetworkBlockSnapshot): number => {
             if (snapshot.block.enabled && snapshot.block.isActive) return 0;
@@ -97,6 +112,12 @@ export default function DashboardPage() {
         () =>
             dashboardStore.totalBlocksCount === 0 &&
             !dashboardStore.engineEnabled,
+    );
+
+    const showResistanceMetric = createMemo(
+        () =>
+            dashboardStore.engineEnabled ||
+            dashboardStore.resistanceInterventionsToday > 0,
     );
 
     const isProtecting = createMemo(
@@ -289,7 +310,20 @@ export default function DashboardPage() {
                             <p>{protectionDescription()}</p>
                         </div>
 
-                        {!isUnconfigured() ? (
+                        <Show
+                            when={!isUnconfigured()}
+                            fallback={
+                                <div class="status-actions">
+                                    <span class="engine-ready-pill">
+                                        <span
+                                            class="ready-dot"
+                                            aria-hidden="true"
+                                        />
+                                        {m.control_engine_ready()}
+                                    </span>
+                                </div>
+                            }
+                        >
                             <div class="status-metrics">
                                 <div class="inline-metric">
                                     <strong>
@@ -307,15 +341,35 @@ export default function DashboardPage() {
                                 </div>
                                 <div class="inline-metric">
                                     <strong>
-                                        {dashboardStore.blockedAttempts}
+                                        {dashboardStore.blockedAttempts.toLocaleString(
+                                            getLocale(),
+                                        )}
                                     </strong>
                                     <small>
                                         {m.control_metric_blocked_today()}
                                     </small>
                                 </div>
+                                <Show when={showResistanceMetric()}>
+                                    <div class="inline-metric">
+                                        <strong>
+                                            {dashboardStore.resistanceInterventionsToday.toLocaleString(
+                                                getLocale(),
+                                            )}
+                                        </strong>
+                                        <small>
+                                            {m.control_metric_resistance_today()}
+                                        </small>
+                                    </div>
+                                </Show>
                             </div>
-                        ) : null}
+                        </Show>
                     </section>
+
+                    <Show when={dashboardStore.totalBlocksCount > 0}>
+                        <TodayCoverageBar
+                            snapshots={dashboardStore.networkBlockSnapshots}
+                        />
+                    </Show>
 
                     <div class="dashboard-grid">
                         <div class="primary-column">
@@ -328,15 +382,22 @@ export default function DashboardPage() {
                                         <h2 id="policies-panel-title">
                                             {m.control_policies_title()}
                                         </h2>
-                                        {dashboardStore.totalBlocksCount > 0 ? (
+                                        <Show
+                                            when={
+                                                dashboardStore.totalBlocksCount >
+                                                0
+                                            }
+                                        >
                                             <span class="panel-count">
-                                                {
-                                                    dashboardStore.totalBlocksCount
-                                                }
+                                                {dashboardStore.totalBlocksCount}
                                             </span>
-                                        ) : null}
+                                        </Show>
                                     </div>
-                                    {dashboardStore.totalBlocksCount > 0 ? (
+                                    <Show
+                                        when={
+                                            dashboardStore.totalBlocksCount > 0
+                                        }
+                                    >
                                         <div class="panel-heading-actions">
                                             <a
                                                 class="header-action-btn"
@@ -359,7 +420,7 @@ export default function DashboardPage() {
                                                 />
                                             </a>
                                         </div>
-                                    ) : null}
+                                    </Show>
                                 </header>
 
                                 {dashboardStore.totalBlocksCount > 0 ? (
@@ -370,6 +431,17 @@ export default function DashboardPage() {
                                                     blockStatusKind(snapshot);
                                                 const lockLabel = () =>
                                                     blockLockLabel(snapshot);
+                                                const icon = () =>
+                                                    snapshot.block.icon
+                                                        ? getPackIcon(
+                                                              snapshot.block
+                                                                  .icon,
+                                                          )
+                                                        : Globe;
+                                                const attempts7d = () =>
+                                                    blockAttempts7d().get(
+                                                        snapshot.block.id,
+                                                    ) ?? 0;
                                                 return (
                                                     <a
                                                         class={`enforcement-row state-${kind()}`}
@@ -384,7 +456,17 @@ export default function DashboardPage() {
                                                         <span
                                                             class="policy-rail"
                                                             aria-hidden="true"
-                                                        ></span>
+                                                        />
+                                                        <span
+                                                            class="policy-icon"
+                                                            aria-hidden="true"
+                                                        >
+                                                            <Dynamic
+                                                                component={icon()}
+                                                                size={16}
+                                                                strokeWidth={1.8}
+                                                            />
+                                                        </span>
                                                         <span class="policy-copy">
                                                             <span class="policy-title-line">
                                                                 <strong>
@@ -454,24 +536,40 @@ export default function DashboardPage() {
                                                                 ) : null}
                                                             </span>
                                                         </span>
-                                                        {lockLabel() ? (
-                                                            <span
-                                                                class={
-                                                                    snapshot
-                                                                        .block
-                                                                        .isLocked
-                                                                        ? "sealed-note locked"
-                                                                        : "sealed-note"
+                                                        <span class="policy-end-meta">
+                                                            <Show
+                                                                when={
+                                                                    attempts7d() >
+                                                                    0
                                                                 }
-                                                                title={m.control_lock_explanation_short()}
                                                             >
-                                                                <LockKeyhole
-                                                                    size={13}
-                                                                    aria-hidden="true"
-                                                                />
-                                                                {lockLabel()}
-                                                            </span>
-                                                        ) : null}
+                                                                <span class="policy-attempts-chip">
+                                                                    {m.control_metrics_last_7_short(
+                                                                        {
+                                                                            count: attempts7d(),
+                                                                        },
+                                                                    )}
+                                                                </span>
+                                                            </Show>
+                                                            {lockLabel() ? (
+                                                                <span
+                                                                    class={
+                                                                        snapshot
+                                                                            .block
+                                                                            .isLocked
+                                                                            ? "sealed-note locked"
+                                                                            : "sealed-note"
+                                                                    }
+                                                                    title={m.control_lock_explanation_short()}
+                                                                >
+                                                                    <LockKeyhole
+                                                                        size={13}
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    {lockLabel()}
+                                                                </span>
+                                                            ) : null}
+                                                        </span>
                                                         <ArrowUpRight
                                                             class="row-arrow"
                                                             size={15}
@@ -534,6 +632,20 @@ export default function DashboardPage() {
                                     </div>
                                 )}
                             </section>
+
+                            <ControlMetricsPanel
+                                blockedDaily={
+                                    dashboardStore.blockedAttemptsDaily
+                                }
+                                resistanceDaily={
+                                    dashboardStore.resistanceInterventionsDaily
+                                }
+                                blockedByBlock={dashboardStore.blockedByBlock}
+                                blockedByHour={dashboardStore.blockedByHour}
+                                snapshots={
+                                    dashboardStore.networkBlockSnapshots
+                                }
+                            />
                         </div>
 
                         <div class="side-column">
@@ -586,6 +698,20 @@ export default function DashboardPage() {
                                                 )}
                                             </span>
                                         ) : null}
+                                        <Show
+                                            when={
+                                                dashboardStore.resistanceInterventionsToday >
+                                                0
+                                            }
+                                        >
+                                            <span class="resistance-interventions-pill">
+                                                {m.control_metrics_resistance_today_pill(
+                                                    {
+                                                        count: dashboardStore.resistanceInterventionsToday,
+                                                    },
+                                                )}
+                                            </span>
+                                        </Show>
                                         {resistanceLockText() ? (
                                             <span class="resistance-lock">
                                                 <LockKeyhole
@@ -642,7 +768,7 @@ export default function DashboardPage() {
                                                     <span
                                                         class="timeline-rail"
                                                         aria-hidden="true"
-                                                    ></span>
+                                                    />
                                                     <time
                                                         datetime={transition.at.toISOString()}
                                                     >
@@ -669,7 +795,7 @@ export default function DashboardPage() {
                                         </For>
                                     </ol>
                                 </section>
-                            ) : !isUnconfigured() ? (
+                            ) : (
                                 <section
                                     class="surface-panel commitments-panel"
                                     aria-labelledby="commitments-title"
@@ -689,7 +815,7 @@ export default function DashboardPage() {
                                                 <span
                                                     class="coverage-dot"
                                                     aria-hidden="true"
-                                                ></span>
+                                                />
                                                 {m.control_commitments_coverage_24_7()}
                                             </div>
                                         ) : null}
@@ -728,7 +854,7 @@ export default function DashboardPage() {
                                         )}
                                     </div>
                                 </section>
-                            ) : null}
+                            )}
 
                             <nav
                                 class="quick-links"

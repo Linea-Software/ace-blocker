@@ -72,6 +72,7 @@ test("Single-page Network Block editor keeps identity, content, schedule, and sa
     await expect(editor.locator(".editor-advanced-disclosure")).toBeVisible();
 
     // Schedule mode toggle stays immediately accessible on the same page.
+    await editor.getByRole("textbox", { name: "Block name" }).fill("Social");
     await expect(
         editor.getByRole("button", { name: "Always", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -84,7 +85,6 @@ test("Single-page Network Block editor keeps identity, content, schedule, and sa
     ).toBeDisabled();
 
     await editor.getByRole("button", { name: "Always", exact: true }).click();
-    await editor.getByRole("textbox", { name: "Block name" }).fill("Social");
     await expect(
         editor.getByRole("button", { name: "Create and enable block" }),
     ).toBeEnabled();
@@ -94,6 +94,21 @@ test("Single-page Network Block editor keeps identity, content, schedule, and sa
             (value) => document.documentElement.classList.toggle("dark", value),
             dark,
         );
+        await expect(
+            editor.getByRole("button", { name: "Create and enable block" }),
+        ).toHaveCSS(
+            "background-color",
+            dark ? "rgb(242, 239, 232)" : "rgb(37, 45, 57)",
+        );
+        await expect(
+            editor.getByRole("button", { name: "Cancel" }),
+        ).toHaveCSS(
+            "background-color",
+            dark ? "rgb(57, 75, 102)" : "rgb(225, 227, 222)",
+        );
+        await expect(
+            editor.getByRole("textbox", { name: "Block name" }),
+        ).toHaveCSS("color", dark ? "rgb(242, 239, 232)" : "rgb(37, 45, 57)");
         await page.screenshot({
             path: `test-results/editor-single-page-${dark ? "dark" : "light"}.png`,
         });
@@ -254,7 +269,7 @@ test("Category list shows all primary categories without truncation and keeps Pr
     const preview = root.getByTestId("category-preview");
     const freeRows = preview.locator("button[aria-pressed]");
     const search = root.getByRole("textbox", {
-        name: "Search categories and Custom Lists...",
+        name: /Search categories and Custom Lists/,
     });
     await expect(freeRows).toHaveCount(9);
     await expect(

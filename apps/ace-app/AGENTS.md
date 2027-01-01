@@ -99,19 +99,20 @@ the completion status. See `src-tauri/src/desktop_auth.rs` and the website's
 at rest; there is no password prompt or desktop backup key. Preserve local
 import/export, lock safety, Pro gates and duplicate-submission protection.
 
-**Network Blocks.** The full-page editor has three steps,
-**Content → Schedule → Review**. Stage changes in
+**Network Blocks.** The full-page editor is a single-page flow
+(**Identity → Content [Categories / Specific websites + Safe Search] → Schedule**)
+with a sticky bottom commit bar. Stage changes in
 `UserDefinedRulesDelta`, `SitePacksConnectionDelta`, and `ScheduleChanges`.
-Commit a full draft using **one atomic `saveNetworkBlock` RPC on Review**.
-Never persist during step navigation, schedule editing, category selection or
+Commit a full draft using **one atomic `saveNetworkBlock` RPC on Save**.
+Never persist during tab switching, schedule editing, category selection or
 individual site entry. An uncertain acknowledgment may follow a successful
 COMMIT: reconcile with canonical engine state instead of blindly retrying.
 A failed read of a pre-existing block must fail closed, not overwrite its
 rules with empty defaults. Enabled state and schedule mode are independent;
 activation is a separate operation. Do not auto-lock a newly created block.
-Safe Search is a valid stand-alone target, but clearly describe its limited
-search-engine coverage. Keep the 20-row website editor and hostname
-normalization.
+Safe Search is off by default and is a valid stand-alone target, clearly
+describing its limited search-engine coverage. Keep the 20-row website editor
+and hostname normalization.
 
 **Anti-weakening.** Never remove a preexisting locked Site Pack connection,
 reduce a locked schedule, circumvent Free/Pro gates, or relax protected

@@ -1,0 +1,409 @@
+.metrics-panel {
+    display: grid;
+}
+
+.metrics-panel .metrics-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+}
+
+.metrics-panel .metrics-title-group {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+
+.metrics-panel .metrics-title-group h2 {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.metrics-panel .metrics-privacy {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+.metrics-panel .metrics-privacy svg {
+    flex-shrink: 0;
+}
+
+.metrics-panel .metrics-tabs {
+    display: inline-flex;
+    padding: 2px;
+    gap: 2px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface-base);
+}
+
+.metrics-panel .metrics-tabs button {
+    min-height: 28px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+        background-color 140ms ease,
+        color 140ms ease;
+}
+
+.metrics-panel .metrics-tabs button:hover:not(.active) {
+    color: var(--foreground);
+}
+
+.metrics-panel .metrics-tabs button.active {
+    background: var(--foreground);
+    color: var(--background);
+}
+
+.metrics-panel .metrics-tabs button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+.metrics-panel .metrics-body {
+    padding: 14px 18px 16px;
+}
+
+.metrics-panel .metrics-tabpanel {
+    display: grid;
+    gap: 10px;
+}
+
+.metrics-panel .metrics-summary-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    min-height: 20px;
+}
+
+.metrics-panel .metrics-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+}
+
+.metrics-panel .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
+.metrics-panel .legend-item strong {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--foreground);
+}
+
+.metrics-panel .legend-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    flex-shrink: 0;
+}
+
+.metrics-panel .swatch-blocked {
+    background: var(--foreground);
+}
+
+.metrics-panel .swatch-resistance {
+    background: var(--ace-information);
+}
+
+.metrics-panel .metrics-peak-label {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.metrics-panel .metrics-hover-readout {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--foreground);
+}
+
+/* ── 14-day paired bar chart ────────────────────────────────────────── */
+
+.metrics-panel .daily-chart {
+    display: grid;
+    grid-template-columns: repeat(14, minmax(0, 1fr));
+    align-items: end;
+    gap: 4px;
+    height: 112px;
+    padding: 8px 4px 0;
+    border-bottom: 1px solid var(--border);
+    background-image: linear-gradient(
+        to top,
+        transparent calc(50% - 1px),
+        color-mix(in srgb, var(--border) 45%, transparent) 50%,
+        transparent calc(50% + 1px)
+    );
+}
+
+.metrics-panel .chart-day-col {
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0 1px;
+    border: 0;
+    border-radius: 3px 3px 0 0;
+    background: transparent;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.metrics-panel .chart-day-col.hovered,
+.metrics-panel .chart-day-col:hover {
+    background: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+.metrics-panel .chart-day-col:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+}
+
+.metrics-panel .chart-bars {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 2px;
+}
+
+.metrics-panel .chart-bars .bar {
+    flex: 1 1 0;
+    max-width: 10px;
+    border-radius: 2px 2px 0 0;
+    transition: height 160ms ease;
+}
+
+.metrics-panel .chart-bars .bar-blocked {
+    background: var(--foreground);
+}
+
+.metrics-panel .chart-bars .bar-resistance {
+    background: var(--ace-information);
+    opacity: 0.88;
+}
+
+/* ── 24-hour distribution chart ─────────────────────────────────────── */
+
+.metrics-panel .hourly-chart {
+    display: grid;
+    grid-template-columns: repeat(24, minmax(0, 1fr));
+    align-items: end;
+    gap: 2px;
+    height: 112px;
+    padding: 8px 2px 0;
+    border-bottom: 1px solid var(--border);
+    background-image: linear-gradient(
+        to top,
+        transparent calc(50% - 1px),
+        color-mix(in srgb, var(--border) 45%, transparent) 50%,
+        transparent calc(50% + 1px)
+    );
+}
+
+.metrics-panel .chart-hour-col {
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 2px 2px 0 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.metrics-panel .chart-hour-col.hovered,
+.metrics-panel .chart-hour-col:hover {
+    background: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+.metrics-panel .chart-hour-col:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+}
+
+.metrics-panel .hour-bar {
+    width: 78%;
+    border-radius: 2px 2px 0 0;
+    background: color-mix(in srgb, var(--foreground) 72%, var(--muted));
+    transition: height 160ms ease;
+}
+
+.metrics-panel .chart-hour-col.peak .hour-bar {
+    background: var(--ace-signal-deep);
+}
+
+.dark .metrics-panel .chart-hour-col.peak .hour-bar {
+    background: var(--ace-signal);
+}
+
+/* ── Shared axis & empty state ──────────────────────────────────────── */
+
+.metrics-panel .chart-axis {
+    display: flex;
+    justify-content: space-between;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    color: var(--muted-foreground);
+}
+
+.metrics-panel .metrics-empty-note {
+    margin: 2px 0 0;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+/* ── Per-block breakdown ────────────────────────────────────────────── */
+
+.metrics-panel .block-breakdown-list {
+    display: grid;
+    gap: 10px;
+}
+
+.metrics-panel .block-breakdown-row {
+    display: grid;
+    gap: 6px;
+    padding: 6px 8px;
+    margin: 0 -8px;
+    border-radius: 5px;
+    color: var(--foreground);
+    text-decoration: none;
+    transition: background-color 140ms ease;
+}
+
+.metrics-panel .block-breakdown-row:hover {
+    background: color-mix(in srgb, var(--muted) 65%, transparent);
+}
+
+.metrics-panel .block-breakdown-row:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+.metrics-panel .breakdown-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+
+.metrics-panel .breakdown-identity {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.metrics-panel .breakdown-icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--foreground);
+}
+
+.metrics-panel .breakdown-identity strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.metrics-panel .breakdown-numbers {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-shrink: 0;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+}
+
+.metrics-panel .breakdown-numbers strong {
+    color: var(--foreground);
+    font-weight: 600;
+}
+
+.metrics-panel .breakdown-numbers span {
+    color: var(--muted-foreground);
+    min-width: 30px;
+    text-align: right;
+}
+
+.metrics-panel .breakdown-track {
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--muted);
+    overflow: hidden;
+}
+
+.metrics-panel .breakdown-fill {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--foreground);
+}
+
+@media (max-width: 560px) {
+    .metrics-panel .metrics-header {
+        padding: 12px 14px;
+    }
+
+    .metrics-panel .metrics-body {
+        padding: 12px 14px 14px;
+    }
+
+    .metrics-panel .metrics-tabs {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .metrics-panel .metrics-tabs button,
+    .metrics-panel .chart-day-col,
+    .metrics-panel .chart-bars .bar,
+    .metrics-panel .hour-bar,
+    .metrics-panel .block-breakdown-row {
+        transition: none;
+    }
+}

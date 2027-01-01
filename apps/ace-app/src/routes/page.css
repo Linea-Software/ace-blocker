@@ -259,7 +259,7 @@
     position: relative;
     min-width: 0;
     min-height: 62px;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: 32px minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 12px;
     padding: 12px 16px 12px 20px;
@@ -267,6 +267,39 @@
     color: var(--foreground);
     text-decoration: none;
     transition: background 140ms ease;
+}
+
+.control-dashboard .policy-icon {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--foreground);
+    flex: none;
+}
+
+.control-dashboard .policy-end-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.control-dashboard .policy-attempts-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
 }
 
 .control-dashboard .enforcement-row:last-child {
@@ -549,6 +582,18 @@
     color: var(--foreground);
 }
 
+.control-dashboard .resistance-interventions-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--ace-information) 14%, var(--card));
+    color: var(--ace-information);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    font-weight: 600;
+}
+
 .control-dashboard .resistance-footer {
     display: flex;
     align-items: center;
@@ -775,12 +820,12 @@
     }
 
     .control-dashboard .enforcement-row {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: 32px minmax(0, 1fr) auto;
     }
 
-    .control-dashboard .sealed-note {
-        grid-column: 1 / -1;
-        width: fit-content;
+    .control-dashboard .policy-end-meta {
+        grid-column: 2 / -1;
+        justify-content: flex-start;
     }
 
     .control-dashboard .quick-links {

@@ -92,8 +92,49 @@ const snapshots: NetworkBlockSnapshot[] = blocks.map((block) => ({
     sitePackConnectionCount: packIds[block.id]?.length ?? 0,
     userRulesCount: rules.filter((rule) => rule.networkBlockId === block.id).length,
 }));
+function recentDates(days: number): string[] {
+    const out: string[] = [];
+    const now = new Date();
+    for (let offset = days - 1; offset >= 0; offset -= 1) {
+        const d = new Date(now);
+        d.setDate(now.getDate() - offset);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, "0");
+        const day = String(d.getDate()).padStart(2, "0");
+        out.push(`${y}-${m}-${day}`);
+    }
+    return out;
+}
+
+const demoDates = recentDates(14);
+const demoBlockedSeries = [62, 88, 114, 79, 134, 152, 95, 110, 146, 178, 129, 204, 191, 248];
+const demoResistanceSeries = [14, 21, 18, 25, 29, 34, 22, 27, 31, 38, 26, 42, 35, 44];
+const demoHourly = [
+    4, 2, 0, 0, 0, 0, 3, 12, 24, 38, 41, 33, 29, 35, 44, 52, 48, 39, 57, 68, 84, 92, 61, 22,
+];
+
 const dashboard: DashboardSnapshotResponse = {
-    blockedAttempts: 248, blocks: snapshots, resistanceModeSettings: resistance,
+    blockedAttempts: 248,
+    blocks: snapshots,
+    resistanceModeSettings: resistance,
+    metrics: {
+        blockedAttemptsDaily: demoDates.map((date, i) => ({
+            date,
+            count: demoBlockedSeries[i] ?? 0,
+        })),
+        resistanceInterventionsDaily: demoDates.map((date, i) => ({
+            date,
+            count: demoResistanceSeries[i] ?? 0,
+        })),
+        resistanceInterventionsToday:
+            demoResistanceSeries[demoResistanceSeries.length - 1] ?? 0,
+        blockedByBlock: [
+            { networkBlockId: "demo-social", attemptsLast7Days: 694 },
+            { networkBlockId: "demo-adult", attemptsLast7Days: 382 },
+            { networkBlockId: "demo-focus", attemptsLast7Days: 130 },
+        ],
+        blockedByHour: demoHourly,
+    },
 };
 const account: AccountInfoResponse = { isConnected: true, isPro: true, tosAccepted: true };
 

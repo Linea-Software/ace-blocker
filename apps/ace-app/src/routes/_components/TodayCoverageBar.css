@@ -1,0 +1,90 @@
+.today-coverage-panel {
+    display: grid;
+    gap: 8px;
+    padding: 13px 18px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--card);
+}
+
+.today-coverage-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.today-coverage-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground);
+}
+
+.today-coverage-readout {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.today-coverage-track {
+    position: relative;
+    height: 10px;
+    border-radius: 3px;
+    background: var(--muted);
+    overflow: visible;
+}
+
+.today-coverage-fill {
+    position: absolute;
+    inset-block: 0;
+    border-radius: 2px;
+    background: var(--ace-success);
+    opacity: 0.85;
+}
+
+.today-coverage-tick {
+    position: absolute;
+    inset-block: 0;
+    width: 1px;
+    background: color-mix(in srgb, var(--background) 65%, transparent);
+    pointer-events: none;
+}
+
+.today-coverage-now {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--foreground);
+    pointer-events: none;
+}
+
+.today-coverage-now::before {
+    content: "";
+    position: absolute;
+    top: -3px;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--foreground);
+    transform: translateX(-50%);
+}
+
+.today-coverage-axis {
+    display: flex;
+    justify-content: space-between;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    color: var(--muted-foreground);
+}
+
+@media (max-width: 480px) {
+    .today-coverage-axis .axis-quarter {
+        display: none;
+    }
+}
