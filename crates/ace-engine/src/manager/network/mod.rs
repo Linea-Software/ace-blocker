@@ -687,19 +687,19 @@ impl NetworkManager {
         Ok(resistance_manager)
     }
 
-    /// Increments the aggregate blocked-attempts counter for today (UTC).
+    /// Increments the aggregate blocked-attempts counter for today (local date).
     ///
-    /// The proxy calls this on every block decision. The counter is a single
-    /// per-day aggregate row in `blocked_attempts` — no per-site history.
+    /// The counter is a single per-day aggregate row in `blocked_attempts` — no
+    /// per-site history.
     pub fn increment_blocked_attempt(&mut self) -> Result<(), NetworkManagerOpErr> {
-        let today = chrono::Utc::now().date_naive();
+        let today = chrono::Local::now().date_naive();
         self.db.increment_blocked_attempts(today)?;
         Ok(())
     }
 
-    /// Returns today's aggregate blocked-attempts count.
+    /// Returns today's aggregate blocked-attempts count (local date).
     pub fn get_blocked_attempts_today(&self) -> u64 {
-        let today = chrono::Utc::now().date_naive();
+        let today = chrono::Local::now().date_naive();
         self.db.get_blocked_attempts_for_date(today).unwrap_or(0)
     }
 

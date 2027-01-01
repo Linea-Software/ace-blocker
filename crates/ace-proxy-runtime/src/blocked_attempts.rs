@@ -53,18 +53,17 @@ impl BlockedAttemptRecorder {
         {
             *map.entry(id).or_insert(0) += 1;
         }
-        // Wake the single worker only when an empty batch becomes nonempty.
-        // Notify retains a permit even if the worker is currently writing.
-        let prev_blocks = self.pending.fetch_add(1, Ordering::Relaxed);
-        if prev_blocks == 0 && self.pending_resistance.load(Ordering::Relaxed) == 0 {
+        // Wake the single worker on each 0 -> 1 transition for this counter.
+        // Notify stores at most one permit, so notifying independently per
+        // counter is lock-free and avoids cross-atomic lost wakeups.
+        if self.pending.fetch_add(1, Ordering::Relaxed) == 0 {
             self.notification.notify_one();
         }
     }
 
     /// Record one Resistance Mode script injection into a top-level HTML document.
     pub fn record_resistance_intervention(&self) {
-        let prev_res = self.pending_resistance.fetch_add(1, Ordering::Relaxed);
-        if prev_res == 0 && self.pending.load(Ordering::Relaxed) == 0 {
+        if self.pending_resistance.fetch_add(1, Ordering::Relaxed) == 0 {
             self.notification.notify_one();
         }
     }
