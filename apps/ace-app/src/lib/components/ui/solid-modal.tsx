@@ -1,3 +1,4 @@
+import "./solid-modal.css";
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import {
@@ -8,11 +9,15 @@ import {
     useContext,
     Show,
 } from "solid-js";
+import { X } from "@lucide/solid";
 import { tv } from "tailwind-variants";
 import { cn } from "$lib/utils.js";
 import * as m from "$lib/paraglide/messages.js";
 
 type Kind = "dialog" | "alert-dialog" | "sheet";
+export type DialogSize = "sm" | "md" | "lg" | "xl";
+export type DialogTone = "default" | "danger";
+
 type RProps = {
     children?: JSX.Element;
     open?: boolean;
@@ -42,6 +47,8 @@ export const sheetVariants = tv({
 type Div = JSX.HTMLAttributes<HTMLDivElement>;
 type ContentProps = Div & {
     showCloseButton?: boolean;
+    size?: DialogSize;
+    tone?: DialogTone;
     side?: Side;
     portalProps?: unknown;
     onEscapeKeyDown?: (e: KeyboardEvent) => void;
@@ -49,10 +56,9 @@ type ContentProps = Div & {
     onPointerDownOutside?: (e: PointerEvent) => void;
     preventScroll?: boolean;
 };
-const normalContent =
-    "bg-card data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] sm:max-w-[min(512px,calc(100vw-2rem))] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 max-h-[90dvh] overflow-y-auto";
+
 const overlayClasses =
-    "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 ace-modal-overlay";
+    "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 ace-dialog-overlay ace-modal-overlay";
 
 function Trap(props: {
     children: JSX.Element;
@@ -219,8 +225,7 @@ export function makeModal(kind: Kind) {
             cn(
                 sheet()
                     ? sheetVariants({ side: props.side ?? "right" })
-                    : normalContent,
-                kind === "alert-dialog" && !sheet() ? "bg-background" : "",
+                    : "ace-dialog-surface data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 duration-150",
                 props.class,
             );
         return (
@@ -248,7 +253,11 @@ export function makeModal(kind: Kind) {
                             if (!e.defaultPrevented) ctx.setOpen(false);
                         }}
                         onOpenAutoFocus={props.onOpenAutoFocus}
-                        other={{ "data-side": props.side ?? "right" }}
+                        other={{
+                            "data-side": props.side ?? "right",
+                            "data-size": props.size ?? (kind === "alert-dialog" ? "sm" : "md"),
+                            "data-tone": props.tone ?? "default",
+                        }}
                     >
                         {props.children}
                         <Show when={close()}>
@@ -260,20 +269,10 @@ export function makeModal(kind: Kind) {
                                 class={
                                     kind === "sheet"
                                         ? "ring-offset-background focus-visible:ring-ring absolute end-4 top-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none"
-                                        : "ring-offset-background focus:ring-ring absolute end-4 top-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+                                        : "ace-dialog-close"
                                 }
                             >
-                                <svg
-                                    class="size-4"
-                                    width="16"
-                                    height="16"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                >
-                                    <path d="M18 6 6 18M6 6l12 12" />
-                                </svg>
+                                <X size={16} aria-hidden="true" />
                                 <span class="sr-only">{m.ui_close()}</span>
                             </button>
                         </Show>
@@ -290,9 +289,20 @@ export function makeModal(kind: Kind) {
                 class={cn(
                     kind === "sheet"
                         ? "flex flex-col gap-1.5 p-4"
-                        : "flex flex-col gap-2 text-center sm:text-start",
+                        : "ace-dialog-header",
                     props.class,
                 )}
+            >
+                {props.children}
+            </div>
+        );
+    }
+    function Body(props: Div) {
+        return (
+            <div
+                {...props}
+                data-slot={kind + "-body"}
+                class={cn("ace-dialog-body", props.class)}
             >
                 {props.children}
             </div>
@@ -306,7 +316,7 @@ export function makeModal(kind: Kind) {
                 class={cn(
                     kind === "sheet"
                         ? "mt-auto flex flex-col gap-2 p-4"
-                        : "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+                        : "ace-dialog-footer",
                     props.class,
                 )}
             >
@@ -324,9 +334,7 @@ export function makeModal(kind: Kind) {
                 class={cn(
                     kind === "sheet"
                         ? "text-foreground font-semibold"
-                        : kind === "dialog"
-                          ? "text-lg leading-none font-semibold"
-                          : "text-lg font-semibold",
+                        : "ace-dialog-title",
                     props.class,
                 )}
             >
@@ -341,7 +349,7 @@ export function makeModal(kind: Kind) {
                 {...props}
                 id={ctx.id + "-description"}
                 data-slot={kind + "-description"}
-                class={cn("text-muted-foreground text-sm", props.class)}
+                class={cn("ace-dialog-description", props.class)}
             >
                 {props.children}
             </p>
@@ -391,6 +399,7 @@ export function makeModal(kind: Kind) {
         Overlay,
         Content,
         Header,
+        Body,
         Footer,
         Title,
         Description,

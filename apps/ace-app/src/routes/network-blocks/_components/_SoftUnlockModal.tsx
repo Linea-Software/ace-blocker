@@ -1,6 +1,7 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { Button } from "$lib/components/ui/button/solid";
 import { Textarea } from "$lib/components/ui/textarea/solid";
+import * as Dialog from "$lib/components/ui/dialog/solid";
 import { toast } from "solid-sonner";
 import { Lock, Hourglass } from "@lucide/solid";
 import {
@@ -169,140 +170,124 @@ export default function SoftUnlockModal(props: SoftUnlockModalProps) {
     }
 
     return (
-        <Show when={props.open}>
-            <div
-                class="fixed inset-0 z-[80] grid place-items-center ace-modal-overlay p-4"
-                role="presentation"
-                onClick={(event) => {
-                    if (event.target === event.currentTarget) closeModal();
-                }}
-            >
-                <section
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="soft-unlock-title"
-                    class="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-md border border-border bg-background p-0 shadow-none"
-                    onKeyDown={(event) => {
-                        if (event.key === "Escape") closeModal();
-                    }}
-                >
-                    <header class="border-b border-border bg-card p-5 pb-4">
-                        <h2
-                            id="soft-unlock-title"
-                            class="flex items-center gap-2 font-condensed text-2xl font-semibold"
-                        >
-                            <Show
-                                when={view() === "reflection"}
-                                fallback={
-                                    <>
-                                        <Hourglass class="h-5 w-5 text-muted-foreground" />
-                                        {m.soft_unlock_cooldown_in_progress()}
-                                    </>
-                                }
-                            >
-                                <Lock class="h-5 w-5 text-muted-foreground" />
-                                {m.soft_unlock_take_a_moment()}
-                            </Show>
-                        </h2>
-                        <p class="text-sm text-muted-foreground mt-1">
-                            {view() === "reflection"
-                                ? m.soft_unlock_reflection_question()
-                                : m.soft_unlock_countdown_hint()}
-                        </p>
-                    </header>
-                    <div class="flex-1 overflow-y-auto px-6 pb-6 space-y-6 scroll-smooth">
-                        <Show
-                            when={view() === "reflection"}
-                            fallback={
-                                <div class="flex flex-col items-center gap-6 py-4">
-                                    <div class="font-mono text-5xl font-semibold tabular-nums text-foreground">
-                                        {timerDisplay()}
-                                    </div>
-                                    <p class="text-sm text-muted-foreground text-center max-w-xs mx-auto">
-                                        {m.soft_unlock_urge_message()}
-                                    </p>
-                                </div>
-                            }
-                        >
-                            <div class="rounded-sm border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-                                {reflectionPrompt() || m.soft_unlock_loading()}
-                            </div>
-                            <div class="space-y-1.5">
-                                <Textarea
-                                    value={answer()}
-                                    onInput={(event) =>
-                                        setAnswer(event.currentTarget.value)
-                                    }
-                                    placeholder={m.soft_unlock_answer_placeholder()}
-                                    rows={4}
-                                    class="resize-none w-full"
-                                    disabled={isInitiating()}
-                                />
-                                <div class="flex justify-end">
-                                    <span
-                                        class={[
-                                            "text-xs",
-                                            wordCount() >= minWords()
-                                                ? "text-[var(--ace-success)]"
-                                                : "text-muted-foreground",
-                                        ]}
-                                    >
-                                        {m.soft_unlock_words_count({
-                                            count: wordCount(),
-                                            minWords: minWords(),
-                                        })}
-                                    </span>
-                                </div>
-                            </div>
-                        </Show>
-                    </div>
-                    <footer class="flex w-full flex-col items-stretch gap-3 border-t border-border bg-card p-4 sm:flex-col">
+        <Dialog.Root
+            open={props.open}
+            onOpenChange={(open) => {
+                if (!open) closeModal();
+            }}
+        >
+            <Dialog.Content size="md">
+                <Dialog.Header>
+                    <Dialog.Title class="flex items-center gap-2">
                         <Show
                             when={view() === "reflection"}
                             fallback={
                                 <>
-                                    <Button
-                                        class="h-11 w-full rounded-sm border border-border bg-foreground font-semibold text-background hover:bg-foreground/85 disabled:opacity-60"
-                                        onClick={() => void handleConfirm()}
-                                        disabled={
-                                            remainingSeconds() > 0 ||
-                                            isConfirming()
-                                        }
-                                    >
-                                        {isConfirming()
-                                            ? m.soft_unlock_unlocking()
-                                            : unlockLabel()}
-                                    </Button>
-                                    <button
-                                        type="button"
-                                        class="text-xs text-muted-foreground hover:text-foreground transition-colors mx-auto"
-                                        onClick={closeModal}
-                                    >
-                                        {m.soft_unlock_changed_mind()}
-                                    </button>
+                                    <Hourglass class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                    <span>{m.soft_unlock_cooldown_in_progress()}</span>
                                 </>
                             }
                         >
-                            <Button
-                                class="h-11 w-full rounded-sm border border-border bg-foreground font-semibold text-background hover:bg-foreground/85"
-                                onClick={() => void startCooldown()}
-                                disabled={!canSubmit() || isInitiating()}
-                            >
-                                {isInitiating()
-                                    ? m.soft_unlock_starting()
-                                    : m.soft_unlock_start_cooldown()}
-                            </Button>
-                            <Button
-                                variant="ghost"
-                                class="h-10 w-full rounded-sm"
-                                onClick={closeModal}
-                            >
-                                {m.cancel()}
-                            </Button>
+                            <Lock class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span>{m.soft_unlock_take_a_moment()}</span>
                         </Show>
-                    </footer>
-                </section>
-            </div>
-        </Show>
+                    </Dialog.Title>
+                    <Dialog.Description>
+                        {view() === "reflection"
+                            ? m.soft_unlock_reflection_question()
+                            : m.soft_unlock_countdown_hint()}
+                    </Dialog.Description>
+                </Dialog.Header>
+                <Dialog.Body class="space-y-4">
+                    <Show
+                        when={view() === "reflection"}
+                        fallback={
+                            <div class="flex flex-col items-center gap-5 py-4">
+                                <div class="font-mono text-5xl font-semibold tabular-nums text-foreground">
+                                    {timerDisplay()}
+                                </div>
+                                <p class="text-sm text-muted-foreground text-center max-w-xs mx-auto">
+                                    {m.soft_unlock_urge_message()}
+                                </p>
+                            </div>
+                        }
+                    >
+                        <div class="rounded-sm border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+                            {reflectionPrompt() || m.soft_unlock_loading()}
+                        </div>
+                        <div class="space-y-1.5">
+                            <Textarea
+                                value={answer()}
+                                onInput={(event) =>
+                                    setAnswer(event.currentTarget.value)
+                                }
+                                placeholder={m.soft_unlock_answer_placeholder()}
+                                rows={4}
+                                class="resize-none w-full"
+                                disabled={isInitiating()}
+                            />
+                            <div class="flex justify-end">
+                                <span
+                                    class={[
+                                        "font-mono text-xs",
+                                        wordCount() >= minWords()
+                                            ? "text-[var(--ace-success)]"
+                                            : "text-muted-foreground",
+                                    ]}
+                                >
+                                    {m.soft_unlock_words_count({
+                                        count: wordCount(),
+                                        minWords: minWords(),
+                                    })}
+                                </span>
+                            </div>
+                        </div>
+                    </Show>
+                </Dialog.Body>
+                <Dialog.Footer>
+                    <Show
+                        when={view() === "reflection"}
+                        fallback={
+                            <>
+                                <Button
+                                    variant="outline"
+                                    onClick={closeModal}
+                                >
+                                    {m.soft_unlock_changed_mind()}
+                                </Button>
+                                <Button
+                                    class="font-semibold"
+                                    onClick={() => void handleConfirm()}
+                                    disabled={
+                                        remainingSeconds() > 0 ||
+                                        isConfirming()
+                                    }
+                                >
+                                    {isConfirming()
+                                        ? m.soft_unlock_unlocking()
+                                        : unlockLabel()}
+                                </Button>
+                            </>
+                        }
+                    >
+                        <Button
+                            variant="outline"
+                            onClick={closeModal}
+                        >
+                            {m.cancel()}
+                        </Button>
+                        <Button
+                            class="font-semibold"
+                            onClick={() => void startCooldown()}
+                            disabled={!canSubmit() || isInitiating()}
+                        >
+                            {isInitiating()
+                                ? m.soft_unlock_starting()
+                                : m.soft_unlock_start_cooldown()}
+                        </Button>
+                    </Show>
+                </Dialog.Footer>
+            </Dialog.Content>
+        </Dialog.Root>
     );
 }

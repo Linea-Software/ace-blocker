@@ -1,6 +1,7 @@
 import { createMemo, createSignal, createEffect, For, Show } from "solid-js";
 import { Button } from "$lib/components/ui/button/solid";
 import { Label } from "$lib/components/ui/label/solid";
+import * as Dialog from "$lib/components/ui/dialog/solid";
 import { toast } from "solid-sonner";
 import {
     CalendarClock,
@@ -11,7 +12,6 @@ import {
     LockKeyhole,
     ShieldCheck,
     TriangleAlert,
-    X,
 } from "@lucide/solid";
 import {
     setLock,
@@ -256,68 +256,51 @@ export default function LockModal(props: LockModalProps) {
     }
 
     return (
-        <Show when={props.open}>
-            <div
-                class="fixed inset-0 z-[80] grid place-items-center ace-modal-overlay p-4"
-                role="presentation"
-                onClick={(event) => {
-                    if (event.target === event.currentTarget && !isSubmitting())
-                        props.onOpenChange(false);
+        <Dialog.Root
+            open={props.open}
+            onOpenChange={(open) => {
+                if (!open && !isSubmitting()) props.onOpenChange(false);
+            }}
+        >
+            <Dialog.Content
+                size="lg"
+                showCloseButton={!isSubmitting()}
+                onEscapeKeyDown={(event) => {
+                    if (isSubmitting()) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                    if (isSubmitting()) event.preventDefault();
                 }}
             >
-                <section
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="lock-modal-title"
-                    class="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-0 overflow-hidden rounded-md border border-border bg-background p-0 shadow-xl"
-                    onKeyDown={(event) => {
-                        if (event.key === "Escape" && !isSubmitting())
-                            props.onOpenChange(false);
-                    }}
-                >
-                    <header class="relative flex flex-col gap-2 border-b border-border bg-card px-5 py-4 text-left sm:px-6">
-                        <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                            <ShieldCheck class="size-4" aria-hidden="true" />
-                            {m.lock_protection_label()}
-                        </div>
-                        <h2
-                            id="lock-modal-title"
-                            class="font-condensed text-[28px] font-semibold leading-tight"
-                        >
+                <Dialog.Header>
+                    <Dialog.Title class="flex items-center gap-2">
+                        <ShieldCheck class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span>
                             {configured()
                                 ? m.lock_review_title()
                                 : m.lock_protect_title()}
-                        </h2>
-                        <p class="max-w-xl text-sm leading-relaxed text-muted-foreground">
-                            {m.lock_explanation()}
+                        </span>
+                    </Dialog.Title>
+                    <Dialog.Description>
+                        {m.lock_explanation()}
+                    </Dialog.Description>
+                    <Show when={props.block}>
+                        <p class="mt-1 font-mono text-xs font-medium text-foreground">
+                            {m.lock_for_block({ name: props.block!.name })}
                         </p>
-                        <Show when={props.block}>
-                            <p class="mt-1 text-xs font-medium text-foreground">
-                                {m.lock_for_block({ name: props.block!.name })}
-                            </p>
-                        </Show>
-                        <Show when={!isSubmitting()}>
-                            <button
-                                type="button"
-                                class="absolute right-4 top-4 text-muted-foreground"
-                                aria-label={m.close()}
-                                onClick={() => props.onOpenChange(false)}
-                            >
-                                <X size={18} />
-                            </button>
-                        </Show>
-                    </header>
-                    <div class="ace-lock-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
-                        <Show when={props.block && original()}>
-                            <Show
-                                when={configured() && !editing()}
-                                fallback={
-                                    <>
-                                        <Show when={!configured()}>
-                                            <fieldset class="space-y-2">
-                                                <legend class="mb-3 font-condensed text-lg font-semibold">
-                                                    {m.lock_choose_mode()}
-                                                </legend>
+                    </Show>
+                </Dialog.Header>
+                <Dialog.Body class="ace-lock-scroll space-y-5">
+                    <Show when={props.block && original()}>
+                        <Show
+                            when={configured() && !editing()}
+                            fallback={
+                                <>
+                                    <Show when={!configured()}>
+                                        <fieldset class="space-y-2">
+                                            <legend class="mb-2.5 text-sm font-semibold text-foreground">
+                                                {m.lock_choose_mode()}
+                                            </legend>
                                                 <For each={OPTIONS}>
                                                     {(kind) => (
                                                         <button
@@ -506,7 +489,7 @@ export default function LockModal(props: LockModalProps) {
                                         >
                                             <h3
                                                 id="lock-preview-title"
-                                                class="font-condensed text-lg font-semibold"
+                                                class="text-sm font-semibold text-foreground"
                                             >
                                                 {m.lock_preview_title()}
                                             </h3>
@@ -595,7 +578,7 @@ export default function LockModal(props: LockModalProps) {
                                             <LockKeyhole class="size-5" />
                                         </span>
                                         <div class="min-w-0 flex-1">
-                                            <h3 class="font-condensed text-xl font-semibold">
+                                            <h3 class="text-base font-semibold text-foreground">
                                                 {optionTitle(selectedKind())}
                                             </h3>
                                             <p class="mt-1 text-sm leading-relaxed text-muted-foreground">
@@ -696,63 +679,62 @@ export default function LockModal(props: LockModalProps) {
                                 </Show>
                             </Show>
                         </Show>
-                        <Show when={requestError()}>
-                            <p class="text-sm text-destructive" role="alert">
-                                {m.lock_save_failed()}
-                            </p>
-                        </Show>
-                    </div>
-                    <footer class="flex flex-row flex-wrap items-center justify-end gap-2 border-t border-border bg-card px-5 py-4 sm:px-6">
+                    <Show when={requestError()}>
+                        <p class="text-sm text-destructive" role="alert">
+                            {m.lock_save_failed()}
+                        </p>
+                    </Show>
+                </Dialog.Body>
+                <Dialog.Footer>
+                    <Button
+                        variant="outline"
+                        disabled={isSubmitting()}
+                        onClick={() => props.onOpenChange(false)}
+                    >
+                        {configured() && !editing()
+                            ? m.close()
+                            : m.cancel()}
+                    </Button>
+                    <Show when={editing()}>
                         <Button
-                            variant="ghost"
-                            disabled={isSubmitting()}
-                            onClick={() => props.onOpenChange(false)}
+                            onClick={() => void handlePrimary()}
+                            disabled={!canApply()}
+                            class="font-semibold"
                         >
-                            {configured() && !editing()
-                                ? m.close()
-                                : m.cancel()}
-                        </Button>
-                        <Show when={editing()}>
-                            <Button
-                                onClick={() => void handlePrimary()}
-                                disabled={!canApply()}
-                                class="min-h-10 bg-primary font-semibold text-primary-foreground hover:bg-primary/85"
-                            >
-                                {isSubmitting()
-                                    ? m.saving()
-                                    : confirmationRequested()
-                                      ? removingLock()
-                                          ? m.lock_confirm_remove_action()
-                                          : selectedKind() ===
-                                              "active_until_lock_end"
-                                            ? m.lock_confirm_until_action()
-                                            : m.lock_confirm_schedule_action()
-                                      : removingLock()
-                                        ? original()?.state ===
+                            {isSubmitting()
+                                ? m.saving()
+                                : confirmationRequested()
+                                  ? removingLock()
+                                      ? m.lock_confirm_remove_action()
+                                      : selectedKind() ===
                                           "active_until_lock_end"
-                                            ? m.lock_remove_expired_action()
-                                            : m.lock_remove_scheduled_action()
-                                        : selectedKind() === "soft_unlockable"
-                                          ? m.lock_enable_reflection_action()
-                                          : m.lock_continue_action()}
-                                <Show
-                                    when={
-                                        !isSubmitting() &&
-                                        !confirmationRequested() &&
-                                        !removingLock() &&
-                                        selectedKind() !== "soft_unlockable"
-                                    }
-                                >
-                                    <ChevronRight
-                                        class="ml-1 size-4"
-                                        aria-hidden="true"
-                                    />
-                                </Show>
-                            </Button>
-                        </Show>
-                    </footer>
-                </section>
-            </div>
-        </Show>
+                                        ? m.lock_confirm_until_action()
+                                        : m.lock_confirm_schedule_action()
+                                  : removingLock()
+                                    ? original()?.state ===
+                                      "active_until_lock_end"
+                                        ? m.lock_remove_expired_action()
+                                        : m.lock_remove_scheduled_action()
+                                    : selectedKind() === "soft_unlockable"
+                                      ? m.lock_enable_reflection_action()
+                                      : m.lock_continue_action()}
+                            <Show
+                                when={
+                                    !isSubmitting() &&
+                                    !confirmationRequested() &&
+                                    !removingLock() &&
+                                    selectedKind() !== "soft_unlockable"
+                                }
+                            >
+                                <ChevronRight
+                                    class="ml-1 size-4"
+                                    aria-hidden="true"
+                                />
+                            </Show>
+                        </Button>
+                    </Show>
+                </Dialog.Footer>
+            </Dialog.Content>
+        </Dialog.Root>
     );
 }

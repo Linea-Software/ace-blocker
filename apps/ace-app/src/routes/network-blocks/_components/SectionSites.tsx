@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import "./SectionSites.css";
 import { Dynamic } from "@solidjs/web";
 import { Input } from "$lib/components/ui/input/solid";
-import { Search, Check, LockKeyhole } from "@lucide/solid";
+import { Search, Check, Crown, ChevronDown } from "@lucide/solid";
 import { getPackIcon } from "../../site-packs/_pack-icons";
 import {
     getSitePackCoverage,
@@ -15,6 +15,8 @@ import {
 import { getLocale } from "$lib/paraglide/runtime";
 import * as m from "$lib/paraglide/messages.js";
 import { Progress } from "$lib/components/ui/progress/solid";
+import { Button } from "$lib/components/ui/button/solid";
+import * as AlertDialog from "$lib/components/ui/alert-dialog/solid";
 import { cn, openGetProPage } from "$lib/utils";
 import {
     resyncSitePack,
@@ -229,11 +231,29 @@ export default function SectionSites(props: SectionSitesProps) {
                     } else toggleList(row.list);
                 }}
             >
-                <span class={cn("flex size-4 shrink-0 items-center justify-center rounded-sm border border-border",
-                    isConnected() && "category-choice-check")} aria-hidden="true">
-                    <Show when={isConnected()}><Check size={12} /></Show>
-                    <Show when={proGated()}><LockKeyhole size={11} /></Show>
-                </span>
+                <Show
+                    when={!proGated()}
+                    fallback={
+                        <span
+                            class="category-choice-pro-slot flex size-4 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                        >
+                            <Crown size={14} strokeWidth={2} />
+                        </span>
+                    }
+                >
+                    <span
+                        class={cn(
+                            "flex size-4 shrink-0 items-center justify-center rounded-sm border border-border",
+                            isConnected() && "category-choice-check",
+                        )}
+                        aria-hidden="true"
+                    >
+                        <Show when={isConnected()}>
+                            <Check size={12} />
+                        </Show>
+                    </span>
+                </Show>
                 <span class="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted" aria-hidden="true" data-testid="category-icon">
                     <Dynamic component={getPackIcon(getSitePackIconSlug(current()))} size={19} strokeWidth={1.75} />
                 </span>
@@ -249,13 +269,19 @@ export default function SectionSites(props: SectionSitesProps) {
                     <span>{count(current())} {m.domains_lowercase()}</span>
                     <Show when={extended() && !current().requiresPro}>
                         <span class="category-choice-pro" data-testid="category-tier-comparison">
-                            {m.catalog_count_with_pro({ count: count(extended()!) })}
+                            <Crown size={12} strokeWidth={2} aria-hidden="true" />
+                            <span>{m.catalog_count_with_pro({ count: count(extended()!) })}</span>
                         </span>
                     </Show>
                     <Show when={extended() && current().requiresPro && basic()}>
                         <span class="text-muted-foreground">{m.catalog_count_with_free({ count: count(basic()!) })}</span>
                     </Show>
-                    <Show when={proGated()}><span class="category-choice-pro">{m.status_pro_required()}</span></Show>
+                    <Show when={proGated()}>
+                        <span class="category-choice-pro">
+                            <Crown size={12} strokeWidth={2} aria-hidden="true" />
+                            <span>{m.status_pro_required()}</span>
+                        </span>
+                    </Show>
                 </span>
             </button>
         );
@@ -351,9 +377,14 @@ export default function SectionSites(props: SectionSitesProps) {
                             when={isSearching()}
                             fallback={
                                 <details class="pro-categories">
-                                    <summary>
-                                        {m.pro_badge()} ·{" "}
-                                        {m.block_categories_toggle()}
+                                    <summary class="pro-categories-summary">
+                                        <span class="pro-categories-label">
+                                            <Crown size={14} strokeWidth={2} aria-hidden="true" />
+                                            <span>
+                                                {m.pro_badge()} · {m.block_categories_toggle()}
+                                            </span>
+                                        </span>
+                                        <ChevronDown size={15} class="pro-categories-chevron" aria-hidden="true" />
                                     </summary>
                                     <div
                                         class="space-y-1.5 pt-3"
@@ -431,24 +462,23 @@ export default function SectionSites(props: SectionSitesProps) {
                     </div>
                 </section>
             </Show>
-            <Show when={downloadModalOpen()}>
-                <div
-                    class="fixed inset-0 z-[80] grid place-items-center ace-modal-overlay p-4"
-                    onClick={(event) => {
-                        if (event.target === event.currentTarget)
-                            closeDownload();
+            <AlertDialog.Root
+                open={downloadModalOpen()}
+                onOpenChange={(open) => {
+                    if (!open) closeDownload();
+                }}
+            >
+                <AlertDialog.Content
+                    size="sm"
+                    tone={downloadStatus() === "error" ? "danger" : "default"}
+                    onEscapeKeyDown={(event) => {
+                        if (downloadStatus() === "downloading")
+                            event.preventDefault();
                     }}
                 >
-                    <section
-                        role="alertdialog"
-                        aria-modal="true"
-                        aria-labelledby="download-pack-title"
-                        class="w-full max-w-md rounded-md border border-border bg-card p-6 shadow-none"
-                    >
-                        <h3
-                            id="download-pack-title"
+                    <AlertDialog.Header>
+                        <AlertDialog.Title
                             class={cn(
-                                "font-condensed text-xl font-semibold",
                                 downloadStatus() === "error" &&
                                     "text-destructive",
                             )}
@@ -458,8 +488,8 @@ export default function SectionSites(props: SectionSitesProps) {
                                 : downloadStatus() === "downloading"
                                   ? m.downloading_pack_title()
                                   : m.download_failed_title()}
-                        </h3>
-                        <p class="mt-3 text-sm leading-relaxed text-muted-foreground">
+                        </AlertDialog.Title>
+                        <AlertDialog.Description>
                             {downloadStatus() === "idle"
                                 ? m.download_required_description({
                                       name: listToDownload()?.name ?? "",
@@ -467,60 +497,62 @@ export default function SectionSites(props: SectionSitesProps) {
                                 : downloadStatus() === "downloading"
                                   ? m.downloading_pack_description()
                                   : m.download_failed_description()}
+                        </AlertDialog.Description>
+                    </AlertDialog.Header>
+                    <Show
+                        when={
+                            downloadStatus() === "downloading" ||
+                            (downloadStatus() === "error" && !!listToDownload())
+                        }
+                    >
+                        <AlertDialog.Body>
                             <Show
                                 when={
                                     downloadStatus() === "error" &&
                                     !!listToDownload()
                                 }
                             >
-                                <span class="mt-1 block">
+                                <p class="text-sm text-destructive" role="alert">
                                     {syncStore.errorOf(listToDownload()!.id)}
-                                </span>
+                                </p>
                             </Show>
-                        </p>
-                        <Show when={downloadStatus() === "downloading"}>
-                            <div class="space-y-3 py-2">
-                                <div class="text-muted-foreground flex items-center justify-between text-xs font-medium">
-                                    <span>
-                                        {m.downloading_pack({
-                                            name: listToDownload()?.name ?? "",
-                                        })}
-                                    </span>
-                                    <span class="text-foreground font-mono">
-                                        {Math.round(downloadProgress())}%
-                                    </span>
+                            <Show when={downloadStatus() === "downloading"}>
+                                <div class="space-y-3">
+                                    <div class="text-muted-foreground flex items-center justify-between text-xs font-medium">
+                                        <span>
+                                            {m.downloading_pack({
+                                                name:
+                                                    listToDownload()?.name ?? "",
+                                            })}
+                                        </span>
+                                        <span class="text-foreground font-mono">
+                                            {Math.round(downloadProgress())}%
+                                        </span>
+                                    </div>
+                                    <Progress
+                                        value={downloadProgress()}
+                                        class="bg-muted h-2"
+                                    />
                                 </div>
-                                <Progress
-                                    value={downloadProgress()}
-                                    class="bg-muted h-2"
-                                />
-                            </div>
-                        </Show>
-                        <Show when={downloadStatus() !== "downloading"}>
-                            <div class="border-border/60 mt-4 flex justify-end gap-2 border-t pt-4">
-                                <button
-                                    type="button"
-                                    class="rounded-sm border border-border px-4 py-2 text-sm"
-                                    onClick={closeDownload}
-                                >
-                                    {downloadStatus() === "idle"
-                                        ? m.cancel()
-                                        : m.close()}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="rounded-sm bg-primary px-4 py-2 text-sm text-primary-foreground"
-                                    onClick={() => void confirmDownload()}
-                                >
-                                    {downloadStatus() === "idle"
-                                        ? m.download_now()
-                                        : m.retry()}
-                                </button>
-                            </div>
-                        </Show>
-                    </section>
-                </div>
-            </Show>
+                            </Show>
+                        </AlertDialog.Body>
+                    </Show>
+                    <Show when={downloadStatus() !== "downloading"}>
+                        <AlertDialog.Footer>
+                            <Button variant="outline" onClick={closeDownload}>
+                                {downloadStatus() === "idle"
+                                    ? m.cancel()
+                                    : m.close()}
+                            </Button>
+                            <Button onClick={() => void confirmDownload()}>
+                                {downloadStatus() === "idle"
+                                    ? m.download_now()
+                                    : m.retry()}
+                            </Button>
+                        </AlertDialog.Footer>
+                    </Show>
+                </AlertDialog.Content>
+            </AlertDialog.Root>
         </div>
     );
 }

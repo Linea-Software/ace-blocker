@@ -31,8 +31,9 @@
     --ace-signal-bright: #ffc533;
     --ace-signal-deep: #d58b00;
     --ace-pro: var(--ace-signal);
-    --ace-pro-text: var(--foreground);
-    --ace-pro-border: var(--ace-signal);
+    --ace-pro-ink: #9a5d00;
+    --ace-pro-text: var(--ace-pro-ink);
+    --ace-pro-border: color-mix(in srgb, var(--ace-signal) 55%, var(--border-subtle));
     --ace-ink: #141d32;
     --ace-graphite: #202d45;
     --ace-steel: #394b66;
@@ -109,8 +110,9 @@
     --muted: var(--surface-control);
     --muted-foreground: var(--text-secondary);
     --ace-text-tertiary: #b9c3d1;
-    --ace-pro-text: var(--ace-pro);
-    --ace-pro-border: var(--ace-signal);
+    --ace-pro-ink: #ffc533;
+    --ace-pro-text: var(--ace-pro-ink);
+    --ace-pro-border: color-mix(in srgb, var(--ace-signal) 50%, var(--border-subtle));
     --accent: var(--surface-hover);
     --accent-foreground: var(--text-primary);
     --destructive: #ef786d;
@@ -277,7 +279,7 @@
 [aria-modal="true"] {
     --background: var(--surface-raised);
     --card: var(--surface-modal-chrome);
-    --border: var(--border-strong);
+    --border: var(--border-subtle);
     background-color: var(--surface-raised);
     border-color: var(--border-strong);
     box-shadow: var(--modal-shadow);
@@ -289,6 +291,7 @@
 [data-slot$="-overlay"],
 .ace-modal-overlay {
     background-color: var(--overlay);
+    backdrop-filter: blur(2px);
 }
 :where(input:not([type]), input:is([type="text"],[type="email"],[type="password"],[type="search"],[type="number"],[type="date"],[type="time"],[type="url"],[type="tel"]), textarea, select, [data-slot="select-trigger"]) {
     color-scheme: light;

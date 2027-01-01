@@ -39,6 +39,8 @@ import Inspector from "$lib/components/ace/structural/Inspector";
 import SitePackRow from "$lib/components/ace/domain/SitePackRow";
 import LockSeal from "$lib/components/ace/domain/LockSeal";
 import ImportPackModal from "./_ImportPackModal";
+import * as AlertDialog from "$lib/components/ui/alert-dialog/solid";
+import { Button } from "$lib/components/ui/button/solid";
 import "./site-packs.css";
 
 function getSubtitle(pack: SitePackSchema): string {
@@ -695,36 +697,24 @@ export default function SitePacksPage() {
                 )}
             </Show>
 
-            <Show when={deleteDialogOpen()}>
-                <div
-                    class="fixed inset-0 z-[70] grid place-items-center ace-modal-overlay p-4"
-                    role="presentation"
-                    onClick={(e) => {
-                        if (e.currentTarget === e.target && !isDeleting())
-                            setDeleteDialogOpen(false);
+            <AlertDialog.Root
+                open={deleteDialogOpen()}
+                onOpenChange={(open) => {
+                    if (!open && !isDeleting()) setDeleteDialogOpen(false);
+                }}
+            >
+                <AlertDialog.Content
+                    size="sm"
+                    tone="danger"
+                    onEscapeKeyDown={(event) => {
+                        if (isDeleting()) event.preventDefault();
                     }}
                 >
-                    <section
-                        role="alertdialog"
-                        aria-modal="true"
-                        aria-labelledby="delete-pack-title"
-                        aria-describedby="delete-pack-description"
-                        class="w-full max-w-md rounded-md border border-border bg-card p-7 shadow-none"
-                        onKeyDown={(e) => {
-                            if (e.key === "Escape" && !isDeleting())
-                                setDeleteDialogOpen(false);
-                        }}
-                    >
-                        <h2
-                            id="delete-pack-title"
-                            class="font-condensed text-2xl font-semibold"
-                        >
+                    <AlertDialog.Header>
+                        <AlertDialog.Title>
                             {m.delete_site_pack_title()}
-                        </h2>
-                        <p
-                            id="delete-pack-description"
-                            class="mt-3 text-sm leading-relaxed text-muted-foreground"
-                        >
+                        </AlertDialog.Title>
+                        <AlertDialog.Description>
                             {m.delete_site_pack_detailed_description({
                                 name: packToDelete()
                                     ? getBlockingListDisplayName(
@@ -732,30 +722,28 @@ export default function SitePacksPage() {
                                       )
                                     : "",
                             })}
-                        </p>
-                        <div class="mt-6 flex justify-end gap-2">
-                            <button
-                                type="button"
-                                class="rounded-sm border border-border px-4 py-2 text-sm"
-                                disabled={isDeleting()}
-                                onClick={() => setDeleteDialogOpen(false)}
-                            >
-                                {m.cancel()}
-                            </button>
-                            <button
-                                type="button"
-                                class="rounded-sm bg-destructive px-4 py-2 text-sm text-destructive-foreground hover:bg-destructive/90"
-                                disabled={isDeleting()}
-                                onClick={() => void confirmDelete()}
-                            >
-                                {isDeleting()
-                                    ? m.processing()
-                                    : m.yes_delete_pack()}
-                            </button>
-                        </div>
-                    </section>
-                </div>
-            </Show>
+                        </AlertDialog.Description>
+                    </AlertDialog.Header>
+                    <AlertDialog.Footer>
+                        <Button
+                            variant="outline"
+                            disabled={isDeleting()}
+                            onClick={() => setDeleteDialogOpen(false)}
+                        >
+                            {m.cancel()}
+                        </Button>
+                        <Button
+                            variant="destructive"
+                            disabled={isDeleting()}
+                            onClick={() => void confirmDelete()}
+                        >
+                            {isDeleting()
+                                ? m.processing()
+                                : m.yes_delete_pack()}
+                        </Button>
+                    </AlertDialog.Footer>
+                </AlertDialog.Content>
+            </AlertDialog.Root>
 
             <ImportPackModal
                 open={isImportModalOpen()}

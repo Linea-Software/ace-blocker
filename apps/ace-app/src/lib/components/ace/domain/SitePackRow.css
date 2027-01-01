@@ -87,7 +87,8 @@
     color: var(--foreground);
 }
 .site-pack-row.pro-required .state {
-    color: var(--ace-pro-text);
+    color: var(--ace-pro-ink);
+    font-weight: 500;
 }
 .site-pack-row.failed .state {
     color: var(--ace-danger);
@@ -152,20 +153,16 @@
     color: var(--foreground);
 }
 .site-pack-row .coverage-pro {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     font-size: 11px;
-    color: var(--ace-pro-text);
+    color: var(--ace-pro-ink);
 }
 .site-pack-row .coverage-basic { color: var(--muted-foreground); font-size: 11px; }
 
 .site-pack-row .coverage-pro svg,
 .site-pack-row.pro-required .state svg {
-    box-sizing: content-box;
     flex-shrink: 0;
-    padding: 2px;
-    border-radius: 3px;
-    color: var(--ace-ink);
-    background: var(--ace-pro);
+    color: var(--ace-pro-ink);
 }

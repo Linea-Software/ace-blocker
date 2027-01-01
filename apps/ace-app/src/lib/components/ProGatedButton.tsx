@@ -3,7 +3,7 @@ import { createSignal, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
 import type { LucideIcon } from "@lucide/solid";
 import { openAccountPage } from "$lib/utils/account-browser";
-import { ArrowUpRight, LockKeyhole } from "@lucide/solid";
+import { ArrowUpRight, Crown } from "@lucide/solid";
 import { cn } from "$lib/utils";
 import * as m from "$lib/paraglide/messages.js";
 
@@ -59,7 +59,7 @@ export default function ProGatedButton(props: {
             <Show when={gated()}>
                 <Show when={!props.upgradeOnly}>
                     <span class="pro-flag" aria-hidden="true">
-                        <LockKeyhole size={12} />
+                        <Crown size={13} strokeWidth={2} />
                         {m.pro_badge()}
                     </span>
                 </Show>

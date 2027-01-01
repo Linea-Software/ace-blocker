@@ -298,23 +298,23 @@ export default function OnboardingWizard() {
                 aria-labelledby="wizard-title"
                 aria-describedby="wizard-description"
                 tabindex={-1}
-                class="w-[95vw] sm:max-w-2xl max-h-[95dvh] flex flex-col p-0 gap-0 overflow-hidden rounded-md border border-border bg-background shadow-none"
+                class="w-[95vw] sm:max-w-2xl max-h-[92dvh] flex flex-col p-0 gap-0 overflow-hidden rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-raised)]"
             >
-                <header class="border-b border-border bg-card px-6 pt-5 pb-4">
+                <header class="border-b border-border bg-[var(--surface-modal-chrome)] px-5 pt-4 pb-3.5">
                     <div class="flex items-center gap-3">
-                        <div class="flex h-10 w-8 shrink-0 items-center justify-center border-l-[4px] border-[var(--foreground)] text-muted-foreground">
-                            <Shield class="size-6" />
+                        <div class="flex h-9 w-7 shrink-0 items-center justify-center border-l-[3px] border-[var(--foreground)] text-muted-foreground">
+                            <Shield class="size-5" />
                         </div>
                         <div class="min-w-0">
                             <h2
                                 id="wizard-title"
-                                class="font-condensed text-2xl font-semibold"
+                                class="text-[18px] font-semibold leading-snug text-foreground"
                             >
                                 {heading()}
                             </h2>
                             <p
                                 id="wizard-description"
-                                class="text-sm text-muted-foreground truncate"
+                                class="text-[13px] text-muted-foreground truncate"
                             >
                                 {subtitle()}
                             </p>
@@ -629,7 +629,7 @@ export default function OnboardingWizard() {
                         </Match>
                     </Switch>
                 </main>
-                <footer class="flex items-center justify-between gap-3 border-t border-border bg-card px-6 py-4">
+                <footer class="flex items-center justify-between gap-3 border-t border-border bg-[var(--surface-modal-chrome)] px-5 py-3">
                     <Show
                         when={stepIndex() < STEP_COUNT - 1}
                         fallback={<div />}

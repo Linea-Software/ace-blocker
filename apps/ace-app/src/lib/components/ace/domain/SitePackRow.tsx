@@ -14,6 +14,7 @@ import {
     Check,
     ChevronRight,
     CircleAlert,
+    Crown,
     LoaderCircle,
     LockKeyhole,
 } from "@lucide/solid";
@@ -103,14 +104,20 @@ export default function SitePackRow(props: {
             <span class="coverage" data-testid="site-pack-row-coverage">
                 <span>{coverage().count !== null ? coverage().count!.toLocaleString(getLocale()) + " " + m.domains_lowercase() : "—"}</span>
                 <Show when={comparison()}>
-                    <span class="coverage-pro" data-testid="site-pack-tier-comparison"><LockKeyhole size={12} aria-hidden="true" />{m.catalog_count_with_pro({ count: extendedCoverage()?.toLocaleString(getLocale()) ?? "—" })}</span>
+                    <span class="coverage-pro" data-testid="site-pack-tier-comparison">
+                        <Crown size={13} strokeWidth={2} aria-hidden="true" />
+                        <span>{m.catalog_count_with_pro({ count: extendedCoverage()?.toLocaleString(getLocale()) ?? "—" })}</span>
+                    </span>
                 </Show>
                 <Show when={paired() && props.pack.requiresPro && props.basicPack}>
                     <span class="coverage-basic">{m.catalog_count_with_free({ count: basicCoverage()?.toLocaleString(getLocale()) ?? "—" })}</span>
                 </Show>
             <Show when={stateLabel()}>
                 <span class="state">
-                    <Show when={proRequired() || props.pack.isLocked}>
+                    <Show when={proRequired()}>
+                        <Crown size={13} strokeWidth={2} aria-hidden="true" />
+                    </Show>
+                    <Show when={!proRequired() && props.pack.isLocked}>
                         <LockKeyhole size={14} aria-hidden="true" />
                     </Show>
                     <Show when={!proRequired() && !props.pack.isLocked}>

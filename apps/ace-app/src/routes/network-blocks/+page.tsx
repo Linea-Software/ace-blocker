@@ -13,6 +13,8 @@ import PageHeader from "$lib/components/PageHeader";
 import NetworkPolicy from "$lib/components/ace/domain/NetworkPolicy";
 import LockModal from "./_components/_LockModal";
 import SoftUnlockModal from "./_components/_SoftUnlockModal";
+import * as AlertDialog from "$lib/components/ui/alert-dialog/solid";
+import { Button } from "$lib/components/ui/button/solid";
 import {
     loadNetworkBlocks,
     type NetworkBlockWithLock,
@@ -359,61 +361,47 @@ export default function NetworkBlocksPage() {
                     />
                 )}
             </Show>
-            <Show when={deleteDialogOpen()}>
-                <div
-                    class="fixed inset-0 z-50 grid place-items-center ace-modal-overlay p-4"
-                    role="presentation"
-                    onClick={(e) => {
-                        if (e.currentTarget === e.target && !deleting())
-                            setDeleteDialogOpen(false);
+            <AlertDialog.Root
+                open={deleteDialogOpen()}
+                onOpenChange={(open) => {
+                    if (!open && !deleting()) setDeleteDialogOpen(false);
+                }}
+            >
+                <AlertDialog.Content
+                    size="sm"
+                    tone="danger"
+                    onEscapeKeyDown={(event) => {
+                        if (deleting()) event.preventDefault();
                     }}
                 >
-                    <section
-                        class="w-full max-w-md rounded-md border border-border bg-card p-7 shadow-none"
-                        role="alertdialog"
-                        aria-modal="true"
-                        aria-labelledby="delete-block-title"
-                        aria-describedby="delete-block-description"
-                        onKeyDown={(e) => {
-                            if (e.key === "Escape" && !deleting())
-                                setDeleteDialogOpen(false);
-                        }}
-                    >
-                        <h2
-                            id="delete-block-title"
-                            class="font-condensed text-2xl font-semibold"
-                        >
+                    <AlertDialog.Header>
+                        <AlertDialog.Title>
                             {m.delete_block_title()}
-                        </h2>
-                        <p
-                            id="delete-block-description"
-                            class="mt-3 text-sm text-muted-foreground"
-                        >
+                        </AlertDialog.Title>
+                        <AlertDialog.Description>
                             {m.delete_block_description({
                                 name: blockToDelete()?.name ?? "",
                             })}
-                        </p>
-                        <div class="mt-6 flex justify-end gap-2">
-                            <button
-                                type="button"
-                                class="rounded-sm border border-border px-4 py-2 text-sm"
-                                disabled={deleting()}
-                                onClick={() => setDeleteDialogOpen(false)}
-                            >
-                                {m.cancel()}
-                            </button>
-                            <button
-                                type="button"
-                                class="rounded-sm bg-destructive px-4 py-2 text-sm text-destructive-foreground hover:bg-destructive/90"
-                                disabled={deleting()}
-                                onClick={() => void confirmDelete()}
-                            >
-                                {deleting() ? m.deleting() : m.confirm()}
-                            </button>
-                        </div>
-                    </section>
-                </div>
-            </Show>
+                        </AlertDialog.Description>
+                    </AlertDialog.Header>
+                    <AlertDialog.Footer>
+                        <Button
+                            variant="outline"
+                            disabled={deleting()}
+                            onClick={() => setDeleteDialogOpen(false)}
+                        >
+                            {m.cancel()}
+                        </Button>
+                        <Button
+                            variant="destructive"
+                            disabled={deleting()}
+                            onClick={() => void confirmDelete()}
+                        >
+                            {deleting() ? m.deleting() : m.confirm()}
+                        </Button>
+                    </AlertDialog.Footer>
+                </AlertDialog.Content>
+            </AlertDialog.Root>
         </div>
     );
 }

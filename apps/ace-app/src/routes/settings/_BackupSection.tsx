@@ -372,28 +372,34 @@ export default function BackupSection() {
                     state.isImportConfirmOpen = v;
                 }}
             >
-                <AlertDialog.Content class="ace-settings-backup-dialog rounded-md border-border bg-card shadow-none sm:max-w-md">
-                    <AlertDialog.Header class="gap-4">
-                        <div class="import-warning">
-                            <ShieldAlert size={18} aria-hidden="true" />
-                        </div>
-                        <div class="flex flex-col gap-2 text-left">
-                            <AlertDialog.Title class="font-condensed text-xl font-semibold">
-                                {m.import_backup_confirmation_title()}
-                            </AlertDialog.Title>
-                            <AlertDialog.Description class="text-sm leading-relaxed">
-                                {m.import_backup_confirmation_description()}
-                            </AlertDialog.Description>
+                <AlertDialog.Content
+                    size="sm"
+                    tone="danger"
+                    class="ace-settings-backup-dialog"
+                >
+                    <AlertDialog.Header>
+                        <div class="flex items-start gap-3">
+                            <div class="import-warning shrink-0">
+                                <ShieldAlert size={18} aria-hidden="true" />
+                            </div>
+                            <div class="flex min-w-0 flex-col gap-1">
+                                <AlertDialog.Title>
+                                    {m.import_backup_confirmation_title()}
+                                </AlertDialog.Title>
+                                <AlertDialog.Description>
+                                    {m.import_backup_confirmation_description()}
+                                </AlertDialog.Description>
+                            </div>
                         </div>
                     </AlertDialog.Header>
-                    <AlertDialog.Footer class="mt-2 gap-2 border-t border-border pt-4">
+                    <AlertDialog.Footer>
                         <AlertDialog.Cancel disabled={state.isImporting}>
                             {m.cancel()}
                         </AlertDialog.Cancel>
                         <AlertDialog.Action
+                            variant="destructive"
                             onClick={handleImportLocal}
                             disabled={state.isImporting}
-                            class="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                         >
                             {state.isImporting ? (
                                 <>
@@ -426,7 +432,9 @@ export default function BackupSection() {
                 }}
             >
                 <AlertDialog.Content
-                    class="ace-settings-backup-dialog rounded-md border-border bg-card shadow-none sm:max-w-md"
+                    size="sm"
+                    tone={state.cloudOperation === "restore" ? "danger" : "default"}
+                    class="ace-settings-backup-dialog"
                     onEscapeKeyDown={(event: KeyboardEvent) => {
                         if (state.isCloudSyncing || state.isCloudRestoring)
                             event.preventDefault();
@@ -435,28 +443,28 @@ export default function BackupSection() {
                     <form
                         autocomplete="off"
                         onSubmit={handleConfirmCloud}
-                        class="grid gap-4"
+                        class="flex flex-col"
                     >
-                        <AlertDialog.Header class="gap-3">
-                            <div class="flex flex-col gap-2 text-left">
-                                <AlertDialog.Title class="font-condensed text-xl font-semibold">
-                                    {state.cloudOperation === "upload"
-                                        ? m.cloud_backup_confirm_upload_title()
-                                        : m.cloud_backup_confirm_restore_title()}
-                                </AlertDialog.Title>
-                                <AlertDialog.Description class="text-sm leading-relaxed">
-                                    {state.cloudOperation === "upload"
-                                        ? m.cloud_backup_confirm_upload_description()
-                                        : m.cloud_backup_confirm_restore_description()}
-                                </AlertDialog.Description>
-                            </div>
+                        <AlertDialog.Header>
+                            <AlertDialog.Title>
+                                {state.cloudOperation === "upload"
+                                    ? m.cloud_backup_confirm_upload_title()
+                                    : m.cloud_backup_confirm_restore_title()}
+                            </AlertDialog.Title>
+                            <AlertDialog.Description>
+                                {state.cloudOperation === "upload"
+                                    ? m.cloud_backup_confirm_upload_description()
+                                    : m.cloud_backup_confirm_restore_description()}
+                            </AlertDialog.Description>
                         </AlertDialog.Header>
                         {state.cloudError ? (
-                            <p class="text-destructive text-sm" role="alert">
-                                {state.cloudError}
-                            </p>
+                            <AlertDialog.Body>
+                                <p class="text-destructive text-sm" role="alert">
+                                    {state.cloudError}
+                                </p>
+                            </AlertDialog.Body>
                         ) : null}
-                        <AlertDialog.Footer class="mt-1 gap-2 border-t border-border pt-4">
+                        <AlertDialog.Footer>
                             <AlertDialog.Cancel
                                 type="button"
                                 disabled={

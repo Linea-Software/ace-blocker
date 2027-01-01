@@ -268,20 +268,18 @@ function CreateListDialog(props: ImportPackModalProps) {
     }
 
     return (
-        <div ref={overlay} class="fixed inset-0 z-[70] grid place-items-center ace-modal-overlay p-4" role="presentation"
+        <div ref={overlay} class="ace-dialog-overlay ace-modal-overlay grid place-items-center p-4" role="presentation"
             onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
             <section ref={dialog} role="dialog" aria-modal="true" aria-labelledby="custom-list-title"
                 aria-describedby="custom-list-description" tabindex={-1}
-                class="custom-list-dialog border-border bg-card flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-md border">
-                <header class="flex items-start justify-between gap-3 border-b border-border p-4">
-                    <div>
-                        <h2 id="custom-list-title" class="text-xl font-semibold">{m.import_custom_pack()}</h2>
-                        <p id="custom-list-description" class="text-sm text-muted-foreground">{m.import_custom_pack_description()}</p>
-                    </div>
-                    <button type="button" class="shrink-0 p-1 text-muted-foreground hover:text-foreground"
-                        aria-label={m.close()} disabled={busy()} onClick={dismiss}><X size={18} aria-hidden="true" /></button>
+                class="custom-list-dialog flex max-h-[90dvh] w-full max-w-[min(560px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-raised)]">
+                <header class="ace-dialog-header">
+                    <h2 id="custom-list-title" class="ace-dialog-title">{m.import_custom_pack()}</h2>
+                    <p id="custom-list-description" class="ace-dialog-description">{m.import_custom_pack_description()}</p>
+                    <button type="button" class="ace-dialog-close"
+                        aria-label={m.close()} disabled={busy()} onClick={dismiss}><X size={16} aria-hidden="true" /></button>
                 </header>
-                <div class="flex-1 overflow-y-auto p-4">
+                <div class="ace-dialog-body">
                     <fieldset disabled={busy()} class="flex min-w-0 flex-col gap-4">
                         <div class="grid gap-1.5">
                             <Label for="custom-list-name">{m.pack_name()}</Label>
@@ -378,7 +376,7 @@ function CreateListDialog(props: ImportPackModalProps) {
                     </fieldset>
                     <Show when={error()}><p role="alert" class="mt-3 text-sm text-destructive">{error()}</p></Show>
                 </div>
-                <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-border p-4">
+                <footer class="ace-dialog-footer justify-between gap-3">
                     <p class="min-w-0 flex-1 text-xs text-muted-foreground" aria-live="polite">
                         {creating() ? m.creating() : m.custom_list_verified_hint()}
                     </p>

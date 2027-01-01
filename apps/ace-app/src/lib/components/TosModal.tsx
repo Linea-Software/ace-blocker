@@ -91,18 +91,11 @@ export default function TosModal(props: {
                 aria-modal="true"
                 aria-labelledby="tos-title"
                 aria-describedby="tos-description"
-                class="w-[95vw] max-w-lg gap-0 overflow-hidden rounded-lg border border-border bg-card p-0 shadow-2xl"
+                class="flex max-h-[90dvh] w-[95vw] max-w-lg flex-col overflow-hidden rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-raised)] p-0"
             >
-                <div class="border-b border-border bg-muted p-6 pb-4">
-                    <div class="flex items-center gap-3">
-                        <div
-                            class="shrink-0"
-                            style={{
-                                width: "88px",
-                                height: "88px",
-                                "border-radius": "20px",
-                            }}
-                        >
+                <header class="border-b border-border bg-[var(--surface-modal-chrome)] px-5 py-4">
+                    <div class="flex items-center gap-3.5">
+                        <div class="size-12 shrink-0">
                             <img
                                 src="/ace-icon-light-transparent.svg"
                                 alt={m.legal_gate_logo_alt()}
@@ -114,10 +107,10 @@ export default function TosModal(props: {
                                 class="hidden h-full w-full dark:block"
                             />
                         </div>
-                        <div>
+                        <div class="min-w-0">
                             <h2
                                 id="tos-title"
-                                class="text-xl font-bold tracking-tight"
+                                class="text-[17px] font-semibold leading-snug text-foreground"
                             >
                                 {props.loading
                                     ? m.legal_gate_checking_title()
@@ -125,7 +118,7 @@ export default function TosModal(props: {
                             </h2>
                             <p
                                 id="tos-description"
-                                class="text-sm text-muted-foreground"
+                                class="mt-0.5 text-[13px] leading-relaxed text-muted-foreground"
                             >
                                 {props.loading
                                     ? m.legal_gate_checking_description()
@@ -133,7 +126,7 @@ export default function TosModal(props: {
                             </p>
                         </div>
                     </div>
-                </div>
+                </header>
                 <Show
                     when={!props.loading}
                     fallback={
@@ -229,8 +222,8 @@ export default function TosModal(props: {
                             </button>
                         </div>
                     </div>
-                    <div class="flex flex-col gap-4 border-t border-border bg-muted p-6 pt-4">
-                        <label class="flex cursor-pointer select-none items-start gap-3">
+                    <footer class="flex flex-col gap-3.5 border-t border-border bg-[var(--surface-modal-chrome)] px-5 py-4">
+                        <label class="flex cursor-pointer select-none items-start gap-2.5">
                             <input
                                 type="checkbox"
                                 class="mt-0.5 size-4 accent-primary"
@@ -240,11 +233,11 @@ export default function TosModal(props: {
                                     setTermsAccepted(e.currentTarget.checked)
                                 }
                             />
-                            <span class="text-sm leading-relaxed">
+                            <span class="text-[13px] leading-relaxed">
                                 {m.legal_gate_accept_terms()}
                             </span>
                         </label>
-                        <label class="flex cursor-pointer select-none items-start gap-3">
+                        <label class="flex cursor-pointer select-none items-start gap-2.5">
                             <input
                                 type="checkbox"
                                 class="mt-0.5 size-4 accent-primary"
@@ -254,13 +247,13 @@ export default function TosModal(props: {
                                     setPrivacyAccepted(e.currentTarget.checked)
                                 }
                             />
-                            <span class="text-sm leading-relaxed">
+                            <span class="text-[13px] leading-relaxed">
                                 {m.legal_gate_accept_privacy()}
                             </span>
                         </label>
                         <button
                             type="button"
-                            class="h-12 w-full rounded-md bg-primary text-primary-foreground text-base font-bold disabled:opacity-50"
+                            class="h-10 w-full rounded-[5px] bg-primary text-primary-foreground text-sm font-semibold transition-opacity hover:opacity-90 disabled:opacity-50"
                             disabled={!canAccept()}
                             onClick={() => void handleAccept()}
                         >
@@ -268,7 +261,7 @@ export default function TosModal(props: {
                                 ? m.legal_gate_accepting()
                                 : m.legal_gate_continue()}
                         </button>
-                    </div>
+                    </footer>
                 </Show>
             </div>
         </div>

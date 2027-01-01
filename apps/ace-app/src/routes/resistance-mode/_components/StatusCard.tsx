@@ -192,22 +192,22 @@ export default function StatusCard(props: Props) {
                     state.confirmOpen = open;
                 }}
             >
-                <AlertDialog.Content class="rounded-md border-border bg-card shadow-none">
+                <AlertDialog.Content size="sm" tone="danger">
                     <AlertDialog.Header>
-                        <AlertDialog.Title class="font-condensed text-2xl font-semibold">
+                        <AlertDialog.Title>
                             {m.disable_confirmation_title()}
                         </AlertDialog.Title>
-                        <AlertDialog.Description class="text-sm leading-relaxed">
+                        <AlertDialog.Description>
                             {m.disable_confirmation_description()}
                         </AlertDialog.Description>
                     </AlertDialog.Header>
-                    <AlertDialog.Footer class="mt-6 gap-2">
+                    <AlertDialog.Footer>
                         <AlertDialog.Cancel>{m.cancel()}</AlertDialog.Cancel>
                         <AlertDialog.Action
                             data-testid="rm-disable-confirm"
+                            variant="destructive"
                             onClick={confirmDisable}
                             disabled={props.inFlight}
-                            class="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                         >
                             {m.confirm()}
                         </AlertDialog.Action>

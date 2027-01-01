@@ -95,166 +95,157 @@ export default function TimeLockDialog(props: Props) {
                 open={props.open}
                 onOpenChange={(next: boolean) => props.onOpenChange?.(next)}
             >
-                <Dialog.Content class="max-h-[90dvh] overflow-hidden rounded-md border-border bg-background p-0 shadow-none sm:max-w-[min(520px,calc(100vw-2rem))]">
+                <Dialog.Content size="md">
                     {props.isLocked ? (
                         <>
-                            <div class="lock-dialog-shell">
-                                <div class="lock-dialog-heading">
-                                    <Dialog.Title class="font-condensed text-2xl font-semibold">
-                                        {m.time_lock_title()}
-                                    </Dialog.Title>
-                                </div>
-                                <div class="lock-dialog-body">
-                                    <LockSeal
-                                        title={m.lock_time_bound()}
-                                        description={m.time_lock_description()}
-                                        detail={
-                                            props.lockEndRaw
-                                                ? m.lock_expires_on({
-                                                      datetime:
-                                                          formattedLockEnd(
-                                                              props.lockEndRaw,
-                                                          ),
-                                                  })
-                                                : null
-                                        }
-                                    />
-                                    <p
-                                        data-testid="rm-lock-expires"
-                                        class="sr-only"
-                                    >
-                                        {m.lock_expires_on({
-                                            datetime: props.lockEndRaw
-                                                ? formattedLockEnd(
+                            <Dialog.Header>
+                                <Dialog.Title>
+                                    {m.time_lock_title()}
+                                </Dialog.Title>
+                            </Dialog.Header>
+                            <Dialog.Body class="space-y-4">
+                                <LockSeal
+                                    title={m.lock_time_bound()}
+                                    description={m.time_lock_description()}
+                                    detail={
+                                        props.lockEndRaw
+                                            ? m.lock_expires_on({
+                                                  datetime: formattedLockEnd(
                                                       props.lockEndRaw,
-                                                  )
-                                                : "",
-                                        })}
-                                    </p>
-                                </div>
-                                <div class="lock-dialog-footer">
-                                    <Button
-                                        variant="outline"
-                                        onClick={() =>
-                                            props.onOpenChange?.(false)
-                                        }
-                                    >
-                                        {m.close()}
-                                    </Button>
-                                </div>
-                            </div>
+                                                  ),
+                                              })
+                                            : null
+                                    }
+                                />
+                                <p
+                                    data-testid="rm-lock-expires"
+                                    class="sr-only"
+                                >
+                                    {m.lock_expires_on({
+                                        datetime: props.lockEndRaw
+                                            ? formattedLockEnd(
+                                                  props.lockEndRaw,
+                                              )
+                                            : "",
+                                    })}
+                                </p>
+                            </Dialog.Body>
+                            <Dialog.Footer>
+                                <Button
+                                    variant="outline"
+                                    onClick={() =>
+                                        props.onOpenChange?.(false)
+                                    }
+                                >
+                                    {m.close()}
+                                </Button>
+                            </Dialog.Footer>
                         </>
                     ) : (
                         <>
-                            <div class="lock-dialog-shell">
-                                <div class="lock-dialog-heading">
-                                    <Dialog.Title class="font-condensed text-2xl font-semibold">
-                                        {m.time_lock_title()}
-                                    </Dialog.Title>
-                                    <Dialog.Description class="text-sm leading-relaxed text-muted-foreground">
-                                        {m.time_lock_description()}
-                                    </Dialog.Description>
-                                </div>
+                            <Dialog.Header>
+                                <Dialog.Title>
+                                    {m.time_lock_title()}
+                                </Dialog.Title>
+                                <Dialog.Description>
+                                    {m.time_lock_description()}
+                                </Dialog.Description>
+                            </Dialog.Header>
 
-                                <div class="lock-dialog-body">
-                                    <LockSeal
-                                        title={m.lock_time_bound()}
-                                        description={m.lock_one_way_warning()}
-                                        detail={m.lock_support_note()}
-                                        emphasis="danger"
-                                    />
+                            <Dialog.Body class="space-y-4">
+                                <LockSeal
+                                    title={m.lock_time_bound()}
+                                    description={m.lock_one_way_warning()}
+                                    detail={m.lock_support_note()}
+                                    emphasis="danger"
+                                />
 
-                                    <div class="commit-fields">
-                                        <Popover.Root>
-                                            <Popover.Trigger>
-                                                <Button
-                                                    variant="outline"
-
-                                                    class="h-10 w-full justify-start rounded-sm text-left font-normal"
-                                                >
-                                                    {state.calendarValue
-                                                        ? df.format(
-                                                              state.calendarValue.toDate(
-                                                                  getLocalTimeZone(),
-                                                              ),
-                                                          )
-                                                        : m.pick_date()}
-                                                    <CalendarIcon class="ml-auto h-4 w-4 opacity-50" />
-                                                </Button>
-                                            </Popover.Trigger>
-                                            <Popover.Content class="w-auto p-0">
-                                                <Calendar
-                                                    type="single"
-                                                    value={state.calendarValue}
-                                                    onValueChange={(
-                                                        value: CalendarDate,
-                                                    ) => {
-                                                        state.calendarValue =
-                                                            value;
-                                                    }}
-                                                    minValue={today(
-                                                        getLocalTimeZone(),
-                                                    )}
-                                                    maxValue={maxLockDate}
-                                                />
-                                            </Popover.Content>
-                                        </Popover.Root>
-                                        <TimePicker
-                                            value={state.timeValue}
-                                            onValueChange={(value: string) => {
-                                                state.timeValue = value;
-                                            }}
-                                        />
-                                    </div>
-
-                                    {expiration() ? (
-                                        <>
-                                            <div
-                                                data-testid="rm-lock-resulting-expiration()"
-                                                class="resulting-expiration()"
+                                <div class="commit-fields">
+                                    <Popover.Root>
+                                        <Popover.Trigger>
+                                            <Button
+                                                variant="outline"
+                                                class="h-10 w-full justify-start rounded-sm text-left font-normal"
                                             >
-                                                <LockKeyhole
-                                                    size={14}
-                                                    aria-hidden="true"
-                                                />
-                                                <span>
-                                                    {m.lock_expires_on({
-                                                        datetime:
-                                                            confirmDatetime(),
-                                                    })}
-                                                </span>
-                                            </div>
-                                        </>
-                                    ) : null}
+                                                {state.calendarValue
+                                                    ? df.format(
+                                                          state.calendarValue.toDate(
+                                                              getLocalTimeZone(),
+                                                          ),
+                                                      )
+                                                    : m.pick_date()}
+                                                <CalendarIcon class="ml-auto h-4 w-4 opacity-50" />
+                                            </Button>
+                                        </Popover.Trigger>
+                                        <Popover.Content class="w-auto p-0">
+                                            <Calendar
+                                                type="single"
+                                                value={state.calendarValue}
+                                                onValueChange={(
+                                                    value: CalendarDate,
+                                                ) => {
+                                                    state.calendarValue =
+                                                        value;
+                                                }}
+                                                minValue={today(
+                                                    getLocalTimeZone(),
+                                                )}
+                                                maxValue={maxLockDate}
+                                            />
+                                        </Popover.Content>
+                                    </Popover.Root>
+                                    <TimePicker
+                                        value={state.timeValue}
+                                        onValueChange={(value: string) => {
+                                            state.timeValue = value;
+                                        }}
+                                    />
                                 </div>
 
-                                <div class="lock-dialog-footer">
-                                    <Button
-                                        variant="ghost"
-                                        onClick={() =>
-                                            props.onOpenChange?.(false)
-                                        }
+                                {expiration() ? (
+                                    <div
+                                        data-testid="rm-lock-resulting-expiration"
+                                        class="resulting-expiration"
                                     >
-                                        {m.cancel()}
-                                    </Button>
-                                    <Button
-                                        data-testid="rm-lock-commit"
-                                        class="commit-button"
-                                        onClick={() =>
-                                            (state.confirmOpen = true)
-                                        }
-                                        disabled={
-                                            isCommitDisabled() ||
-                                            props.disabled ||
-                                            props.committing
-                                        }
-                                    >
-                                        {props.committing
-                                            ? m.processing()
-                                            : m.commit_and_lock()}
-                                    </Button>
-                                </div>
-                            </div>
+                                        <LockKeyhole
+                                            size={14}
+                                            aria-hidden="true"
+                                        />
+                                        <span>
+                                            {m.lock_expires_on({
+                                                datetime: confirmDatetime(),
+                                            })}
+                                        </span>
+                                    </div>
+                                ) : null}
+                            </Dialog.Body>
+
+                            <Dialog.Footer>
+                                <Button
+                                    variant="outline"
+                                    onClick={() =>
+                                        props.onOpenChange?.(false)
+                                    }
+                                >
+                                    {m.cancel()}
+                                </Button>
+                                <Button
+                                    data-testid="rm-lock-commit"
+                                    class="rm-commit-button font-semibold"
+                                    onClick={() =>
+                                        (state.confirmOpen = true)
+                                    }
+                                    disabled={
+                                        isCommitDisabled() ||
+                                        props.disabled ||
+                                        props.committing
+                                    }
+                                >
+                                    {props.committing
+                                        ? m.processing()
+                                        : m.commit_and_lock()}
+                                </Button>
+                            </Dialog.Footer>
                         </>
                     )}
                 </Dialog.Content>
@@ -266,25 +257,25 @@ export default function TimeLockDialog(props: Props) {
                     state.confirmOpen = next;
                 }}
             >
-                <AlertDialog.Content class="rounded-md border-border bg-background shadow-none">
+                <AlertDialog.Content size="sm" tone="danger">
                     <AlertDialog.Header>
-                        <AlertDialog.Title class="font-condensed text-2xl font-semibold">
+                        <AlertDialog.Title>
                             {m.lock_confirm_title()}
                         </AlertDialog.Title>
-                        <AlertDialog.Description class="text-sm leading-relaxed">
+                        <AlertDialog.Description>
                             {m.lock_confirm_description({
                                 datetime: confirmDatetime(),
                             })}
                         </AlertDialog.Description>
                     </AlertDialog.Header>
-                    <AlertDialog.Footer class="mt-6 gap-3">
-                        <AlertDialog.Cancel class="h-11 px-6 font-semibold border-border/60 hover:bg-muted">
+                    <AlertDialog.Footer>
+                        <AlertDialog.Cancel>
                             {m.cancel()}
                         </AlertDialog.Cancel>
                         <AlertDialog.Action
                             data-testid="rm-lock-confirm"
                             onClick={commit}
-                            class="h-11 rounded-sm border border-foreground bg-primary px-7 font-semibold text-primary-foreground hover:bg-primary/85"
+                            class="font-semibold"
                         >
                             {m.commit_and_lock()}
                         </AlertDialog.Action>
