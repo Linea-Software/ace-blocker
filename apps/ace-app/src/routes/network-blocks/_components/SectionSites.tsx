@@ -39,12 +39,8 @@ export interface SectionSitesProps {
     isLocked?: boolean;
 }
 
-const CATEGORY_PREVIEW_LIMIT = 5;
-
 export default function SectionSites(props: SectionSitesProps) {
     const [searchQuery, setSearchQuery] = createSignal("");
-    const [showAllCategories, setShowAllCategories] = createSignal(false);
-    const [showAllProCategories, setShowAllProCategories] = createSignal(false);
     const [downloadModalOpen, setDownloadModalOpen] = createSignal(false);
     const [listToDownload, setListToDownload] =
         createSignal<SitePackSchema | null>(null);
@@ -70,9 +66,6 @@ export default function SectionSites(props: SectionSitesProps) {
                 getBlockingListDisplayName(b),
             );
         }),
-    );
-    const selectedLists = createMemo(() =>
-        sortedAllLists().filter((item) => connectedListIds().includes(item.id)),
     );
     const filteredLists = createMemo(() =>
         searchQuery().trim()
@@ -105,22 +98,6 @@ export default function SectionSites(props: SectionSitesProps) {
         ),
     );
     const isSearching = () => searchQuery().trim().length > 0;
-    const visibleCategories = createMemo(() =>
-        isSearching() || showAllCategories()
-            ? primaryCategories()
-            : primaryCategories().filter(
-                  (group, index) =>
-                      index < CATEGORY_PREVIEW_LIMIT ||
-                      group.packs.some((pack) =>
-                          connectedListIds().includes(pack.id),
-                      ),
-              ),
-    );
-    const visibleProCategories = createMemo(() =>
-        isSearching() || showAllProCategories()
-            ? gatedProCategories()
-            : gatedProCategories().slice(0, CATEGORY_PREVIEW_LIMIT),
-    );
     const filteredCustomLists = createMemo(() =>
         filteredLists().filter((list) => !isAceCategory(list)),
     );
@@ -293,25 +270,7 @@ export default function SectionSites(props: SectionSitesProps) {
 
     return (
         <div class="space-y-4" id="sites">
-            <section class="space-y-3" aria-labelledby="categories-heading">
-                <div class="flex flex-wrap items-end justify-between gap-2">
-                    <div>
-                        <h3
-                            id="categories-heading"
-                            class="font-condensed text-lg font-semibold text-foreground"
-                        >
-                            {m.site_packs()}
-                        </h3>
-                        <p class="text-muted-foreground mt-1 text-[13px]">
-                            {m.categories_description()}
-                        </p>
-                    </div>
-                    <span class="text-muted-foreground text-[13px]">
-                        {m.block_wizard_category_count({
-                            count: groupSitePackCategories(selectedLists().filter(isAceCategory)).length,
-                        })}
-                    </span>
-                </div>
+            <section class="space-y-2.5" aria-label={m.site_packs()}>
                 <div class="relative">
                     <Search
                         class="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2"
@@ -323,7 +282,7 @@ export default function SectionSites(props: SectionSitesProps) {
                         onInput={(event) =>
                             setSearchQuery(event.currentTarget.value)
                         }
-                        class="bg-card rounded-sm pl-9"
+                        class="bg-card h-9 rounded-[5px] pl-9"
                         aria-label={m.search_lists_placeholder()}
                     />
                 </div>
@@ -338,39 +297,12 @@ export default function SectionSites(props: SectionSitesProps) {
                     <p class="text-xs text-muted-foreground">
                         {m.catalog_counts_disclaimer()}
                     </p>
-                    <Show when={visibleCategories().length > 0}>
-                        <div class="space-y-1.5" data-testid="category-preview">
-                            <For each={visibleCategories()}>
+                    <Show when={primaryCategories().length > 0}>
+                        <div class="category-scroll-list space-y-1.5" data-testid="category-preview">
+                            <For each={primaryCategories()}>
                                 {(group) => <CategoryRow group={group} />}
                             </For>
                         </div>
-                        <Show
-                            when={
-                                !isSearching() &&
-                                primaryCategories().length >
-                                    CATEGORY_PREVIEW_LIMIT &&
-                                (showAllCategories() ||
-                                    visibleCategories().length <
-                                        primaryCategories().length)
-                            }
-                        >
-                            <button
-                                type="button"
-                                class="category-visibility-toggle"
-                                aria-expanded={
-                                    showAllCategories() ? "true" : "false"
-                                }
-                                onClick={() =>
-                                    setShowAllCategories(!showAllCategories())
-                                }
-                            >
-                                {showAllCategories()
-                                    ? m.block_categories_show_less()
-                                    : m.block_categories_show_all({
-                                          count: primaryCategories().length,
-                                      })}
-                            </button>
-                        </Show>
                     </Show>
                     <Show when={gatedProCategories().length > 0}>
                         <Show
@@ -381,49 +313,21 @@ export default function SectionSites(props: SectionSitesProps) {
                                         <span class="pro-categories-label">
                                             <Crown size={14} strokeWidth={2} aria-hidden="true" />
                                             <span>
-                                                {m.pro_badge()} · {m.block_categories_toggle()}
+                                                {m.pro_badge()} · {m.block_categories_toggle()} ({gatedProCategories().length})
                                             </span>
                                         </span>
                                         <ChevronDown size={15} class="pro-categories-chevron" aria-hidden="true" />
                                     </summary>
                                     <div
-                                        class="space-y-1.5 pt-3"
+                                        class="category-scroll-list space-y-1.5 pt-2.5"
                                         data-testid="pro-category-preview"
                                     >
-                                        <For each={visibleProCategories()}>
+                                        <For each={gatedProCategories()}>
                                             {(group) => (
                                                 <CategoryRow group={group} />
                                             )}
                                         </For>
                                     </div>
-                                    <Show
-                                        when={
-                                            gatedProCategories().length >
-                                            CATEGORY_PREVIEW_LIMIT
-                                        }
-                                    >
-                                        <button
-                                            type="button"
-                                            class="category-visibility-toggle"
-                                            aria-expanded={
-                                                showAllProCategories()
-                                                    ? "true"
-                                                    : "false"
-                                            }
-                                            onClick={() =>
-                                                setShowAllProCategories(
-                                                    !showAllProCategories(),
-                                                )
-                                            }
-                                        >
-                                            {showAllProCategories()
-                                                ? m.block_categories_show_less()
-                                                : m.block_categories_show_all({
-                                                      count: gatedProCategories()
-                                                          .length,
-                                                  })}
-                                        </button>
-                                    </Show>
                                 </details>
                             }
                         >
@@ -441,17 +345,17 @@ export default function SectionSites(props: SectionSitesProps) {
             </section>
             <Show when={filteredCustomLists().length > 0}>
                 <section
-                    class="border-border space-y-3 border-t pt-5"
+                    class="border-border space-y-2.5 border-t pt-4"
                     aria-labelledby="custom-lists-heading"
                 >
                     <div>
                         <h3
                             id="custom-lists-heading"
-                            class="font-condensed text-base font-semibold text-foreground"
+                            class="text-sm font-semibold text-foreground"
                         >
                             {m.custom_lists()}
                         </h3>
-                        <p class="text-muted-foreground mt-1 text-[13px]">
+                        <p class="text-muted-foreground mt-0.5 text-xs">
                             {m.custom_lists_description()}
                         </p>
                     </div>

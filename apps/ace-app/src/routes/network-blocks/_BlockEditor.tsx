@@ -1,5 +1,5 @@
 import { groupSitePackCategories } from "$lib/utils/site-pack-presentation";
-import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
+import { createMemo, createSignal, Show, onSettled } from "solid-js";
 import * as Alert from "$lib/components/ui/alert/solid";
 import { Button } from "$lib/components/ui/button/solid";
 import { Skeleton } from "$lib/components/ui/skeleton/solid";
@@ -14,9 +14,7 @@ import {
     getUserRules,
     type NetworkBlockSchema,
     type ScheduleMode,
-    type ScheduleEntrySchema,
     type SitePackSchema,
-    type UserDefinedRuleSchema,
 } from "$engine-client";
 import { UserDefinedRulesDelta } from "$lib/deltas/user-defined-rules-delta";
 import { ScheduleChanges } from "$lib/deltas/schedule-delta";
@@ -30,12 +28,9 @@ import SectionSites from "./_components/SectionSites";
 import SectionSchedule from "./_components/SectionSchedule";
 import {
     CircleAlert,
-    ArrowDown,
     ArrowLeft,
-    ArrowRight,
     LockKeyhole,
     ShieldCheck,
-    Check,
 } from "@lucide/solid";
 import "./block-editor.css";
 
@@ -43,9 +38,7 @@ export interface BlockEditorProps {
     block: NetworkBlockSchema | null;
     onSave: (block: NetworkBlockSchema) => void;
     onClose?: () => void;
-    onProtect?: () => void;
-    step?: 0 | 1 | 2;
-    onStepChange?: (step: 0 | 1 | 2) => void;
+    initialSection?: "content" | "schedule";
 }
 
 export default function BlockEditor(props: BlockEditorProps) {
@@ -61,6 +54,9 @@ export default function BlockEditor(props: BlockEditorProps) {
     const [scheduleMode, setScheduleMode] = createSignal<ScheduleMode>(
         () => props.block?.scheduleMode ?? "always",
     );
+    const [contentTab, setContentTab] = createSignal<"categories" | "websites">(
+        "categories",
+    );
     const [isSubmitting, setIsSubmitting] = createSignal(false);
     const [isLoadingData, setIsLoadingData] = createSignal(
         () => props.block !== null,
@@ -74,13 +70,6 @@ export default function BlockEditor(props: BlockEditorProps) {
     const [sitePacksDelta, setSitePacksDelta] = createSignal(
         new SitePacksConnectionDelta(),
     );
-    const [existingRules, setExistingRules] = createSignal<
-        UserDefinedRuleSchema[]
-    >([]);
-    const [existingEntries, setExistingEntries] = createSignal<
-        ScheduleEntrySchema[]
-    >([]);
-    const [connectedListIds, setConnectedListIds] = createSignal<string[]>([]);
     const [availableLists, setAvailableLists] = createSignal<SitePackSchema[]>(
         [],
     );
@@ -88,29 +77,25 @@ export default function BlockEditor(props: BlockEditorProps) {
     const [dataLoadFailed, setDataLoadFailed] = createSignal(false);
     const [saveConfirmationWarning, setSaveConfirmationWarning] =
         createSignal(false);
-    const [websitesOpen, setWebsitesOpen] = createSignal(false);
-    const [hasMoreBelow, setHasMoreBelow] = createSignal(false);
-    const [currentStep, setCurrentStep] = createSignal<0 | 1 | 2>(
-        () => props.step ?? 0,
-    );
 
-    const step = () => props.step ?? currentStep();
-    const updateStep = (next: 0 | 1 | 2) => {
-        setCurrentStep(next);
-        props.onStepChange?.(next);
-    };
     function leaveEditor() {
         if (!isSubmitting() && !scheduleEditorOpen()) props.onClose?.();
     }
 
-    const steps = [
-        m.block_wizard_content(),
-        m.block_wizard_schedule(),
-        m.block_wizard_review(),
-    ];
-    const chosenPacks = createMemo(() => availableLists().filter((pack) => sitePacksDelta().currentConnectedListIds.includes(pack.id)));
-    const categoryCount = createMemo(() => groupSitePackCategories(chosenPacks()).length);
-    const customListCount = createMemo(() => chosenPacks().filter((pack) => !isAceCategory(pack)).length);
+    const chosenPacks = createMemo(() =>
+        availableLists().filter((pack) =>
+            sitePacksDelta().currentConnectedListIds.includes(pack.id),
+        ),
+    );
+    const categoryCount = createMemo(
+        () => groupSitePackCategories(chosenPacks()).length,
+    );
+    const customListCount = createMemo(
+        () => chosenPacks().filter((pack) => !isAceCategory(pack)).length,
+    );
+    const totalListsSelected = createMemo(
+        () => categoryCount() + customListCount(),
+    );
     const websiteCount = createMemo(
         () =>
             rulesDelta().currentRules.filter(
@@ -123,64 +108,7 @@ export default function BlockEditor(props: BlockEditorProps) {
                 (rule) => rule.ruleType === "regex",
             ).length,
     );
-    const chosenNames = createMemo(() => [
-        ...groupSitePackCategories(chosenPacks()).map((group) => group.name),
-        ...chosenPacks().filter((pack) => !isAceCategory(pack)).map((pack) => pack.name),
-    ]);
-    function showWebsites() {
-        setWebsitesOpen(true);
-        queueMicrotask(() => {
-            document
-                .getElementById("website-manager")
-                ?.scrollIntoView({ block: "center" });
-            updateScrollHint();
-        });
-    }
-    function goToStep(next: 0 | 1 | 2) {
-        if (scheduleEditorOpen() || isSubmitting()) return;
-        updateStep(next);
-        queueMicrotask(() => {
-            document.getElementById("editor-step-heading")?.focus();
-            updateScrollHint();
-        });
-    }
-
-    let updateScrollHint: () => void = () => {};
-    function initializeScrollHint() {
-        const editor =
-            document.querySelector<HTMLElement>(".block-editor-page");
-        if (!editor) return () => {};
-        let scrollParent: HTMLElement | null = editor.parentElement;
-        while (
-            scrollParent &&
-            !/(auto|scroll)/.test(getComputedStyle(scrollParent).overflowY)
-        ) {
-            scrollParent = scrollParent.parentElement;
-        }
-        const scroller = scrollParent ?? document.scrollingElement;
-        if (!(scroller instanceof HTMLElement)) return () => {};
-        const update = () =>
-            setHasMoreBelow(
-                scroller.scrollHeight -
-                    scroller.scrollTop -
-                    scroller.clientHeight >
-                    20,
-            );
-        updateScrollHint = update;
-        const observer = new ResizeObserver(update);
-        observer.observe(editor);
-        observer.observe(scroller);
-        scroller.addEventListener("scroll", update, { passive: true });
-        window.addEventListener("resize", update);
-        const frame = requestAnimationFrame(update);
-        return () => {
-            cancelAnimationFrame(frame);
-            observer.disconnect();
-            scroller.removeEventListener("scroll", update);
-            window.removeEventListener("resize", update);
-            updateScrollHint = () => {};
-        };
-    }
+    const totalRulesSelected = createMemo(() => websiteCount() + regexCount());
 
     const isScheduleViolation = createMemo(() => {
         const block = canonicalBlock();
@@ -206,18 +134,56 @@ export default function BlockEditor(props: BlockEditorProps) {
     const needsTargets = createMemo(
         () => !canonicalBlock() && targetCount() === 0,
     );
-    const hasUnsavedChanges = createMemo(() => {
-        const block = canonicalBlock();
-        return (
-            !!block &&
-            (name() !== block.name ||
-                blockIcon() !== (block.icon ?? null) ||
-                isSafeSearch() !== block.safeSearch ||
-                scheduleMode() !== block.scheduleMode ||
-                rulesDelta().changes.length > 0 ||
-                scheduleDelta().changes.length > 0 ||
-                sitePacksDelta().changes.length > 0)
+    const safeSearchOnly = createMemo(
+        () =>
+            isSafeSearch() &&
+            rulesDelta().currentRules.length === 0 &&
+            sitePacksDelta().currentConnectedListIds.length === 0,
+    );
+
+    const invalidForSave = createMemo(
+        () =>
+            !name().trim() ||
+            needsSchedule() ||
+            needsTargets() ||
+            isScheduleViolation(),
+    );
+
+    const validationMessage = createMemo(() =>
+        !name().trim()
+            ? m.enter_block_name_warning()
+            : needsTargets()
+              ? m.block_need_targets()
+              : needsSchedule()
+                ? m.block_need_schedule()
+                : m.schedule_not_more_restrictive_warning(),
+    );
+
+    const summaryParts = createMemo(() => {
+        const parts: string[] = [];
+        if (categoryCount() > 0) {
+            parts.push(m.block_wizard_category_count({ count: categoryCount() }));
+        }
+        if (customListCount() > 0) {
+            parts.push(m.block_wizard_custom_count({ count: customListCount() }));
+        }
+        if (websiteCount() > 0) {
+            parts.push(m.block_wizard_websites_count({ count: websiteCount() }));
+        }
+        if (regexCount() > 0) {
+            parts.push(m.block_wizard_regex_count({ count: regexCount() }));
+        }
+        if (isSafeSearch()) {
+            parts.push(m.force_safe_search());
+        }
+        parts.push(
+            scheduleMode() === "always"
+                ? m.block_mode_always()
+                : m.block_wizard_period_count({
+                      count: scheduleDelta().currentScheduleEntries.length,
+                  }),
         );
+        return parts;
     });
 
     async function loadData(blockId: string): Promise<boolean> {
@@ -239,12 +205,10 @@ export default function BlockEditor(props: BlockEditorProps) {
         if (rulesRes.error)
             console.error("Failed to load rules:", rulesRes.error);
         const rules = rulesRes.data?.userDefinedRules ?? [];
-        setExistingRules(rules);
         setRulesDelta(new UserDefinedRulesDelta(structuredClone(rules)));
         if (scheduleRes.error)
             console.error("Failed to load schedule:", scheduleRes.error);
         const entries = scheduleRes.data?.scheduleEntries ?? [];
-        setExistingEntries(entries);
         setScheduleDelta(
             new ScheduleChanges(
                 structuredClone(entries),
@@ -256,17 +220,18 @@ export default function BlockEditor(props: BlockEditorProps) {
         const ids = (connectionsRes.data?.connections ?? []).map(
             (item) => item.sitePackId,
         );
-        setConnectedListIds(ids);
         setSitePacksDelta(new SitePacksConnectionDelta([...ids]));
         if (listsRes.error)
             console.error("Failed to load site packs:", listsRes.error);
         setAvailableLists(listsRes.data?.sitePacks ?? []);
+        if (ids.length === 0 && rules.length > 0) {
+            setContentTab("websites");
+        }
         return failed.length === 0;
     }
 
     onSettled(() => {
         document.title = `${canonicalBlock() ? m.edit_block() : m.create_block()} · ${m.app_name()}`;
-        const cleanup = initializeScrollHint();
         void (async () => {
             try {
                 if (canonicalBlock()) {
@@ -292,9 +257,15 @@ export default function BlockEditor(props: BlockEditorProps) {
                 toast.error(m.failed_to_load_block());
             } finally {
                 setIsLoadingData(false);
+                if (props.initialSection === "schedule") {
+                    queueMicrotask(() => {
+                        document
+                            .getElementById("block-when")
+                            ?.scrollIntoView({ block: "start" });
+                    });
+                }
             }
         })();
-        return cleanup;
     });
 
     async function handleSave() {
@@ -362,23 +333,6 @@ export default function BlockEditor(props: BlockEditorProps) {
             setIsSubmitting(false);
         }
     }
-    const safeSearchOnly = () =>
-        isSafeSearch() &&
-        rulesDelta().currentRules.length === 0 &&
-        sitePacksDelta().currentConnectedListIds.length === 0;
-    const invalidForSave = () =>
-        !name().trim() ||
-        needsSchedule() ||
-        needsTargets() ||
-        isScheduleViolation();
-    const validationMessage = () =>
-        !name().trim()
-            ? m.enter_block_name_warning()
-            : needsTargets()
-              ? m.block_need_targets()
-              : needsSchedule()
-                ? m.block_need_schedule()
-                : m.schedule_not_more_restrictive_warning();
 
     return (
         <main
@@ -390,72 +344,29 @@ export default function BlockEditor(props: BlockEditorProps) {
                     type="button"
                     class="back-link"
                     onClick={leaveEditor}
-                    aria-label={m.cancel()}
+                    disabled={isSubmitting() || scheduleEditorOpen()}
                 >
-                    <ArrowLeft size={17} aria-hidden="true" />{" "}
-                    {m.network_blocks()}
+                    <ArrowLeft size={16} aria-hidden="true" />
+                    <span>{m.network_blocks()}</span>
                 </button>
                 <div class="editor-title-row">
-                    <div>
-                        <h1>
-                            {canonicalBlock()
-                                ? m.edit_block()
-                                : m.create_block()}
-                        </h1>
-                        <p>{m.block_wizard_intro()}</p>
-                    </div>
+                    <h1>
+                        {canonicalBlock()
+                            ? m.edit_block()
+                            : m.create_block()}
+                    </h1>
                     <Show when={canonicalBlock()?.isLocked}>
                         <span class="locked-state">
-                            <LockKeyhole size={14} aria-hidden="true" />{" "}
-                            {m.lock_review_title()}
+                            <LockKeyhole size={14} aria-hidden="true" />
+                            <span>{m.lock_review_title()}</span>
                         </span>
                     </Show>
                 </div>
-                <nav
-                    class="editor-steps"
-                    aria-label={m.block_wizard_navigation()}
-                >
-                    <For each={steps}>
-                        {(label, index) => (
-                            <button
-                                type="button"
-                                class={[
-                                    "",
-                                    {
-                                        current: step() === index(),
-                                        complete: step() > index(),
-                                    },
-                                ]}
-                                aria-current={
-                                    step() === index() ? "step" : undefined
-                                }
-                                disabled={
-                                    scheduleEditorOpen() || isSubmitting()
-                                }
-                                onClick={() => goToStep(index() as 0 | 1 | 2)}
-                            >
-                                <span class="step-label">
-                                    <span class="step-number">
-                                        <Show
-                                            when={step() > index()}
-                                            fallback={index() + 1}
-                                        >
-                                            <Check
-                                                size={13}
-                                                aria-hidden="true"
-                                            />
-                                        </Show>
-                                    </span>
-                                    {label}
-                                </span>
-                            </button>
-                        )}
-                    </For>
-                </nav>
             </header>
+
             <div class="editor-page-body">
                 <Show when={saveConfirmationWarning()}>
-                    <Alert.Root variant="destructive">
+                    <Alert.Root variant="destructive" class="mb-4">
                         <CircleAlert aria-hidden="true" />
                         <Alert.Title>
                             {m.block_save_unconfirmed_title()}
@@ -465,17 +376,18 @@ export default function BlockEditor(props: BlockEditorProps) {
                         </Alert.Description>
                     </Alert.Root>
                 </Show>
+
                 <Show
                     when={!isLoadingData()}
                     fallback={
                         <div
-                            class="flex flex-col gap-5"
+                            class="flex flex-col gap-4"
                             role="status"
                             aria-label={m.loading_block_configuration()}
                         >
-                            <Skeleton class="h-10 w-full rounded-sm" />
-                            <Skeleton class="h-28 w-full rounded-sm" />
-                            <Skeleton class="h-24 w-full rounded-sm" />
+                            <Skeleton class="h-24 w-full rounded-[6px]" />
+                            <Skeleton class="h-64 w-full rounded-[6px]" />
+                            <Skeleton class="h-32 w-full rounded-[6px]" />
                         </div>
                     }
                 >
@@ -493,613 +405,319 @@ export default function BlockEditor(props: BlockEditorProps) {
                             </Alert.Root>
                         }
                     >
-                        <Show
-                            when={step() === 0}
-                            fallback={
-                                <Show
-                                    when={step() === 1}
-                                    fallback={
-                                        <section
-                                            class="editor-step-content"
-                                            aria-labelledby="editor-step-heading"
-                                        >
-                                            <div class="step-intro">
-                                                <h2
-                                                    id="editor-step-heading"
-                                                    tabindex={-1}
-                                                >
-                                                    {m.block_wizard_review_heading()}
-                                                </h2>
-                                                <p>
-                                                    {m.block_wizard_review_description()}
-                                                </p>
-                                            </div>
-                                            <div class="review-stack">
-                                                <div class="review-identity">
-                                                    <SectionGeneral
-                                                        name={name()}
-                                                        onNameChange={setName}
-                                                        icon={blockIcon()}
-                                                        onIconChange={
-                                                            setBlockIcon
-                                                        }
-                                                        disabled={isSubmitting()}
-                                                        isLocked={
-                                                            canonicalBlock()
-                                                                ?.isLocked ??
-                                                            false
-                                                        }
-                                                    />
-                                                </div>
-                                                <div
-                                                    class="review-list"
-                                                    aria-label={m.block_wizard_summary()}
-                                                >
-                                                    <div class="review-row">
-                                                        <div class="review-row-main">
-                                                            <strong>
-                                                                {m.block_wizard_content()}
-                                                            </strong>
-                                                            <p>
-                                                                {m.block_wizard_category_count(
-                                                                    {
-                                                                        count: categoryCount(),
-                                                                    },
-                                                                )}{" "}
-                                                                ·{" "}
-                                                                {m.block_wizard_custom_count(
-                                                                    {
-                                                                        count: customListCount(),
-                                                                    },
-                                                                )}
-                                                            </p>
-                                                            <p>
-                                                                {m.block_wizard_websites_count(
-                                                                    {
-                                                                        count: websiteCount(),
-                                                                    },
-                                                                )}
-                                                                <Show
-                                                                    when={regexCount()}
-                                                                >
-                                                                    {" "}
-                                                                    ·{" "}
-                                                                    {m.block_wizard_regex_count(
-                                                                        {
-                                                                            count: regexCount(),
-                                                                        },
-                                                                    )}
-                                                                </Show>
-                                                            </p>
-                                                            <p data-testid="review-safe-search">
-                                                                {m.force_safe_search()}
-                                                                :{" "}
-                                                                {isSafeSearch()
-                                                                    ? m.block_safe_search_included()
-                                                                    : m.block_safe_search_not_included()}
-                                                            </p>
-                                                            <Show
-                                                                when={safeSearchOnly()}
-                                                            >
-                                                                <p>
-                                                                    {m.block_safe_search_only_hint()}
-                                                                </p>
-                                                            </Show>
-                                                            <Show
-                                                                when={
-                                                                    chosenNames()
-                                                                        .length
-                                                                }
-                                                            >
-                                                                <p
-                                                                    class="review-selected"
-                                                                    title={chosenNames().join(
-                                                                        ", ",
-                                                                    )}
-                                                                >
-                                                                    {chosenNames()
-                                                                        .slice(
-                                                                            0,
-                                                                            3,
-                                                                        )
-                                                                        .join(
-                                                                            ", ",
-                                                                        )}
-                                                                    {chosenNames()
-                                                                        .length >
-                                                                    3
-                                                                        ? "…"
-                                                                        : ""}
-                                                                </p>
-                                                            </Show>
-                                                        </div>
-                                                        <button
-                                                            type="button"
-                                                            class="review-edit"
-                                                            onClick={() =>
-                                                                goToStep(0)
-                                                            }
-                                                        >
-                                                            {m.block_wizard_edit()}
-                                                        </button>
-                                                    </div>
-                                                    <div class="review-row">
-                                                        <div class="review-row-main">
-                                                            <strong>
-                                                                {m.block_wizard_schedule()}
-                                                            </strong>
-                                                            <p>
-                                                                {scheduleMode() ===
-                                                                "always"
-                                                                    ? m.block_mode_always_detail()
-                                                                    : m.block_wizard_period_count(
-                                                                          {
-                                                                              count: scheduleDelta()
-                                                                                  .currentScheduleEntries
-                                                                                  .length,
-                                                                          },
-                                                                      )}
-                                                            </p>
-                                                        </div>
-                                                        <button
-                                                            type="button"
-                                                            class="review-edit"
-                                                            onClick={() =>
-                                                                goToStep(1)
-                                                            }
-                                                        >
-                                                            {m.block_wizard_edit()}
-                                                        </button>
-                                                    </div>
-                                                    <div class="review-row">
-                                                        <div class="review-row-main">
-                                                            <strong>
-                                                                {m.block_wizard_activation()}
-                                                            </strong>
-                                                            <p>
-                                                                {canonicalBlock()
-                                                                    ? canonicalBlock()!
-                                                                          .enabled
-                                                                        ? m.block_wizard_enabled()
-                                                                        : m.block_wizard_disabled()
-                                                                    : m.block_wizard_create_enabled()}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div class="protection-panel">
-                                                    <LockKeyhole
-                                                        size={19}
-                                                        aria-hidden="true"
-                                                    />
-                                                    <div>
-                                                        <strong>
-                                                            {canonicalBlock()
-                                                                ?.isLocked
-                                                                ? m.lock_review_title()
-                                                                : m.lock_protect_title()}
-                                                        </strong>
-                                                        <p>
-                                                            {m.control_lock_help_detail()}
-                                                        </p>
-                                                    </div>
-                                                    <Show
-                                                        when={canonicalBlock()}
-                                                        fallback={
-                                                            <span>
-                                                                {m.block_lock_after_save()}
-                                                            </span>
-                                                        }
-                                                    >
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                props.onProtect?.()
-                                                            }
-                                                            disabled={
-                                                                isSubmitting() ||
-                                                                hasUnsavedChanges()
-                                                            }
-                                                            title={
-                                                                hasUnsavedChanges()
-                                                                    ? m.save()
-                                                                    : m.lock_protect_action()
-                                                            }
-                                                        >
-                                                            {m.lock_protect_action()}
-                                                        </button>
-                                                    </Show>
-                                                </div>
-                                                <Show
-                                                    when={invalidForSave()}
-                                                    fallback={
-                                                        <div
-                                                            class="review-ready"
-                                                            role="status"
-                                                        >
-                                                            <ShieldCheck
-                                                                size={18}
-                                                                aria-hidden="true"
-                                                            />
-                                                            <span>
-                                                                {canonicalBlock()
-                                                                    ? m.block_wizard_ready_edit()
-                                                                    : m.block_wizard_ready_create()}
-                                                            </span>
-                                                        </div>
-                                                    }
-                                                >
-                                                    <div
-                                                        class="review-validation"
-                                                        role="status"
-                                                    >
-                                                        <CircleAlert
-                                                            size={17}
-                                                            aria-hidden="true"
-                                                        />
-                                                        <span>
-                                                            {validationMessage()}
-                                                        </span>
-                                                    </div>
-                                                </Show>
-                                            </div>
-                                        </section>
+                        <div class="editor-sections">
+                            {/* 1. Identity: Icon + Name always immediately accessible */}
+                            <section class="editor-card">
+                                <SectionGeneral
+                                    name={name()}
+                                    onNameChange={setName}
+                                    icon={blockIcon()}
+                                    onIconChange={setBlockIcon}
+                                    disabled={isSubmitting()}
+                                    isLocked={
+                                        canonicalBlock()?.isLocked ?? false
                                     }
-                                >
-                                    <section
-                                        class="editor-step-content"
-                                        id="block-when"
-                                        aria-labelledby="editor-step-heading"
-                                    >
-                                        <div class="step-intro">
-                                            <h2
-                                                id="editor-step-heading"
-                                                tabindex={-1}
-                                            >
-                                                {m.block_wizard_schedule_heading()}
-                                            </h2>
-                                            <p>
-                                                {m.block_wizard_schedule_description()}
-                                            </p>
-                                        </div>
-                                        <div
-                                            class="mode-selector"
-                                            role="group"
-                                            aria-label={m.block_when_heading()}
-                                        >
-                                            <button
-                                                type="button"
-                                                class={[
-                                                    "",
-                                                    {
-                                                        selected:
-                                                            scheduleMode() ===
-                                                            "always",
-                                                    },
-                                                ]}
-                                                aria-pressed={
-                                                    scheduleMode() === "always"
-                                                        ? "true"
-                                                        : "false"
-                                                }
-                                                disabled={
-                                                    scheduleEditorOpen() ||
-                                                    isSubmitting()
-                                                }
-                                                onClick={() =>
-                                                    setScheduleMode("always")
-                                                }
-                                            >
-                                                <span
-                                                    class="mode-radio"
-                                                    aria-hidden="true"
-                                                />
-                                                <span>
-                                                    <strong>
-                                                        {m.block_mode_always()}
-                                                    </strong>
-                                                    <small>
-                                                        {m.block_mode_always_detail()}
-                                                    </small>
-                                                </span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class={[
-                                                    "",
-                                                    {
-                                                        selected:
-                                                            scheduleMode() ===
-                                                            "scheduled",
-                                                    },
-                                                ]}
-                                                aria-pressed={
-                                                    scheduleMode() ===
-                                                    "scheduled"
-                                                        ? "true"
-                                                        : "false"
-                                                }
-                                                disabled={
-                                                    scheduleEditorOpen() ||
-                                                    isSubmitting() ||
-                                                    (!!canonicalBlock()
-                                                        ?.isLocked &&
-                                                        canonicalBlock()
-                                                            ?.scheduleMode ===
-                                                            "always")
-                                                }
-                                                onClick={() =>
-                                                    setScheduleMode("scheduled")
-                                                }
-                                            >
-                                                <span
-                                                    class="mode-radio"
-                                                    aria-hidden="true"
-                                                />
-                                                <span>
-                                                    <strong>
-                                                        {m.block_mode_scheduled()}
-                                                    </strong>
-                                                    <small>
-                                                        {m.block_mode_scheduled_detail()}
-                                                    </small>
-                                                </span>
-                                            </button>
-                                        </div>
-                                        <Show
-                                            when={
-                                                scheduleMode() === "scheduled"
-                                            }
-                                        >
-                                            <div class="schedule-detail">
-                                                <SectionSchedule
-                                                    delta={scheduleDelta()}
-                                                    isLocked={
-                                                        canonicalBlock()
-                                                            ?.isLocked ?? false
-                                                    }
-                                                    hasOpenEditor={scheduleEditorOpen()}
-                                                    onHasOpenEditorChange={
-                                                        setScheduleEditorOpen
-                                                    }
-                                                />
-                                            </div>
-                                        </Show>
-                                        <div
-                                            class="enforcement-preview"
-                                            aria-live="polite"
-                                        >
-                                            <span
-                                                class="preview-rail"
-                                                aria-hidden="true"
-                                            />
-                                            <div>
-                                                <strong>
-                                                    {m.block_preview_heading()}
-                                                </strong>
-                                                <p>
-                                                    {scheduleMode() === "always"
-                                                        ? m.block_preview_always()
-                                                        : m.block_preview_scheduled()}
-                                                </p>
-                                                <Show when={needsSchedule()}>
-                                                    <p class="preview-warning">
-                                                        {m.block_need_schedule()}
-                                                    </p>
-                                                </Show>
-                                                <Show
-                                                    when={isScheduleViolation()}
-                                                >
-                                                    <p class="preview-warning">
-                                                        {m.schedule_not_more_restrictive_warning()}
-                                                    </p>
-                                                </Show>
-                                            </div>
-                                        </div>
-                                    </section>
-                                </Show>
-                            }
-                        >
+                                />
+                            </section>
+
+                            {/* 2. Content: Categories & Websites tabs + compact Safe Search */}
                             <section
-                                class="editor-step-content"
-                                aria-labelledby="editor-step-heading"
+                                class="editor-card"
+                                aria-labelledby="editor-content-heading"
                             >
-                                <div class="step-intro content-intro">
+                                <div class="editor-card-header">
                                     <div>
-                                        <h2
-                                            id="editor-step-heading"
-                                            tabindex={-1}
-                                        >
+                                        <h2 id="editor-content-heading">
                                             {m.block_wizard_content_heading()}
                                         </h2>
-                                        <p>
-                                            {m.block_wizard_content_description()}
-                                        </p>
                                     </div>
-                                    <button
-                                        type="button"
-                                        class="manage-shortcut"
-                                        onClick={showWebsites}
+                                    <div
+                                        class="editor-segment"
+                                        role="tablist"
+                                        aria-label={m.block_wizard_content()}
                                     >
-                                        {m.block_manage_websites()} (
-                                        {websiteCount()})
-                                    </button>
-                                </div>
-                                <div class="step-content-stack">
-                                    <SectionSites
-                                        delta={sitePacksDelta()}
-                                        availableLists={availableLists()}
-                                        onAvailableListsChange={
-                                            setAvailableLists
-                                        }
-                                        isLocked={
-                                            canonicalBlock()?.isLocked ?? false
-                                        }
-                                    />
-                                    <SectionSafeSearch
-                                        isSafeSearch={isSafeSearch()}
-                                        onSafeSearchChange={setIsSafeSearch}
-                                        disabled={isSubmitting()}
-                                        isLocked={
-                                            canonicalBlock()?.isLocked ?? false
-                                        }
-                                    />
-                                    <Show when={safeSearchOnly()}>
-                                        <p
-                                            class="text-muted-foreground text-sm leading-relaxed"
-                                            data-testid="safe-search-only-hint"
-                                        >
-                                            {m.block_safe_search_only_hint()}
-                                        </p>
-                                    </Show>
-                                    <div class="secondary-section">
-                                        <details
-                                            class="website-manager"
-                                            id="website-manager"
-                                            data-testid="website-manager"
-                                            open={websitesOpen()}
-                                            onToggle={(event) =>
-                                                setWebsitesOpen(
-                                                    event.currentTarget.open,
-                                                )
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            id="tab-categories"
+                                            aria-selected={
+                                                contentTab() === "categories"
+                                                    ? "true"
+                                                    : "false"
+                                            }
+                                            aria-controls="panel-categories"
+                                            class={{
+                                                active:
+                                                    contentTab() ===
+                                                    "categories",
+                                            }}
+                                            onClick={() =>
+                                                setContentTab("categories")
                                             }
                                         >
-                                            <summary>
-                                                <span>
-                                                    <strong>
-                                                        {m.block_manage_websites()}
-                                                    </strong>
-                                                    <small>
-                                                        {m.block_manage_websites_hint()}
-                                                    </small>
-                                                    <small>
-                                                        {m.block_wizard_websites_count(
-                                                            {
-                                                                count: websiteCount(),
-                                                            },
-                                                        )}
-                                                        <Show
-                                                            when={regexCount()}
-                                                        >
-                                                            {" "}
-                                                            ·{" "}
-                                                            {m.block_wizard_regex_count(
-                                                                {
-                                                                    count: regexCount(),
-                                                                },
-                                                            )}
-                                                        </Show>
-                                                    </small>
+                                            <span>{m.site_packs()}</span>
+                                            <Show
+                                                when={totalListsSelected() > 0}
+                                            >
+                                                <span class="segment-count">
+                                                    {totalListsSelected()}
                                                 </span>
-                                                <span class="text-sm font-semibold text-foreground">
-                                                    {websitesOpen()
-                                                        ? m.close()
-                                                        : m.block_wizard_edit()}
+                                            </Show>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            id="tab-websites"
+                                            aria-selected={
+                                                contentTab() === "websites"
+                                                    ? "true"
+                                                    : "false"
+                                            }
+                                            aria-controls="panel-websites"
+                                            class={{
+                                                active:
+                                                    contentTab() === "websites",
+                                            }}
+                                            onClick={() =>
+                                                setContentTab("websites")
+                                            }
+                                        >
+                                            <span>{m.custom_rules()}</span>
+                                            <Show
+                                                when={totalRulesSelected() > 0}
+                                            >
+                                                <span class="segment-count">
+                                                    {totalRulesSelected()}
                                                 </span>
-                                            </summary>
-                                            <div class="manager-detail">
-                                                <SectionRules
-                                                    delta={rulesDelta()}
-                                                    disabled={isSubmitting()}
-                                                    isLocked={
-                                                        canonicalBlock()
-                                                            ?.isLocked ?? false
-                                                    }
-                                                />
-                                            </div>
-                                        </details>
+                                            </Show>
+                                        </button>
                                     </div>
                                 </div>
-                                <Show when={needsTargets()}>
-                                    <p class="inline-hint" role="status">
-                                        <CircleAlert
-                                            size={15}
-                                            aria-hidden="true"
+
+                                <div class="editor-card-body">
+                                    <Show when={contentTab() === "categories"}>
+                                        <div
+                                            role="tabpanel"
+                                            id="panel-categories"
+                                            aria-labelledby="tab-categories"
+                                        >
+                                            <SectionSites
+                                                delta={sitePacksDelta()}
+                                                availableLists={availableLists()}
+                                                onAvailableListsChange={
+                                                    setAvailableLists
+                                                }
+                                                isLocked={
+                                                    canonicalBlock()
+                                                        ?.isLocked ?? false
+                                                }
+                                            />
+                                        </div>
+                                    </Show>
+
+                                    <Show when={contentTab() === "websites"}>
+                                        <div
+                                            role="tabpanel"
+                                            id="panel-websites"
+                                            aria-labelledby="tab-websites"
+                                        >
+                                            <SectionRules
+                                                delta={rulesDelta()}
+                                                disabled={isSubmitting()}
+                                                isLocked={
+                                                    canonicalBlock()
+                                                        ?.isLocked ?? false
+                                                }
+                                            />
+                                        </div>
+                                    </Show>
+
+                                    <div class="editor-safe-search-slot">
+                                        <SectionSafeSearch
+                                            isSafeSearch={isSafeSearch()}
+                                            onSafeSearchChange={setIsSafeSearch}
+                                            disabled={isSubmitting()}
+                                            isLocked={
+                                                canonicalBlock()?.isLocked ??
+                                                false
+                                            }
                                         />
-                                        {m.block_need_targets()}
-                                    </p>
+                                        <Show when={safeSearchOnly()}>
+                                            <p
+                                                class="mt-2 text-xs leading-relaxed text-muted-foreground"
+                                                data-testid="safe-search-only-hint"
+                                            >
+                                                {m.block_safe_search_only_hint()}
+                                            </p>
+                                        </Show>
+                                    </div>
+                                </div>
+                            </section>
+
+                            {/* 3. Schedule: compact segmented switch + optional schedule builder */}
+                            <section
+                                class="editor-card"
+                                id="block-when"
+                                aria-labelledby="editor-schedule-heading"
+                            >
+                                <div class="editor-card-header">
+                                    <div>
+                                        <h2 id="editor-schedule-heading">
+                                            {m.block_when_heading()}
+                                        </h2>
+                                        <p class="editor-card-subtitle">
+                                            {scheduleMode() === "always"
+                                                ? m.block_mode_always_detail()
+                                                : m.block_mode_scheduled_detail()}
+                                        </p>
+                                    </div>
+                                    <div
+                                        class="editor-segment"
+                                        role="group"
+                                        aria-label={m.block_when_heading()}
+                                    >
+                                        <button
+                                            type="button"
+                                            class={{
+                                                active:
+                                                    scheduleMode() === "always",
+                                            }}
+                                            aria-pressed={
+                                                scheduleMode() === "always"
+                                                    ? "true"
+                                                    : "false"
+                                            }
+                                            disabled={
+                                                scheduleEditorOpen() ||
+                                                isSubmitting()
+                                            }
+                                            onClick={() =>
+                                                setScheduleMode("always")
+                                            }
+                                        >
+                                            {m.block_mode_always()}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class={{
+                                                active:
+                                                    scheduleMode() ===
+                                                    "scheduled",
+                                            }}
+                                            aria-pressed={
+                                                scheduleMode() === "scheduled"
+                                                    ? "true"
+                                                    : "false"
+                                            }
+                                            disabled={
+                                                scheduleEditorOpen() ||
+                                                isSubmitting() ||
+                                                (!!canonicalBlock()?.isLocked &&
+                                                    canonicalBlock()
+                                                        ?.scheduleMode ===
+                                                        "always")
+                                            }
+                                            onClick={() =>
+                                                setScheduleMode("scheduled")
+                                            }
+                                        >
+                                            {m.block_mode_scheduled()}
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <Show when={scheduleMode() === "scheduled"}>
+                                    <div class="editor-card-body">
+                                        <SectionSchedule
+                                            delta={scheduleDelta()}
+                                            isLocked={
+                                                canonicalBlock()?.isLocked ??
+                                                false
+                                            }
+                                            hasOpenEditor={scheduleEditorOpen()}
+                                            onHasOpenEditorChange={
+                                                setScheduleEditorOpen
+                                            }
+                                        />
+                                        <Show when={isScheduleViolation()}>
+                                            <p
+                                                class="mt-3 flex items-center gap-1.5 text-xs text-destructive"
+                                                role="alert"
+                                            >
+                                                <CircleAlert
+                                                    size={14}
+                                                    aria-hidden="true"
+                                                />
+                                                <span>
+                                                    {m.schedule_not_more_restrictive_warning()}
+                                                </span>
+                                            </p>
+                                        </Show>
+                                    </div>
                                 </Show>
                             </section>
-                        </Show>
+                        </div>
                     </Show>
                 </Show>
             </div>
+
             <footer class="editor-page-footer">
                 <div class="footer-status" aria-live="polite">
-                    <span>
-                        {m.block_wizard_step_counter({ step: step() + 1 })}
-                    </span>
-                    <Show when={hasMoreBelow()}>
-                        <span class="scroll-cue">
-                            <ArrowDown size={13} aria-hidden="true" />
-                            {m.block_editor_scroll_more()}
-                        </span>
-                    </Show>
                     <Show
-                        when={scheduleEditorOpen()}
+                        when={!scheduleEditorOpen()}
                         fallback={
-                            <Show when={step() === 2 && invalidForSave()}>
-                                <span class="footer-warning">
-                                    {m.block_wizard_incomplete()}
-                                </span>
-                            </Show>
+                            <span class="footer-warning">
+                                <CircleAlert size={14} aria-hidden="true" />
+                                <span>{m.schedule_period_finish_edit()}</span>
+                            </span>
                         }
                     >
-                        <span class="footer-warning">
-                            {m.schedule_period_finish_edit()}
-                        </span>
+                        <Show
+                            when={!invalidForSave()}
+                            fallback={
+                                <span class="footer-hint">
+                                    <CircleAlert size={14} aria-hidden="true" />
+                                    <span>{validationMessage()}</span>
+                                </span>
+                            }
+                        >
+                            <span class="footer-ready">
+                                <ShieldCheck size={14} aria-hidden="true" />
+                                <span>{summaryParts().join(" · ")}</span>
+                            </span>
+                        </Show>
                     </Show>
                 </div>
                 <div class="footer-actions">
-                    <Show when={step() > 0}>
-                        <Button
-                            variant="outline"
-                            disabled={isSubmitting() || scheduleEditorOpen()}
-                            onClick={() => goToStep((step() - 1) as 0 | 1 | 2)}
-                        >
-                            <ArrowLeft size={15} aria-hidden="true" />
-                            {m.block_wizard_back()}
-                        </Button>
-                    </Show>
-                    <Show
-                        when={step() < 2}
-                        fallback={
-                            <Button
-                                onClick={() => void handleSave()}
-                                disabled={
-                                    isSubmitting() ||
-                                    isLoadingData() ||
-                                    dataLoadFailed() ||
-                                    !name().trim() ||
-                                    scheduleEditorOpen() ||
-                                    isScheduleViolation() ||
-                                    needsSchedule() ||
-                                    needsTargets()
-                                }
-                                class="save-action editor-primary-action"
-                            >
-                                <Show when={isSubmitting()}>
-                                    <Spinner data-icon="inline-start" />
-                                </Show>
-                                {isSubmitting()
-                                    ? canonicalBlock()
-                                        ? m.saving()
-                                        : m.creating()
-                                    : canonicalBlock()
-                                      ? m.save()
-                                      : m.block_button_create_activate()}
-                            </Button>
-                        }
+                    <Button
+                        variant="outline"
+                        disabled={isSubmitting() || scheduleEditorOpen()}
+                        onClick={leaveEditor}
                     >
-                        <Button
-                            class="editor-primary-action"
-                            onClick={() => goToStep((step() + 1) as 0 | 1 | 2)}
-                            disabled={isSubmitting() || scheduleEditorOpen()}
-                        >
-                            {m.block_wizard_continue()}
-                            <ArrowRight size={15} aria-hidden="true" />
-                        </Button>
-                    </Show>
+                        {m.cancel()}
+                    </Button>
+                    <Button
+                        onClick={() => void handleSave()}
+                        disabled={
+                            isSubmitting() ||
+                            isLoadingData() ||
+                            dataLoadFailed() ||
+                            scheduleEditorOpen() ||
+                            invalidForSave()
+                        }
+                        class="save-action editor-primary-action"
+                    >
+                        <Show when={isSubmitting()}>
+                            <Spinner data-icon="inline-start" />
+                        </Show>
+                        {isSubmitting()
+                            ? canonicalBlock()
+                                ? m.saving()
+                                : m.creating()
+                            : canonicalBlock()
+                              ? m.save()
+                              : m.block_button_create_activate()}
+                    </Button>
                 </div>
             </footer>
         </main>

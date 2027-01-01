@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "$lib/components/ui/button/solid";
 import { Input } from "$lib/components/ui/input/solid";
-import { Trash2, Plus, CircleAlert } from "@lucide/solid";
+import { Trash2, Plus, CircleAlert, ChevronDown } from "@lucide/solid";
 import * as m from "$lib/paraglide/messages.js";
 import type { UserDefinedRulesDelta } from "$lib/deltas/user-defined-rules-delta";
 import type { TempId } from "$lib/deltas/common";
@@ -16,30 +16,11 @@ export interface SectionRulesProps {
 const WEBSITES_PER_PAGE = 20;
 
 export default function SectionRules(props: SectionRulesProps) {
-    const [domainInput, setDomainInput] = createSignal("");
+    const [websiteInput, setWebsiteInput] = createSignal("");
     const [regexInput, setRegexInput] = createSignal("");
-    const [bulkInput, setBulkInput] = createSignal("");
-    const [bulkOpen, setBulkOpen] = createSignal(false);
     const [websiteSearch, setWebsiteSearch] = createSignal("");
     const [websitePage, setWebsitePage] = createSignal(0);
 
-    const domainValidation = createMemo(() => {
-        const input = domainInput().trim();
-        if (!input) return { domain: null, error: null };
-        const domain = websiteHostname(input);
-        if (!domain)
-            return { domain: null, error: m.error_invalid_domain_format() };
-        if (
-            props.delta.currentRules.some(
-                (item) =>
-                    item.ruleType === "domain" &&
-                    item.rule.toLowerCase() === domain,
-            )
-        ) {
-            return { domain: null, error: m.website_already_added() };
-        }
-        return { domain, error: null };
-    });
     const activeRules = createMemo(() =>
         props.delta.currentRules.map((rule) => ({
             id: rule.id,
@@ -48,17 +29,59 @@ export default function SectionRules(props: SectionRulesProps) {
             type: rule.ruleType,
         })),
     );
-    const bulkParsed = createMemo(() =>
-        parseWebsiteList(
-            bulkInput(),
-            activeRules()
-                .filter((item) => item.type === "domain")
-                .map((item) => item.rule),
-        ),
-    );
     const domainRules = createMemo(() =>
         activeRules().filter((item) => item.type === "domain"),
     );
+    const regexRules = createMemo(() =>
+        activeRules().filter((item) => item.type === "regex"),
+    );
+
+    const parsedInput = createMemo(() => {
+        const raw = websiteInput().trim();
+        if (!raw) {
+            return {
+                websites: [] as string[],
+                skipped: [] as string[],
+                isMulti: false,
+                error: null as string | null,
+            };
+        }
+        const tokens = raw.split(/[\s,;]+/).filter(Boolean);
+        const existingDomains = domainRules().map((item) => item.rule);
+        if (tokens.length === 1) {
+            const domain = websiteHostname(tokens[0]);
+            if (!domain) {
+                return {
+                    websites: [],
+                    skipped: tokens,
+                    isMulti: false,
+                    error: m.error_invalid_domain_format(),
+                };
+            }
+            if (
+                existingDomains.some((existing) => existing.toLowerCase() === domain)
+            ) {
+                return {
+                    websites: [],
+                    skipped: tokens,
+                    isMulti: false,
+                    error: m.website_already_added(),
+                };
+            }
+            return { websites: [domain], skipped: [], isMulti: false, error: null };
+        }
+        const parsed = parseWebsiteList(raw, existingDomains);
+        return {
+            websites: parsed.websites,
+            skipped: parsed.skipped,
+            isMulti: true,
+            error:
+                parsed.websites.length === 0
+                    ? m.error_invalid_domain_format()
+                    : null,
+        };
+    });
+
     const filteredWebsites = createMemo(() =>
         domainRules().filter((item) =>
             item.rule
@@ -78,39 +101,32 @@ export default function SectionRules(props: SectionRulesProps) {
             (displayedWebsitePage() + 1) * WEBSITES_PER_PAGE,
         ),
     );
-    const regexRules = createMemo(() =>
-        activeRules().filter((item) => item.type === "regex"),
-    );
 
-    function addDomainRule() {
-        const domain = domainValidation().domain;
-        if (!domain || props.disabled) return;
-        props.delta.addRule(domain, "domain");
-        setDomainInput("");
+    function addWebsites() {
+        const sites = parsedInput().websites;
+        if (sites.length === 0 || props.disabled) return;
+        for (const site of sites) props.delta.addRule(site, "domain");
+        setWebsiteInput("");
     }
-    function addBulkRules() {
-        if (props.disabled) return;
-        for (const site of bulkParsed().websites)
-            props.delta.addRule(site, "domain");
-        setBulkInput("");
-        setBulkOpen(false);
-    }
+
     function addRegexRule() {
         const value = regexInput().trim();
         if (!value || props.disabled) return;
         props.delta.addRule(value, "regex");
         setRegexInput("");
     }
+
     function removeRule(id: string | TempId, isTemp: boolean) {
         if (isTemp) props.delta.removeTempRule(id as TempId);
         else if (!props.isLocked) props.delta.removeRule(id.toString());
     }
+
     const renderRule = (item: {
         id: string;
         rule: string;
         isTemp: boolean;
     }) => (
-        <div class="group flex min-w-0 items-center gap-2 py-2">
+        <div class="group flex min-w-0 items-center gap-2 px-3 py-2">
             <code
                 class="min-w-0 flex-1 truncate font-mono text-xs"
                 title={item.rule}
@@ -143,54 +159,71 @@ export default function SectionRules(props: SectionRulesProps) {
 
     return (
         <div class="space-y-4" id="rules">
-            <div>
-                <h3 class="font-condensed text-base font-semibold text-foreground">
-                    {m.custom_rules()}
-                </h3>
-                <p class="text-muted-foreground mt-0.5 text-sm leading-relaxed">
-                    {m.section_rules_description()}
-                </p>
-            </div>
             <div class="space-y-2">
-                <div class="flex flex-wrap gap-2">
-                    <Input
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
+                    <textarea
+                        rows={2}
                         placeholder={m.website_url_placeholder()}
-                        value={domainInput()}
+                        value={websiteInput()}
                         onInput={(event) =>
-                            setDomainInput(event.currentTarget.value)
+                            setWebsiteInput(event.currentTarget.value)
                         }
                         onKeyDown={(event) => {
-                            if (event.key === "Enter") addDomainRule();
+                            if (
+                                event.key === "Enter" &&
+                                !event.shiftKey &&
+                                !parsedInput().isMulti
+                            ) {
+                                event.preventDefault();
+                                addWebsites();
+                            }
                         }}
-                        class="bg-card h-11 min-w-44 flex-1 rounded-sm"
+                        class="min-h-[44px] w-full flex-1 resize-y rounded-[5px] border border-input bg-card px-3 py-2.5 text-sm leading-snug text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
                         aria-label={m.specific_website_input_label()}
                         disabled={props.disabled}
                     />
                     <Button
-                        onClick={addDomainRule}
+                        onClick={addWebsites}
                         disabled={
-                            !!props.disabled || !domainValidation().domain
+                            !!props.disabled ||
+                            parsedInput().websites.length === 0
                         }
-                        class="h-11 shrink-0 gap-2 rounded-sm shadow-none"
+                        class="h-11 shrink-0 gap-1.5 rounded-[5px] shadow-none"
                         aria-label={m.add_specific_website()}
                     >
                         <Plus class="size-4" aria-hidden="true" />
-                        {m.add_specific_website()}
+                        {parsedInput().isMulti &&
+                        parsedInput().websites.length > 1
+                            ? `${m.block_bulk_add_action()} (${parsedInput().websites.length})`
+                            : m.add_specific_website()}
                     </Button>
                 </div>
                 <Show
-                    when={domainValidation().error}
+                    when={parsedInput().error}
                     fallback={
-                        <p class="text-muted-foreground px-1 text-xs leading-relaxed">
-                            {m.website_url_scope_hint()}
-                        </p>
+                        <Show
+                            when={parsedInput().isMulti}
+                            fallback={
+                                <p class="text-muted-foreground text-xs leading-relaxed">
+                                    {m.website_url_scope_hint()} ·{" "}
+                                    {m.block_bulk_add_hint()}
+                                </p>
+                            }
+                        >
+                            <p class="text-muted-foreground font-mono text-xs">
+                                {parsedInput().websites.length} ·{" "}
+                                {parsedInput().skipped.length}{" "}
+                                {m.block_bulk_skipped()}
+                            </p>
+                        </Show>
                     }
                 >
-                    <p class="text-destructive px-1 text-xs">
-                        {domainValidation().error}
+                    <p class="text-destructive text-xs">
+                        {parsedInput().error}
                     </p>
                 </Show>
             </div>
+
             <Show
                 when={domainRules().length > 0}
                 fallback={
@@ -208,10 +241,10 @@ export default function SectionRules(props: SectionRulesProps) {
                             setWebsiteSearch(event.currentTarget.value);
                             setWebsitePage(0);
                         }}
-                        class="bg-card h-10 rounded-sm"
+                        class="bg-card h-9 rounded-[5px]"
                     />
                 </Show>
-                <div class="border-border divide-border divide-y border-y">
+                <div class="border-border divide-border divide-y overflow-hidden rounded-[5px] border bg-card">
                     <For each={visibleWebsites()}>
                         {(item) => renderRule(item)}
                     </For>
@@ -246,7 +279,7 @@ export default function SectionRules(props: SectionRulesProps) {
                                 >
                                     {m.block_websites_prev()}
                                 </Button>
-                                <span class="text-muted-foreground text-xs">
+                                <span class="text-muted-foreground font-mono text-xs">
                                     {m.block_websites_page({
                                         page: displayedWebsitePage() + 1,
                                         pages: websitePages(),
@@ -272,48 +305,25 @@ export default function SectionRules(props: SectionRulesProps) {
                     </div>
                 </Show>
             </Show>
-            <div class="border-border border-t pt-3">
-                <button
-                    type="button"
-                    class="text-sm font-medium underline underline-offset-4"
-                    aria-expanded={bulkOpen() ? "true" : "false"}
-                    onClick={() => setBulkOpen(!bulkOpen())}
-                >
-                    {m.block_bulk_add_title()}
-                </button>
-                <Show when={bulkOpen()}>
-                    <div class="mt-3 space-y-2">
-                        <textarea
-                            class="bg-card border-border w-full rounded-sm border p-3 text-sm"
-                            rows={4}
-                            value={bulkInput()}
-                            onInput={(event) =>
-                                setBulkInput(event.currentTarget.value)
-                            }
-                            placeholder={m.block_bulk_add_hint()}
-                            disabled={props.disabled}
-                            aria-label={m.block_bulk_add_title()}
-                        />
-                        <p class="text-muted-foreground text-xs">
-                            {bulkParsed().websites.length} ·{" "}
-                            {bulkParsed().skipped.length}{" "}
-                            {m.block_bulk_skipped()}
-                        </p>
-                        <Button
-                            onClick={addBulkRules}
-                            disabled={
-                                !!props.disabled ||
-                                bulkParsed().websites.length === 0
-                            }
-                        >
-                            {m.block_bulk_add_action()}
-                        </Button>
-                    </div>
-                </Show>
-            </div>
-            <details class="border-border border-t pt-3">
-                <summary class="text-muted-foreground hover:text-foreground cursor-pointer select-none text-sm font-medium transition-colors">
-                    {m.use_regex()}
+
+            <details
+                class="editor-advanced-disclosure"
+                open={regexRules().length > 0 ? true : undefined}
+            >
+                <summary class="editor-advanced-summary">
+                    <span>
+                        {m.use_regex()}
+                        <Show when={regexRules().length > 0}>
+                            <span class="editor-advanced-count">
+                                {regexRules().length}
+                            </span>
+                        </Show>
+                    </span>
+                    <ChevronDown
+                        size={15}
+                        class="editor-advanced-chevron"
+                        aria-hidden="true"
+                    />
                 </summary>
                 <div class="mt-3 space-y-3">
                     <p class="text-muted-foreground text-xs leading-relaxed">
@@ -329,7 +339,7 @@ export default function SectionRules(props: SectionRulesProps) {
                             onKeyDown={(event) => {
                                 if (event.key === "Enter") addRegexRule();
                             }}
-                            class="bg-card rounded-sm font-mono text-xs"
+                            class="bg-card rounded-[5px] font-mono text-xs"
                             aria-label={m.advanced_matching_input_label()}
                             disabled={props.disabled}
                         />
@@ -337,7 +347,7 @@ export default function SectionRules(props: SectionRulesProps) {
                             onClick={addRegexRule}
                             size="icon"
                             disabled={!!props.disabled || !regexInput().trim()}
-                            class="shrink-0 rounded-sm shadow-none"
+                            class="shrink-0 rounded-[5px] shadow-none"
                             aria-label={m.add_advanced_match()}
                         >
                             <Plus class="size-4" aria-hidden="true" />
@@ -351,7 +361,7 @@ export default function SectionRules(props: SectionRulesProps) {
                         <span>{m.advanced_mode_warning()}</span>
                     </div>
                     <Show when={regexRules().length > 0}>
-                        <div class="border-border divide-border divide-y border-y">
+                        <div class="border-border divide-border divide-y overflow-hidden rounded-[5px] border bg-card">
                             <For each={regexRules()}>
                                 {(item) => renderRule(item)}
                             </For>

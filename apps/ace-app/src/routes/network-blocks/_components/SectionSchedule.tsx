@@ -340,7 +340,7 @@ export default function SectionSchedule(props: SectionScheduleProps) {
                     <div class="min-w-0">
                         <h3
                             id="schedule-periods-heading"
-                            class="font-condensed text-lg font-semibold text-foreground"
+                            class="text-sm font-semibold text-foreground"
                         >
                             {m.schedule_exact_windows()}
                         </h3>
@@ -376,20 +376,6 @@ export default function SectionSchedule(props: SectionScheduleProps) {
                                     {m.schedule_starting_schedules()}
                                 </p>
                                 <div class="preset-grid">
-                                    <button
-                                        type="button"
-                                        class="preset-button"
-                                        onClick={() =>
-                                            handleCoveragePreset("always")
-                                        }
-                                    >
-                                        <strong>
-                                            {m.schedule_coverage_preset_always()}
-                                        </strong>
-                                        <span>
-                                            {m.schedule_preset_always_detail()}
-                                        </span>
-                                    </button>
                                     <button
                                         type="button"
                                         class="preset-button"
@@ -579,15 +565,6 @@ export default function SectionSchedule(props: SectionScheduleProps) {
                     previewEntry={previewEntry()}
                 />
             </section>
-            <style>{`
-                .preset-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
-                .preset-button { min-width:0; min-height:62px; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:4px; padding:9px; border:1px solid var(--border); border-radius:4px; background:var(--card); color:var(--foreground); text-align:left; cursor:pointer; }
-                .preset-button strong { font-size:12px; font-weight:600; }
-                .preset-button span { color:var(--muted-foreground); font-size:11px; line-height:1.25; }
-                .preset-button:hover { border-color:var(--input); background:var(--muted); }
-                .preset-button:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
-                @container inspector (max-width:440px) { .preset-grid { grid-template-columns:1fr; } .preset-button { min-height:44px; } }
-            `}</style>
         </div>
     );
 }

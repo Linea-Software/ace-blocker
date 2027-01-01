@@ -2,7 +2,6 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import { useLocation, useNavigate } from "@solidjs/router";
 import * as m from "$lib/paraglide/messages.js";
 import BlockEditor from "../_BlockEditor";
-import LockModal from "../_components/_LockModal";
 import { loadBlockEditor, type BlockEditorLoad } from "./_data";
 import { engineStore } from "$lib/stores/engine";
 
@@ -22,10 +21,6 @@ export default function BlockEditorPage() {
         loadError: false,
     });
     const [loading, setLoading] = createSignal(true);
-    const [lockOpen, setLockOpen] = createSignal(false);
-    const [editorStep, setEditorStep] = createSignal<0 | 1 | 2>(
-        () => (section() === "schedule" ? 1 : 0),
-    );
     const returnToList = () => navigate("/network-blocks");
 
     // Solid Router keeps a matched component mounted when only search params
@@ -59,12 +54,9 @@ export default function BlockEditorPage() {
     createEffect(
         () => ({
             id: requestedId(),
-            section: section(),
             ready: engineStore.isReady,
         }),
-        ({ id, section: selectedSection, ready }) => {
-            setLockOpen(false);
-            setEditorStep(selectedSection === "schedule" ? 1 : 0);
+        ({ id, ready }) => {
             // Engine initialization owns the initial reachability check.
             // Do not read its reactive fields again inside the effect callback.
             if (ready) void refresh(id);
@@ -108,33 +100,21 @@ export default function BlockEditorPage() {
                 >
                     <BlockEditor
                         block={data().block}
-                        step={editorStep()}
-                        onStepChange={setEditorStep}
+                        initialSection={
+                            section() === "schedule" ? "schedule" : "content"
+                        }
                         onClose={returnToList}
-                        onProtect={() => {
-                            if (data().block) setLockOpen(true);
-                        }}
                         onSave={() => {
                             void returnToList();
                         }}
                     />
                 </Show>
             </Show>
-            <LockModal
-                open={lockOpen()}
-                onOpenChange={setLockOpen}
-                block={data().block}
-                onSave={refresh}
-                onEditSchedule={() => {
-                    setLockOpen(false);
-                    setEditorStep(1);
-                }}
-            />
             <style>{`
-                .editor-error { max-width: 660px; margin: 50px auto; padding: 26px; border: 1px solid var(--border); background: var(--card); }
-                .editor-error h1 { font: 600 26px var(--font-sans); }
-                .editor-error p { margin: 12px 0; color: var(--muted-foreground); }
-                .editor-error a { text-decoration: underline; text-underline-offset: 3px; }
+                .editor-error { max-width: 660px; margin: 50px auto; padding: 26px; border: 1px solid var(--border); background: var(--card); border-radius: 6px; }
+                .editor-error h1 { font: 600 22px var(--font-sans); }
+                .editor-error p { margin: 10px 0; color: var(--muted-foreground); font-size: 13px; }
+                .editor-error a { text-decoration: underline; text-underline-offset: 3px; font-size: 13px; font-weight: 600; }
             `}</style>
         </>
     );
