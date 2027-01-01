@@ -71,10 +71,12 @@
 
 .block-editor-page .editor-sections {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
 }
 
 .block-editor-page .editor-card {
+    min-width: 0;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--card);
@@ -376,6 +378,13 @@
         width: 100%;
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .block-editor-page .editor-segment button {
+        min-width: 0;
+        padding: 4px 8px;
+        white-space: normal;
+        text-align: center;
     }
 
     .block-editor-page .preset-grid {

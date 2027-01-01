@@ -100,13 +100,18 @@ function Trap(props: {
             element.focus();
             return;
         }
-        if (e.shiftKey && document.activeElement === elems[0]) {
+        const active = document.activeElement;
+        if (
+            !active ||
+            active === element ||
+            !element.contains(active)
+        ) {
+            e.preventDefault();
+            (e.shiftKey ? elems[elems.length - 1] : elems[0]).focus();
+        } else if (e.shiftKey && active === elems[0]) {
             e.preventDefault();
             elems[elems.length - 1].focus();
-        } else if (
-            !e.shiftKey &&
-            document.activeElement === elems[elems.length - 1]
-        ) {
+        } else if (!e.shiftKey && active === elems[elems.length - 1]) {
             e.preventDefault();
             elems[0].focus();
         }
@@ -231,59 +236,112 @@ export function makeModal(kind: Kind) {
         return (
             <Show when={ctx.open()}>
                 <Portal>
-                    <div
-                        data-slot={kind + "-overlay"}
-                        data-state="open"
-                        class={overlayClasses}
-                        onPointerDown={(e) => {
-                            props.onPointerDownOutside?.(e);
-                            if (!e.defaultPrevented && kind !== "alert-dialog")
-                                ctx.setOpen(false);
-                        }}
-                    />
-                    <Trap
-                        role={
-                            kind === "alert-dialog" ? "alertdialog" : "dialog"
+                    <Show
+                        when={!sheet()}
+                        fallback={
+                            <>
+                                <div
+                                    data-slot={kind + "-overlay"}
+                                    data-state="open"
+                                    class={overlayClasses}
+                                    onPointerDown={(e) => {
+                                        props.onPointerDownOutside?.(e);
+                                        if (!e.defaultPrevented)
+                                            ctx.setOpen(false);
+                                    }}
+                                />
+                                <Trap
+                                    role="dialog"
+                                    id={ctx.id}
+                                    slot={kind + "-content"}
+                                    class={contentClass()}
+                                    onEscape={(e) => {
+                                        props.onEscapeKeyDown?.(e);
+                                        if (!e.defaultPrevented)
+                                            ctx.setOpen(false);
+                                    }}
+                                    onOpenAutoFocus={props.onOpenAutoFocus}
+                                    other={{ "data-side": props.side ?? "right" }}
+                                >
+                                    {props.children}
+                                    <Show when={close()}>
+                                        <button
+                                            type="button"
+                                            data-slot={kind + "-close"}
+                                            aria-label={m.ui_close()}
+                                            onClick={() => ctx.setOpen(false)}
+                                            class="ring-offset-background focus-visible:ring-ring absolute end-4 top-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none"
+                                        >
+                                            <X size={16} aria-hidden="true" />
+                                            <span class="sr-only">
+                                                {m.ui_close()}
+                                            </span>
+                                        </button>
+                                    </Show>
+                                </Trap>
+                            </>
                         }
-                        id={ctx.id}
-                        slot={kind + "-content"}
-                        class={contentClass()}
-                        onEscape={(e) => {
-                            props.onEscapeKeyDown?.(e);
-                            if (!e.defaultPrevented) ctx.setOpen(false);
-                        }}
-                        onOpenAutoFocus={props.onOpenAutoFocus}
-                        other={{
-                            "data-side": props.side ?? "right",
-                            "data-size": props.size ?? (kind === "alert-dialog" ? "sm" : "md"),
-                            "data-tone": props.tone ?? "default",
-                        }}
                     >
-                        {props.children}
-                        <Show when={close()}>
-                            <button
-                                type="button"
-                                data-slot={kind + "-close"}
-                                aria-label={m.ui_close()}
-                                onClick={() => ctx.setOpen(false)}
-                                class={
-                                    kind === "sheet"
-                                        ? "ring-offset-background focus-visible:ring-ring absolute end-4 top-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none"
-                                        : "ace-dialog-close"
+                        <div
+                            data-slot={kind + "-overlay"}
+                            data-state="open"
+                            class={overlayClasses}
+                            onPointerDown={(e) => {
+                                if (e.currentTarget !== e.target) return;
+                                props.onPointerDownOutside?.(e);
+                                if (
+                                    !e.defaultPrevented &&
+                                    kind !== "alert-dialog"
+                                )
+                                    ctx.setOpen(false);
+                            }}
+                        >
+                            <Trap
+                                role={
+                                    kind === "alert-dialog"
+                                        ? "alertdialog"
+                                        : "dialog"
                                 }
+                                id={ctx.id}
+                                slot={kind + "-content"}
+                                class={contentClass()}
+                                onEscape={(e) => {
+                                    props.onEscapeKeyDown?.(e);
+                                    if (!e.defaultPrevented) ctx.setOpen(false);
+                                }}
+                                onOpenAutoFocus={props.onOpenAutoFocus}
+                                other={{
+                                    "data-size":
+                                        props.size ??
+                                        (kind === "alert-dialog" ? "sm" : "md"),
+                                    "data-tone": props.tone ?? "default",
+                                }}
                             >
-                                <X size={16} aria-hidden="true" />
-                                <span class="sr-only">{m.ui_close()}</span>
-                            </button>
-                        </Show>
-                    </Trap>
+                                {props.children}
+                                <Show when={close()}>
+                                    <button
+                                        type="button"
+                                        data-slot={kind + "-close"}
+                                        aria-label={m.ui_close()}
+                                        onClick={() => ctx.setOpen(false)}
+                                        class="ace-dialog-close"
+                                    >
+                                        <X size={16} aria-hidden="true" />
+                                        <span class="sr-only">
+                                            {m.ui_close()}
+                                        </span>
+                                    </button>
+                                </Show>
+                            </Trap>
+                        </div>
+                    </Show>
                 </Portal>
             </Show>
         );
     }
-    function Header(props: Div) {
+    function Header(props: JSX.HTMLAttributes<HTMLElement>) {
         return (
-            <div
+            <header
                 {...props}
                 data-slot={kind + "-header"}
                 class={cn(
@@ -294,7 +352,7 @@ export function makeModal(kind: Kind) {
                 )}
             >
                 {props.children}
-            </div>
+            </header>
         );
     }
     function Body(props: Div) {
@@ -308,9 +366,9 @@ export function makeModal(kind: Kind) {
             </div>
         );
     }
-    function Footer(props: Div) {
+    function Footer(props: JSX.HTMLAttributes<HTMLElement>) {
         return (
-            <div
+            <footer
                 {...props}
                 data-slot={kind + "-footer"}
                 class={cn(
@@ -321,7 +379,7 @@ export function makeModal(kind: Kind) {
                 )}
             >
                 {props.children}
-            </div>
+            </footer>
         );
     }
     function Title(props: JSX.HTMLAttributes<HTMLHeadingElement>) {

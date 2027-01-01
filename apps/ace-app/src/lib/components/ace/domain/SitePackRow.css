@@ -54,11 +54,16 @@
     white-space: nowrap;
 }
 .site-pack-row .tier-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex: 0 0 auto;
     color: var(--muted-foreground);
     font:
-        500 11px "IBM Plex Mono",
-        monospace;
+        500 11px var(--font-sans);
+}
+.site-pack-row .tier-label.is-pro {
+    color: var(--ace-pro-ink);
 }
 .site-pack-row .subtitle {
     overflow: hidden;

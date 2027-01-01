@@ -2,21 +2,20 @@
     position: fixed;
     inset: 0;
     z-index: 70;
+    display: grid;
+    place-items: center;
+    padding: 16px;
     background-color: var(--overlay);
     backdrop-filter: blur(2px);
 }
 
 .ace-dialog-surface {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    z-index: 70;
+    position: relative;
     display: flex;
     flex-direction: column;
-    width: calc(100vw - 2rem);
+    width: 100%;
     max-width: min(500px, calc(100vw - 2rem));
     max-height: 90dvh;
-    transform: translate(-50%, -50%);
     overflow: hidden;
     border: 1px solid var(--border-strong);
     border-radius: 6px;
@@ -48,6 +47,7 @@
 
 .ace-dialog-header {
     position: relative;
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
     gap: 5px;
@@ -86,6 +86,7 @@
 }
 
 .ace-dialog-footer {
+    flex-shrink: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;

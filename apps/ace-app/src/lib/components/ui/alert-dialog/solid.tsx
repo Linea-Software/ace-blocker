@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { omit } from "solid-js";
 import { makeModal } from "../solid-modal";
 import { buttonVariants, type ButtonVariant } from "../button/solid";
 import { cn } from "$lib/utils.js";
@@ -18,9 +19,10 @@ export function Action(
         variant?: ButtonVariant;
     },
 ) {
+    const rest = omit(props, "variant", "class");
     return (
         <C.Action
-            {...props}
+            {...rest}
             class={cn(
                 buttonVariants({ variant: props.variant ?? "default" }),
                 props.class,

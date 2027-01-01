@@ -82,10 +82,20 @@ export default function SitePackRow(props: {
                 <span class="identity-heading">
                     <strong>{name()}</strong>
                     <Show when={!paired() && !proRequired()}>
-                        <span class="tier-label">
-                            {requiresProForConnection(props.pack)
-                                ? m.pro_badge()
-                                : m.pack_access_free()}
+                        <span
+                            class={[
+                                "tier-label",
+                                { "is-pro": requiresProForConnection(props.pack) },
+                            ]}
+                        >
+                            <Show when={requiresProForConnection(props.pack)}>
+                                <Crown size={12} strokeWidth={2} aria-hidden="true" />
+                            </Show>
+                            <span>
+                                {requiresProForConnection(props.pack)
+                                    ? m.pro_badge()
+                                    : m.pack_access_free()}
+                            </span>
                         </span>
                     </Show>
                 </span>

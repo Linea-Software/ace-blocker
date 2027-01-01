@@ -369,6 +369,7 @@ export default function BackupSection() {
             <AlertDialog.Root
                 open={state.isImportConfirmOpen}
                 onOpenChange={(v: boolean) => {
+                    if (!v && state.isImporting) return;
                     state.isImportConfirmOpen = v;
                 }}
             >
@@ -376,6 +377,9 @@ export default function BackupSection() {
                     size="sm"
                     tone="danger"
                     class="ace-settings-backup-dialog"
+                    onEscapeKeyDown={(event: KeyboardEvent) => {
+                        if (state.isImporting) event.preventDefault();
+                    }}
                 >
                     <AlertDialog.Header>
                         <div class="flex items-start gap-3">
@@ -398,7 +402,10 @@ export default function BackupSection() {
                         </AlertDialog.Cancel>
                         <AlertDialog.Action
                             variant="destructive"
-                            onClick={handleImportLocal}
+                            onClick={(event) => {
+                                event.preventDefault();
+                                void handleImportLocal();
+                            }}
                             disabled={state.isImporting}
                         >
                             {state.isImporting ? (

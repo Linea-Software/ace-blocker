@@ -93,9 +93,21 @@ export default function TimeLockDialog(props: Props) {
         <>
             <Dialog.Root
                 open={props.open}
-                onOpenChange={(next: boolean) => props.onOpenChange?.(next)}
+                onOpenChange={(next: boolean) => {
+                    if (!next && props.committing) return;
+                    props.onOpenChange?.(next);
+                }}
             >
-                <Dialog.Content size="md">
+                <Dialog.Content
+                    size="md"
+                    showCloseButton={!props.committing}
+                    onEscapeKeyDown={(event) => {
+                        if (props.committing) event.preventDefault();
+                    }}
+                    onPointerDownOutside={(event) => {
+                        if (props.committing) event.preventDefault();
+                    }}
+                >
                     {props.isLocked ? (
                         <>
                             <Dialog.Header>
@@ -223,6 +235,7 @@ export default function TimeLockDialog(props: Props) {
                             <Dialog.Footer>
                                 <Button
                                     variant="outline"
+                                    disabled={props.committing}
                                     onClick={() =>
                                         props.onOpenChange?.(false)
                                     }

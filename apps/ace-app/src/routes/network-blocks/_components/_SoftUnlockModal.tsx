@@ -83,7 +83,10 @@ export default function SoftUnlockModal(props: SoftUnlockModalProps) {
         setCooldownDeadlineMs(0);
         setRemainingSeconds(0);
     }
+    const isBusy = () => isInitiating() || isConfirming();
+
     function closeModal() {
+        if (isBusy()) return;
         resetState();
         props.onOpenChange(false);
     }
@@ -159,7 +162,8 @@ export default function SoftUnlockModal(props: SoftUnlockModalProps) {
                 return;
             }
             toast.success(m.soft_unlock_success());
-            closeModal();
+            resetState();
+            props.onOpenChange(false);
             await props.onSave?.();
         } catch (error) {
             console.error("Failed to confirm unlock:", error);
@@ -173,10 +177,19 @@ export default function SoftUnlockModal(props: SoftUnlockModalProps) {
         <Dialog.Root
             open={props.open}
             onOpenChange={(open) => {
-                if (!open) closeModal();
+                if (!open && !isBusy()) closeModal();
             }}
         >
-            <Dialog.Content size="md">
+            <Dialog.Content
+                size="md"
+                showCloseButton={!isBusy()}
+                onEscapeKeyDown={(event) => {
+                    if (isBusy()) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                    if (isBusy()) event.preventDefault();
+                }}
+            >
                 <Dialog.Header>
                     <Dialog.Title class="flex items-center gap-2">
                         <Show
@@ -251,6 +264,7 @@ export default function SoftUnlockModal(props: SoftUnlockModalProps) {
                             <>
                                 <Button
                                     variant="outline"
+                                    disabled={isBusy()}
                                     onClick={closeModal}
                                 >
                                     {m.soft_unlock_changed_mind()}
@@ -272,6 +286,7 @@ export default function SoftUnlockModal(props: SoftUnlockModalProps) {
                     >
                         <Button
                             variant="outline"
+                            disabled={isBusy()}
                             onClick={closeModal}
                         >
                             {m.cancel()}
