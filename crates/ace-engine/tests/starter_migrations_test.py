@@ -69,10 +69,10 @@ class StarterMigrationsTest(unittest.TestCase):
         self.assertEqual(manifest["pack_format_version"], "1")
         packs = {entry["id"]: entry for entry in manifest["packs"]}
         expected_counts = {
-            "pack-adult-free": (182105, 1),
+            "pack-adult-free": (364015, 1),
             "pack-gambling-free": (14, 0),
-            "pack-gaming-free": (60849, 1),
-            "pack-social-free": (83271, 1),
+            "pack-gaming-free": (33849, 1),
+            "pack-social-free": (37658, 1),
             "pack-streaming-free": (9, 0),
         }
         for pack_id, (count, expected_layout) in expected_counts.items():

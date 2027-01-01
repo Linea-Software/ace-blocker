@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "build_date": "2026-11-08",
-  "generated_at": "2026-11-08T00:00:00Z",
+  "build_date": "2027-01-01",
+  "generated_at": "2027-01-01T14:48:54.888776+00:00",
   "pack_format_version": "1",
   "packs": [
     {
@@ -9,11 +9,11 @@
       "name": "Adult Websites — Free",
       "description": "Blocks known adult content websites.",
       "requires_pro": false,
-      "content_version": "2026.09.02",
-      "sha256": "af5d5c87a4695ddb35e225ae1ed9d268e65389644131b057a11a79a0071ff05d",
-      "size_bytes": 1354906,
-      "entry_count": 182105,
-      "built_at": "2026-09-02T00:00:00Z",
+      "content_version": "2027.01.01",
+      "sha256": "969c04f2165227f3ebd1ef0cfebb7086b2a773249443e8913783d69c579d3c57",
+      "size_bytes": 2446366,
+      "entry_count": 364015,
+      "built_at": "2027-01-01T14:49:19Z",
       "file": "pack-adult-free/pack.acep"
     },
     {
@@ -21,11 +21,11 @@
       "name": "Gambling Websites — Free",
       "description": "Blocks popular gambling and betting sites.",
       "requires_pro": false,
-      "content_version": "2026.11.08",
-      "sha256": "9ef016f36dde9e310a6830bcd64213b8fddc897ab0c114e4ab5e84ea2641a7b4",
+      "content_version": "2027.01.01",
+      "sha256": "cf8ece5205ed17119030ce25a7d5dc575f89aaf29ad3b53b51fc90f3be831850",
       "size_bytes": 240,
       "entry_count": 14,
-      "built_at": "2026-11-08T00:00:00Z",
+      "built_at": "2027-01-01T14:49:28Z",
       "file": "pack-gambling-free/pack.acep"
     },
     {
@@ -33,11 +33,11 @@
       "name": "Gaming Websites — Free",
       "description": "Blocks online gaming sites and services.",
       "requires_pro": false,
-      "content_version": "2026.09.02",
-      "sha256": "22018a8254dcbf7b86dd0f085b560bdd0c9af446a5bf846483d28eaf1bf869eb",
-      "size_bytes": 627370,
-      "entry_count": 60849,
-      "built_at": "2026-09-02T00:00:00Z",
+      "content_version": "2027.01.01",
+      "sha256": "39066722a8bd8f344ea25937d0def926708df4622a57e6094a4eca66f3de7fa7",
+      "size_bytes": 465370,
+      "entry_count": 33849,
+      "built_at": "2027-01-01T14:49:28Z",
       "file": "pack-gaming-free/pack.acep"
     },
     {
@@ -45,11 +45,11 @@
       "name": "Social Media Websites — Free",
       "description": "Blocks social media sites.",
       "requires_pro": false,
-      "content_version": "2026.09.02",
-      "sha256": "796be8428a86dc107c65180da28118c04dc703ac691bef22d29556495b80e4a9",
-      "size_bytes": 761910,
-      "entry_count": 83271,
-      "built_at": "2026-09-02T00:00:00Z",
+      "content_version": "2027.01.01",
+      "sha256": "e7746124bb92a711e3d10a935e49eeae4b47b72202fd9f46800d698698c6b60e",
+      "size_bytes": 488232,
+      "entry_count": 37658,
+      "built_at": "2027-01-01T14:49:28Z",
       "file": "pack-social-free/pack.acep"
     },
     {
@@ -57,11 +57,11 @@
       "name": "Streaming Websites — Free",
       "description": "Blocks popular video services.",
       "requires_pro": false,
-      "content_version": "2026.11.08",
-      "sha256": "8241d13664a9fd7fd341bf1aa655ccc079805f62e3918f7610da28c247d320d2",
+      "content_version": "2027.01.01",
+      "sha256": "3a27287cc5e197fa2cdb08b2202fdea2a95468a6df3de2b2c1fb9e34468055a5",
       "size_bytes": 208,
       "entry_count": 9,
-      "built_at": "2026-11-08T00:00:00Z",
+      "built_at": "2027-01-01T14:49:28Z",
       "file": "pack-streaming-free/pack.acep"
     }
   ]
