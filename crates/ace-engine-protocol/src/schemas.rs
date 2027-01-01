@@ -535,6 +535,39 @@ pub struct NetworkBlockSnapshot {
     pub user_rules_count: usize,
 }
 
+/// A single local calendar day metric data point (`YYYY-MM-DD`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyMetricPoint {
+    pub date: String,
+    pub count: u64,
+}
+
+/// Aggregate blocked-attempts count attributed to a single Network Block.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockMetricSummary {
+    pub network_block_id: uuid::Uuid,
+    pub attempts_last_7_days: u64,
+}
+
+/// Privacy-safe aggregate local metrics returned inside [`DashboardSnapshotResponse`].
+/// Never contains URLs, domains, or browsing history.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardMetrics {
+    /// Daily blocked-attempts counts for the last 14 local days (oldest to newest).
+    pub blocked_attempts_daily: Vec<DailyMetricPoint>,
+    /// Daily Resistance Mode intervention counts for the last 14 local days (oldest to newest).
+    pub resistance_interventions_daily: Vec<DailyMetricPoint>,
+    /// Today's aggregate Resistance Mode interventions.
+    pub resistance_interventions_today: u64,
+    /// Blocked-attempts totals per Network Block over the last 7 local days (descending).
+    pub blocked_by_block: Vec<BlockMetricSummary>,
+    /// 24-element array (local hours 0..23) summing blocked attempts over the last 7 days.
+    pub blocked_by_hour: Vec<u64>,
+}
+
 /// Single-call response that returns all data the dashboard needs.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -543,6 +576,8 @@ pub struct DashboardSnapshotResponse {
     /// Today's aggregate blocked-attempts count.
     pub blocked_attempts: u64,
     pub resistance_mode_settings: Option<ResistanceModeSettings>,
+    #[serde(default)]
+    pub metrics: DashboardMetrics,
 }
 
 /// Body for the 425 Too Early response — includes how many seconds to wait.

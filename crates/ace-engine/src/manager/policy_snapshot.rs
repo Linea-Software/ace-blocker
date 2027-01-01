@@ -100,6 +100,16 @@ impl PolicySnapshot {
         uri: &http::uri::Uri,
         include_safe_search: bool,
     ) -> (BlockingResult, Option<SafeSearchEnforcement>) {
+        let (result, safe_search, _) =
+            self.evaluate_request_head_with_block(uri, include_safe_search);
+        (result, safe_search)
+    }
+
+    pub fn evaluate_request_head_with_block(
+        &self,
+        uri: &http::uri::Uri,
+        include_safe_search: bool,
+    ) -> (BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>) {
         let interval = crate::trusted_time::current_interval();
         #[cfg(test)]
         let now = chrono::Local::now();
@@ -115,7 +125,7 @@ impl PolicySnapshot {
             }
             match block.is_content_blocked(uri) {
                 BlockingResult::NotBlocked => {}
-                result => return (result, None),
+                result => return (result, None, Some(*block.get_id().as_ref())),
             }
             if include_safe_search {
                 safe_search_active |= block.is_safe_search_enabled();
@@ -131,7 +141,7 @@ impl PolicySnapshot {
             None
         };
 
-        (BlockingResult::NotBlocked, safe_search)
+        (BlockingResult::NotBlocked, safe_search, None)
     }
 
     /// Attempts to answer [`Self::evaluate_request_head`] strictly from memory.
@@ -141,6 +151,16 @@ impl PolicySnapshot {
         uri: &http::uri::Uri,
         include_safe_search: bool,
     ) -> Option<(BlockingResult, Option<SafeSearchEnforcement>)> {
+        let (result, safe_search, _) =
+            self.evaluate_request_head_with_block_if_cached(uri, include_safe_search)?;
+        Some((result, safe_search))
+    }
+
+    pub(crate) fn evaluate_request_head_with_block_if_cached(
+        &self,
+        uri: &http::uri::Uri,
+        include_safe_search: bool,
+    ) -> Option<(BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>)> {
         let interval = crate::trusted_time::current_interval();
         #[cfg(test)]
         let now = chrono::Local::now();
@@ -156,7 +176,7 @@ impl PolicySnapshot {
             }
             match block.is_content_blocked_if_cached(uri)? {
                 BlockingResult::NotBlocked => {}
-                result => return Some((result, None)),
+                result => return Some((result, None, Some(*block.get_id().as_ref()))),
             }
             if include_safe_search {
                 safe_search_active |= block.is_safe_search_enabled();
@@ -172,12 +192,20 @@ impl PolicySnapshot {
             None
         };
 
-        Some((BlockingResult::NotBlocked, safe_search))
+        Some((BlockingResult::NotBlocked, safe_search, None))
     }
 
     /// Attempts to answer [`Self::connect_host_policy`] strictly from memory.
     /// Returns `None` if any active block requires a cold site-pack disk lookup.
     pub(crate) fn connect_host_policy_if_cached(&self, host: &str) -> Option<(BlockingResult, bool)> {
+        let (result, inspect, _) = self.connect_host_policy_with_block_if_cached(host)?;
+        Some((result, inspect))
+    }
+
+    pub(crate) fn connect_host_policy_with_block_if_cached(
+        &self,
+        host: &str,
+    ) -> Option<(BlockingResult, bool, Option<uuid::Uuid>)> {
         let interval = crate::trusted_time::current_interval();
         #[cfg(test)]
         let now = chrono::Local::now();
@@ -186,7 +214,7 @@ impl PolicySnapshot {
             .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| !ip.is_loopback());
-        let mut blocked = false;
+        let mut matched_block: Option<uuid::Uuid> = None;
         let mut inspect_request = is_non_loopback_ip;
         let mut safe_search_active = false;
 
@@ -198,12 +226,14 @@ impl PolicySnapshot {
             ) {
                 continue;
             }
-            let needs_connect_block_check = !blocked && block.get_exceptions().is_empty();
-            let needs_exception_inspect_check = !inspect_request && !block.get_exceptions().is_empty();
+            let needs_connect_block_check =
+                matched_block.is_none() && block.get_exceptions().is_empty();
+            let needs_exception_inspect_check =
+                !inspect_request && !block.get_exceptions().is_empty();
             if needs_connect_block_check || needs_exception_inspect_check {
                 let host_blocked = block.blocks_host_if_cached(&host)?;
                 if needs_connect_block_check && host_blocked {
-                    blocked = true;
+                    matched_block = Some(*block.get_id().as_ref());
                 }
                 if needs_exception_inspect_check && host_blocked {
                     inspect_request = true;
@@ -215,7 +245,7 @@ impl PolicySnapshot {
                     .has_regex_rules_for_host(&host);
             }
             safe_search_active |= block.is_safe_search_enabled();
-            if blocked && inspect_request && safe_search_active {
+            if matched_block.is_some() && inspect_request && safe_search_active {
                 break;
             }
         }
@@ -225,18 +255,27 @@ impl PolicySnapshot {
         let needs_scripts = !inspect_request && !needs_safe_search && self.has_scripts_of(&host);
 
         Some((
-            if blocked {
+            if matched_block.is_some() {
                 BlockingResult::Blocked
             } else {
                 BlockingResult::NotBlocked
             },
             inspect_request || needs_safe_search || needs_scripts,
+            matched_block,
         ))
     }
 
     /// Evaluates one CONNECT target against the active policy with a single
     /// trusted-time lookup and one pass over the compiled blocks.
     pub fn connect_host_policy(&self, host: &str) -> (BlockingResult, bool) {
+        let (result, inspect, _) = self.connect_host_policy_with_block(host);
+        (result, inspect)
+    }
+
+    pub fn connect_host_policy_with_block(
+        &self,
+        host: &str,
+    ) -> (BlockingResult, bool, Option<uuid::Uuid>) {
         let interval = crate::trusted_time::current_interval();
         #[cfg(test)]
         let now = chrono::Local::now();
@@ -245,7 +284,7 @@ impl PolicySnapshot {
             .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| !ip.is_loopback());
-        let mut blocked = false;
+        let mut matched_block: Option<uuid::Uuid> = None;
         let mut inspect_request = is_non_loopback_ip;
         let mut safe_search_active = false;
 
@@ -257,14 +296,14 @@ impl PolicySnapshot {
             ) {
                 continue;
             }
-            if !blocked {
-                blocked = block.blocks_connect_host(&host);
+            if matched_block.is_none() && block.blocks_connect_host(&host) {
+                matched_block = Some(*block.get_id().as_ref());
             }
             if !inspect_request {
                 inspect_request = block.requires_request_inspection_for_host(&host);
             }
             safe_search_active |= block.is_safe_search_enabled();
-            if blocked && inspect_request && safe_search_active {
+            if matched_block.is_some() && inspect_request && safe_search_active {
                 break;
             }
         }
@@ -274,12 +313,13 @@ impl PolicySnapshot {
         let needs_scripts = !inspect_request && !needs_safe_search && self.has_scripts_of(&host);
 
         (
-            if blocked {
+            if matched_block.is_some() {
                 BlockingResult::Blocked
             } else {
                 BlockingResult::NotBlocked
             },
             inspect_request || needs_safe_search || needs_scripts,
+            matched_block,
         )
     }
 

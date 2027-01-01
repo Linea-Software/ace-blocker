@@ -133,6 +133,35 @@ pub struct BlockedAttemptsModel {
     pub attempts_count: i32,
 }
 
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = crate::schema_main_db::blocked_attempts_by_block)]
+#[diesel(primary_key(date, network_block_id))]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct BlockedAttemptsByBlockModel {
+    pub date: String,
+    pub network_block_id: String,
+    pub attempts_count: i32,
+}
+
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = crate::schema_main_db::blocked_attempts_hourly)]
+#[diesel(primary_key(date, hour))]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct BlockedAttemptsHourlyModel {
+    pub date: String,
+    pub hour: i32,
+    pub attempts_count: i32,
+}
+
+#[derive(Queryable, Selectable, Insertable, Identifiable)]
+#[diesel(table_name = crate::schema_main_db::resistance_interventions)]
+#[diesel(primary_key(date))]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct ResistanceInterventionsModel {
+    pub date: String,
+    pub interventions_count: i32,
+}
+
 #[derive(Queryable, Selectable, Insertable, AsChangeset)]
 #[diesel(table_name = crate::schema_main_db::script_states)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]

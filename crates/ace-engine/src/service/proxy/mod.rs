@@ -57,6 +57,36 @@ impl ProxyPolicySnapshot for PolicySnapshot {
         PolicySnapshot::evaluate_request_head(self, uri, include_safe_search)
     }
 
+    fn connect_host_policy_with_block_if_cached(
+        &self,
+        host: &str,
+    ) -> Option<(BlockingResult, bool, Option<uuid::Uuid>)> {
+        PolicySnapshot::connect_host_policy_with_block_if_cached(self, host)
+    }
+
+    fn connect_host_policy_with_block(
+        &self,
+        host: &str,
+    ) -> (BlockingResult, bool, Option<uuid::Uuid>) {
+        PolicySnapshot::connect_host_policy_with_block(self, host)
+    }
+
+    fn evaluate_request_head_with_block_if_cached(
+        &self,
+        uri: &http::Uri,
+        include_safe_search: bool,
+    ) -> Option<(BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>)> {
+        PolicySnapshot::evaluate_request_head_with_block_if_cached(self, uri, include_safe_search)
+    }
+
+    fn evaluate_request_head_with_block(
+        &self,
+        uri: &http::Uri,
+        include_safe_search: bool,
+    ) -> (BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>) {
+        PolicySnapshot::evaluate_request_head_with_block(self, uri, include_safe_search)
+    }
+
     fn has_scripts_of(&self, host: &str) -> bool {
         PolicySnapshot::has_scripts_of(self, host)
     }

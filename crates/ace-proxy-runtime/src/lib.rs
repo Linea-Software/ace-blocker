@@ -62,6 +62,36 @@ pub trait ProxyPolicySnapshot: Send + Sync + std::fmt::Debug {
         uri: &http::Uri,
         include_safe_search: bool,
     ) -> (BlockingResult, Option<SafeSearchEnforcement>);
+    fn connect_host_policy_with_block_if_cached(
+        &self,
+        host: &str,
+    ) -> Option<(BlockingResult, bool, Option<uuid::Uuid>)> {
+        self.connect_host_policy_if_cached(host)
+            .map(|(result, inspect)| (result, inspect, None))
+    }
+    fn connect_host_policy_with_block(
+        &self,
+        host: &str,
+    ) -> (BlockingResult, bool, Option<uuid::Uuid>) {
+        let (result, inspect) = self.connect_host_policy(host);
+        (result, inspect, None)
+    }
+    fn evaluate_request_head_with_block_if_cached(
+        &self,
+        uri: &http::Uri,
+        include_safe_search: bool,
+    ) -> Option<(BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>)> {
+        self.evaluate_request_head_if_cached(uri, include_safe_search)
+            .map(|(result, safe_search)| (result, safe_search, None))
+    }
+    fn evaluate_request_head_with_block(
+        &self,
+        uri: &http::Uri,
+        include_safe_search: bool,
+    ) -> (BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>) {
+        let (result, safe_search) = self.evaluate_request_head(uri, include_safe_search);
+        (result, safe_search, None)
+    }
     fn has_scripts_of(&self, host: &str) -> bool;
     fn get_resistance_scripts_of(&self, host: &str) -> Vec<String>;
 }
@@ -108,20 +138,22 @@ impl ProxyAdapter {
     async fn connect_host_policy_offloaded(
         snapshot: &Arc<dyn ProxyPolicySnapshot>,
         host: &str,
-    ) -> (BlockingResult, bool) {
-        if let Some(cached) = snapshot.connect_host_policy_if_cached(host) {
+    ) -> (BlockingResult, bool, Option<uuid::Uuid>) {
+        if let Some(cached) = snapshot.connect_host_policy_with_block_if_cached(host) {
             return cached;
         }
         let snapshot_clone = Arc::clone(snapshot);
         let owned_host = host.to_owned();
-        match tokio::task::spawn_blocking(move || snapshot_clone.connect_host_policy(&owned_host))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            snapshot_clone.connect_host_policy_with_block(&owned_host)
+        })
+        .await
         {
             Ok(decision) => decision,
             Err(error) => {
                 // AE-04 fail-open on unexpected blocking-task failure.
                 warn!(%error, "connect host policy lookup task failed; failing open");
-                (BlockingResult::NotBlocked, false)
+                (BlockingResult::NotBlocked, false, None)
             }
         }
     }
@@ -130,21 +162,23 @@ impl ProxyAdapter {
         snapshot: &Arc<dyn ProxyPolicySnapshot>,
         uri: &http::Uri,
         include_safe_search: bool,
-    ) -> (BlockingResult, Option<SafeSearchEnforcement>) {
-        if let Some(cached) = snapshot.evaluate_request_head_if_cached(uri, include_safe_search) {
+    ) -> (BlockingResult, Option<SafeSearchEnforcement>, Option<uuid::Uuid>) {
+        if let Some(cached) =
+            snapshot.evaluate_request_head_with_block_if_cached(uri, include_safe_search)
+        {
             return cached;
         }
         let snapshot_clone = Arc::clone(snapshot);
         let owned_uri = uri.clone();
         match tokio::task::spawn_blocking(move || {
-            snapshot_clone.evaluate_request_head(&owned_uri, include_safe_search)
+            snapshot_clone.evaluate_request_head_with_block(&owned_uri, include_safe_search)
         })
         .await
         {
             Ok(decision) => decision,
             Err(error) => {
                 warn!(%error, "request head policy lookup task failed; failing open");
-                (BlockingResult::NotBlocked, None)
+                (BlockingResult::NotBlocked, None, None)
             }
         }
     }
@@ -159,7 +193,7 @@ impl ProxyAdapter {
             return false;
         }
 
-        let (blocking_result, requires_interception) =
+        let (blocking_result, requires_interception, _matched_block) =
             Self::connect_host_policy_offloaded(snapshot, host).await;
         if blocking_result.is_blocked() {
             // Only hostname-level HTTPS blocks use an intercepted TLS response.
@@ -425,11 +459,11 @@ impl RequestInspector for ProxyAdapter {
         }
 
         let snapshot = self.policy.load();
-        let (blocking_result, _requires_interception) =
+        let (blocking_result, _requires_interception, matched_block) =
             Self::connect_host_policy_offloaded(&snapshot, host).await;
 
         if blocking_result.is_blocked() {
-            self.blocked_attempts.record();
+            self.blocked_attempts.record_block(matched_block);
             // CONNECT is outside the origin's TLS session. To make
             // Clear-Site-Data effective, deliver the block response inside
             // browser-side TLS, with no upstream connection permitted.
@@ -525,13 +559,13 @@ impl RequestInspector for ProxyAdapter {
 
         // ── Block check & safe-search enforcement ──────────────────
         let snapshot = self.policy.load();
-        let (blocking_result, safe_search_enforcement) =
+        let (blocking_result, safe_search_enforcement, matched_block) =
             Self::evaluate_request_head_offloaded(&snapshot, uri, method != http::Method::CONNECT)
                 .await;
 
         // Explicit blocks take precedence over Safe Search redirects.
         if !matches!(blocking_result, BlockingResult::NotBlocked) {
-            self.blocked_attempts.record();
+            self.blocked_attempts.record_block(matched_block);
             return RequestAction::Respond(Self::blocked_response());
         }
 
@@ -796,7 +830,10 @@ impl ResponseInspector for ProxyAdapter {
         };
 
         let new_html = match outcome {
-            HtmlInjectionOutcome::Injected(rewritten) => rewritten,
+            HtmlInjectionOutcome::Injected(rewritten) => {
+                self.blocked_attempts.record_resistance_intervention();
+                rewritten
+            }
             HtmlInjectionOutcome::SkippedHeadNotFound => {
                 warn!(
                     %host,

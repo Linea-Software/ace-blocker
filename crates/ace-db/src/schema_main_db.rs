@@ -20,6 +20,29 @@ diesel::table! {
 }
 
 diesel::table! {
+    blocked_attempts_by_block (date, network_block_id) {
+        date -> Text,
+        network_block_id -> Text,
+        attempts_count -> Integer,
+    }
+}
+
+diesel::table! {
+    blocked_attempts_hourly (date, hour) {
+        date -> Text,
+        hour -> Integer,
+        attempts_count -> Integer,
+    }
+}
+
+diesel::table! {
+    resistance_interventions (date) {
+        date -> Text,
+        interventions_count -> Integer,
+    }
+}
+
+diesel::table! {
     network_block_exceptions (id) {
         id -> Text,
         network_block_id -> Text,
@@ -139,6 +162,7 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(blocked_attempts_by_block -> network_blocks (network_block_id));
 diesel::joinable!(network_block_exceptions -> network_blocks (network_block_id));
 diesel::joinable!(network_block_locks -> network_blocks (network_block_id));
 diesel::joinable!(network_block_schedule_entries -> network_blocks (network_block_id));
@@ -150,12 +174,15 @@ diesel::joinable!(user_defined_rules -> network_blocks (network_block_id));
 diesel::allow_tables_to_appear_in_same_query!(
     accounts,
     blocked_attempts,
+    blocked_attempts_by_block,
+    blocked_attempts_hourly,
     network_block_exceptions,
     network_block_locks,
     network_block_schedule_entries,
     network_block_to_site_pack,
     network_blocks,
     proxy_exclusions,
+    resistance_interventions,
     resistance_mode_settings,
     safe_search_enforcements,
     script_states,

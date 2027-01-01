@@ -129,16 +129,62 @@ pub(super) async fn get_dashboard_snapshot(
 
     // Database I/O happens off the async executor after releasing the policy lock.
     drop(manager);
-    let today = chrono::Utc::now().date_naive();
-    let blocked_attempts = db
-        .run(move |db| db.get_blocked_attempts_for_date(today))
-        .await
-        .unwrap_or(0);
+    let today = now.date_naive();
+    let fourteen_days_ago = today - chrono::Duration::days(13);
+    let seven_days_ago = today - chrono::Duration::days(6);
+
+    let metrics_result = db
+        .run(move |db| -> Result<(u64, DashboardMetrics), ace_db::DBError> {
+            let blocked_daily_raw = db.get_blocked_attempts_range(fourteen_days_ago, today)?;
+            let resistance_daily_raw =
+                db.get_resistance_interventions_range(fourteen_days_ago, today)?;
+            let blocked_by_block_raw =
+                db.get_blocked_attempts_by_block_range(seven_days_ago, today)?;
+            let blocked_by_hour =
+                db.get_blocked_attempts_hourly_range(seven_days_ago, today)?;
+
+            let blocked_today = blocked_daily_raw.last().map(|(_, c)| *c).unwrap_or(0);
+            let resistance_today = resistance_daily_raw.last().map(|(_, c)| *c).unwrap_or(0);
+
+            let metrics = DashboardMetrics {
+                blocked_attempts_daily: blocked_daily_raw
+                    .into_iter()
+                    .map(|(date, count)| DailyMetricPoint {
+                        date: date.to_string(),
+                        count,
+                    })
+                    .collect(),
+                resistance_interventions_daily: resistance_daily_raw
+                    .into_iter()
+                    .map(|(date, count)| DailyMetricPoint {
+                        date: date.to_string(),
+                        count,
+                    })
+                    .collect(),
+                resistance_interventions_today: resistance_today,
+                blocked_by_block: blocked_by_block_raw
+                    .into_iter()
+                    .map(|(network_block_id, attempts_last_7_days)| BlockMetricSummary {
+                        network_block_id,
+                        attempts_last_7_days,
+                    })
+                    .collect(),
+                blocked_by_hour: blocked_by_hour.to_vec(),
+            };
+            Ok((blocked_today, metrics))
+        })
+        .await;
+
+    let (blocked_attempts, metrics) = metrics_result.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not load dashboard metrics");
+        (0, DashboardMetrics::default())
+    });
 
     Ok(DashboardSnapshotResponse {
         blocks: snapshots,
         blocked_attempts,
         resistance_mode_settings,
+        metrics,
     })
 }
 
