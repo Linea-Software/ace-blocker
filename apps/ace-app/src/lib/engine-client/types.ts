@@ -413,7 +413,7 @@ export type SitePackSchema = {
     id: string;
     /**
      * True when the local data was installed from the installer's offline
-     * bundle (a `.bundled` marker next to `pack.db`). Cleared automatically
+     * bundle (a `.bundled` marker next to `pack.acep`). Cleared automatically
      * whenever the engine swaps the pack directory with downloaded data.
      */
     isBundled: boolean;

@@ -361,7 +361,7 @@ impl NetworkBlock {
     }
 
     /// Returns `Some(decision)` only when this URI can be evaluated without any
-    /// cold site-pack SQLite lookup.
+    /// cold site-pack disk lookup.
     pub(crate) fn is_content_blocked_if_cached(
         &self,
         entry: &http::uri::Uri,
@@ -382,7 +382,7 @@ impl NetworkBlock {
     }
 
     /// Returns `Some(blocked)` only when host-level rules and site-pack checks
-    /// can be answered strictly from memory without a cold SQLite lookup.
+    /// can be answered strictly from memory without a cold disk lookup.
     pub(crate) fn blocks_host_if_cached(&self, host: &str) -> Option<bool> {
         if self.user_defined_rules.matches_host(host) {
             return Some(true);
@@ -590,13 +590,12 @@ mod decision_cache_tests {
 
     #[test]
     fn transient_site_pack_error_is_not_cached_as_allow() {
-        use site_pack::site_pack_db::{SitePackDB, hash_host};
+        use site_pack::pack_storage::{PACK_FILE_NAME, hash_host_u64, write_acep_from_hashes};
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pack.db");
-        let db = SitePackDB::from(&path).unwrap();
-        db.insert_entries(&[hash_host("blocked.example")]).unwrap();
-        drop(db);
+        let path = dir.path().join(PACK_FILE_NAME);
+        write_acep_from_hashes(&path, &[hash_host_u64("blocked.example")], None, 1_788_307_200)
+            .unwrap();
 
         let id = SitePackId::try_new("test-pack").unwrap();
         let pack = SitePack::from(
@@ -612,14 +611,14 @@ mod decision_cache_tests {
             None,
         )
         .unwrap();
-        pack.release_idle_db().unwrap();
+        pack.release_idle_pack().unwrap();
         let mut block = block();
         block
             .add_site_pack(id, Arc::new(RwLock::new(pack)))
             .unwrap();
         let uri: http::Uri = "https://blocked.example/path".parse().unwrap();
 
-        let moved = dir.path().join("temporarily-moved.db");
+        let moved = dir.path().join("temporarily-moved.acep");
         std::fs::rename(&path, &moved).unwrap();
         assert!(!block.is_content_blocked(&uri).is_blocked());
         let cache = block.results_cache_handle();
@@ -653,13 +652,12 @@ mod decision_cache_tests {
 
     #[test]
     fn site_pack_lookup_normalizes_uppercase_and_trailing_dot_hosts() {
-        use site_pack::site_pack_db::{SitePackDB, hash_host};
+        use site_pack::pack_storage::{PACK_FILE_NAME, hash_host_u64, write_acep_from_hashes};
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pack.db");
-        let db = SitePackDB::from(&path).unwrap();
-        db.insert_entries(&[hash_host("blocked.example")]).unwrap();
-        drop(db);
+        let path = dir.path().join(PACK_FILE_NAME);
+        write_acep_from_hashes(&path, &[hash_host_u64("blocked.example")], None, 1_788_307_200)
+            .unwrap();
 
         let id = SitePackId::try_new("case-pack").unwrap();
         let pack = SitePack::from_existing(

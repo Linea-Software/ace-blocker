@@ -11,7 +11,7 @@ use super::super::{NetworkManager, error::NetworkManagerOpErr};
 use crate::core::{
     RemoteSitePackId, SitePack, SitePackId, SitePackVersion,
     importer::{SitePackSource, SitePackSourceId},
-    network_block::site_pack::site_pack_db::SitePackDB,
+    network_block::site_pack::pack_storage::{AcepPack, PACK_FILE_NAME},
 };
 use crate::settings::Settings;
 
@@ -259,7 +259,7 @@ impl NetworkManager {
         // with actual local data can skip a same-version update.
         let has_local_data = {
             let pack = site_pack_arc.read();
-            pack.is_synced() && pack.get_db_path().join("pack.db").is_file()
+            pack.is_synced() && pack.get_pack_dir().join(PACK_FILE_NAME).is_file()
         };
         if has_local_data
             && current_version
@@ -275,24 +275,17 @@ impl NetworkManager {
             return Ok(());
         }
 
-        // 2. Validate the staged database once more in O(1) via pack_meta.
+        // 2. Validate the staged ACEP file once more (header + size + non-empty).
         {
-            let staged_db_path = staged.staging_dir.join("pack.db");
-            let staged_db = SitePackDB::from(&staged_db_path).map_err(|error| {
+            let staged_pack_path = staged.staging_dir.join(PACK_FILE_NAME);
+            let summary = AcepPack::inspect(&staged_pack_path).map_err(|error| {
                 NetworkManagerOpErr::InternalError {
-                    message: format!("staged site list database failed to open: {}", error),
+                    message: format!("staged site list pack failed to open: {error}"),
                 }
             })?;
-            let count = staged_db
-                .get_entry_count()
-                .map(i64::from)
-                .or_else(|_| staged_db.count_entries())
-                .map_err(|error| NetworkManagerOpErr::InternalError {
-                    message: format!("staged site list database is unreadable: {}", error),
-                })?;
-            if count <= 0 {
+            if summary.header.entry_count == 0 {
                 return Err(NetworkManagerOpErr::InternalError {
-                    message: "staged site list database is empty".to_string(),
+                    message: "staged site list pack is empty".to_string(),
                 });
             }
         }
@@ -301,7 +294,7 @@ impl NetworkManager {
         {
             let mut site_pack = site_pack_arc.write();
             site_pack
-                .install_staged_db(&staged.staging_dir)
+                .install_staged_pack(&staged.staging_dir)
                 .map_err(|error| NetworkManagerOpErr::InternalError {
                     message: format!("failed to activate the updated site list: {error}"),
                 })?;

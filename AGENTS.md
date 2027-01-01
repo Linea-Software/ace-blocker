@@ -64,7 +64,7 @@ The quick enable switch and Category download are separate actions.
 Seed starter policies only with Free packs from the consolidated
 `0021_seed_default_network_blocks` baseline.
 Adult, Social, Gambling, and Streaming connect to Free Site Packs.
-The compact Gambling and Streaming packs are bundled as offline SQLite artifacts.
+The compact Gambling and Streaming packs are bundled as offline ACEP v1 artifacts.
 Their manifest contains SHA-256 entries.
 Keep release metadata consistent across `ace-hosts`, `ace-blocker-site`,
 and `apps/ace-app/src/lib/data/site-packs.json`.

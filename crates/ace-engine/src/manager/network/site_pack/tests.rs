@@ -1,7 +1,6 @@
 use super::*;
 use super::remote::TempFileCleanup;
 use crate::core::{RemoteSitePackId, SitePackVersion};
-    use crate::core::network_block::uri_hash::UriHash;
     use crate::core::{Lock, LockState, SitePackId};
     use crate::db::EngineDB;
     use crate::settings::Settings;
@@ -52,20 +51,20 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
     }
 
     fn seed_pack(pack: &Arc<RwLock<SitePack>>, hostname: &str) {
-        use crate::core::network_block::site_pack::site_pack_db::{NewPackMetaModel, hash_host};
-        let path = pack.read().get_db_path().join("pack.db");
-        let db = SitePackDB::from(&path).unwrap();
-        db.insert_entries(&[hash_host(hostname)]).unwrap();
-        db.insert_pack_meta(NewPackMetaModel {
+        use ace_site_packs::{AcepMeta, PACK_FILE_NAME, hash_host_u64, write_acep_from_hashes};
+        let path = pack.read().get_pack_dir().join(PACK_FILE_NAME);
+        let meta = AcepMeta {
             id: pack.read().get_id().to_string(),
-            format_version: "1.0".into(),
             name: None,
-            entry_count: 1,
-            built_at: chrono::Utc::now().to_rfc3339(),
-        })
+        };
+        write_acep_from_hashes(
+            &path,
+            &[hash_host_u64(hostname)],
+            Some(&meta),
+            chrono::Utc::now().timestamp(),
+        )
         .unwrap();
-        drop(db);
-        pack.write().reload_db().unwrap();
+        pack.write().reload_pack().unwrap();
     }
 
     #[tokio::test]
@@ -178,7 +177,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
                 .is_blocked()
         );
         assert!(!ctx.manager.is_site_pack_syncing(&id));
-        let live_dir = pack.read().get_db_path().clone();
+        let live_dir = pack.read().get_pack_dir().clone();
         let staged_prefix = format!(".{id}.staging-");
         assert!(
             !std::fs::read_dir(live_dir.parent().unwrap())
@@ -203,7 +202,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack(name, None, None)
             .await
             .unwrap();
-        site_pack_arc.write().reload_db().unwrap();
+        site_pack_arc.write().reload_pack().unwrap();
 
         let site_pack_uuid = site_pack_arc.read().get_id().to_string();
 
@@ -273,7 +272,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("List 1", None, None)
             .await
             .unwrap();
-        l1.write().reload_db().unwrap();
+        l1.write().reload_pack().unwrap();
         let id1 = l1.read().get_id().to_string();
 
         let l2 = ctx
@@ -281,7 +280,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("List 2", None, None)
             .await
             .unwrap();
-        l2.write().reload_db().unwrap();
+        l2.write().reload_pack().unwrap();
         let id2 = l2.read().get_id().to_string();
 
         let all_lists = ctx.manager.get_all_site_packs().unwrap();
@@ -302,9 +301,9 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Delete Me", None, None)
             .await
             .unwrap();
-        list.write().reload_db().unwrap();
+        list.write().reload_pack().unwrap();
         let site_pack_uuid = list.read().get_id().to_string();
-        let db_path = list.read().get_db_path().clone();
+        let db_path = list.read().get_pack_dir().clone();
 
         // Verify it's there
         assert!(
@@ -339,7 +338,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Blocked List", None, None)
             .await
             .unwrap();
-        list.write().reload_db().unwrap();
+        list.write().reload_pack().unwrap();
         let site_pack_uuid = list.read().get_id().to_string();
 
         let block_id = ctx
@@ -379,7 +378,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Lock Rule Pack", None, None)
             .await
             .unwrap();
-        list.write().reload_db().unwrap();
+        list.write().reload_pack().unwrap();
         let pack_id = list.read().get_id().clone();
 
         let block_id = ctx
@@ -504,7 +503,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .get(&pack_id)
             .unwrap()
             .write()
-            .close_db();
+            .close_pack();
         assert!(!ctx.manager.is_site_pack_locked(&pack_id));
     }
 
@@ -566,7 +565,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             .add_local_site_pack("Sources List", None, None)
             .await
             .unwrap();
-        list.write().reload_db().unwrap();
+        list.write().reload_pack().unwrap();
         let site_pack_uuid = list.read().get_id().to_string();
 
         ctx.manager
@@ -598,11 +597,11 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
 
     // ── commit_site_pack_update ───────────────────────────────────────
 
-    use crate::core::network_block::site_pack::site_pack_db::{NewPackMetaModel, hash_host};
+    use ace_site_packs::{AcepMeta, PACK_FILE_NAME, hash_host_u64, write_acep_from_hashes};
     use crate::service::content_updater::{StagedContentUpdate, StagedSitePack};
 
     /// Builds a staged site-pack update whose staging directory contains a
-    /// valid pack database with `hosts`.
+    /// valid ACEP pack with `hosts`.
     fn make_staged_site_pack(
         parent: &std::path::Path,
         remote_id: &str,
@@ -613,16 +612,17 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         let staging_dir = parent.join(format!(".staging-{unique}"));
         std::fs::create_dir_all(&staging_dir).unwrap();
 
-        let db = SitePackDB::from(&staging_dir.join("pack.db")).unwrap();
-        let hashes: Vec<UriHash> = hosts.iter().map(|host| hash_host(host)).collect();
-        db.insert_entries(&hashes).unwrap();
-        db.insert_pack_meta(NewPackMetaModel {
+        let hashes: Vec<u64> = hosts.iter().map(|host| hash_host_u64(host)).collect();
+        let meta = AcepMeta {
             id: remote_id.to_string(),
-            format_version: "1.0".to_string(),
             name: None,
-            entry_count: hosts.len() as i32,
-            built_at: chrono::Utc::now().to_rfc3339(),
-        })
+        };
+        write_acep_from_hashes(
+            &staging_dir.join(PACK_FILE_NAME),
+            &hashes,
+            Some(&meta),
+            chrono::Utc::now().timestamp(),
+        )
         .unwrap();
 
         StagedSitePack {
@@ -919,7 +919,7 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
         let unique = Uuid::new_v4();
         let bad_staging = temp.join(format!(".staging-{unique}"));
         std::fs::create_dir_all(&bad_staging).unwrap();
-        std::fs::write(bad_staging.join("pack.db"), "not a sqlite file").unwrap();
+        std::fs::write(bad_staging.join(PACK_FILE_NAME), "not an acep file").unwrap();
         let bad = StagedSitePack {
             remote_id: typed_remote_id("remote-1"),
             new_version: typed_version("1.2.0"),
@@ -1117,8 +1117,8 @@ use crate::core::{RemoteSitePackId, SitePackVersion};
             "a newly created local pack whose initial import failed must stay unsynced"
         );
         assert!(
-            !pack.get_db_path().join("pack.db").exists(),
-            "no empty pack.db should exist on disk before a valid import completes"
+            !pack.get_pack_dir().join(PACK_FILE_NAME).exists(),
+            "no empty pack.acep should exist on disk before a valid import completes"
         );
     }
 

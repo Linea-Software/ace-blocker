@@ -11,7 +11,7 @@ Do not duplicate the predicate.
 A site pack `P` is **locked** at time `t` only when all these conditions apply:
 
 1. `P` exists locally (a row is loaded in memory), **and**
-2. `P` is synchronized (`is_synced()` is true — its `pack.db` is loaded; a
+2. `P` is synchronized (`is_synced()` is true — its `pack.acep` is loaded; a
    metadata-only row enforces nothing), **and**
 3. at least one network block that references `P` is itself **locked at `t`**
    (per the block lock semantics in `core/common/lock.rs` — `ActiveUntilLockEnd`

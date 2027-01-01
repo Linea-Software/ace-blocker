@@ -45,8 +45,8 @@ A **Network Block** contains rules that determine what to block and when:
 - **Lock**: Logic that prevents weakening the blocking rules.
 
 - **Location:** `src/core/network_block/mod.rs`
-- **Storage:** Metadata stored in **SQLite** via **Diesel**; site entries live in a
-  per-pack **SQLite** database (XXH3-64 host hashes), not RocksDB.
+- **Storage:** Metadata stored in **SQLite** via **Diesel**; site entries live in
+  per-pack **`ACEP` v1** binary files (`pack.acep`, unsigned XXH3-64 host hashes).
 
 ### 2. Domain identifiers
 
@@ -71,16 +71,19 @@ typed IPC. The binding decisions are in
 
 Site Packs contain static or dynamic databases of blocked sites and hosts.
 
-- **Implementation:** One **SQLite** database per pack (`pack.db`, XXH3-64 host
-  hashes). Membership is queried lazily with a bounded per-pack cache of
-  positive/negative results (500 entries), invalidated on close/reload.
-  Never load the full pack into RAM at startup.
-- **Location:** `src/core/network_block/site_pack/`
+- **Implementation:** One immutable **`ACEP` v1** binary file per pack
+  (`pack.acep`, XXH3-64 unsigned host hashes; see `docs/SITE_PACK_FORMAT.md`).
+  Small packs (`< 32_768` entries, `Flat64`) load in RAM and close their handle;
+  large packs (`Bucketed16x48`) keep 256 KiB bucket offsets + an optional
+  in-memory `BinaryFuse8` prefilter (~1.13 bytes/entry) in RAM backed by
+  lock-free positional reads and a bounded per-pack cache, invalidated on
+  close/reload.
+- **Location:** `crates/ace-site-packs/` and `crates/ace-site-pack-importer/`
 - **Syncing:** Can be imported from URLs or local files using the **Importer**
-  (`src/core/network_block/site_pack/importer/`) when building packs. Runtime
-  remote updates consume validated SQLite backup ZIPs, stage/extract them outside
-  the manager lock, and commit with a temp-dir swap (see
-  `docs/review/architecture-implementation-2026-09.md`).
+  (`crates/ace-site-pack-importer/`) via streaming `AcepWriter` (bounded RAM
+  with external merge-sort). Runtime remote updates consume verified `ZIP_DEFLATED`
+  archives containing `pack.acep`, stage/verify them outside the manager lock,
+  and commit with a temp-dir swap.
 
 ### 3. Schedule & Locks
 
@@ -163,9 +166,10 @@ Resistance Scripts inject JavaScript into specific websites to reduce distractin
 
 This module coordinates the system.
 
-- **Policy:** Keep rule metadata in memory. Site-pack membership uses lazy,
-  indexed SQLite lookups behind a bounded per-pack cache; never preload all
-  pack entries into RAM. Do not query the main database during URI evaluation.
+- **Policy:** Keep rule metadata in memory. Site-pack membership uses `ACEP` v1
+  files (`Flat64` in RAM for small packs, `Bucketed16x48` with an in-memory
+  `BinaryFuse8` prefilter + positional disk reads behind a bounded per-pack cache
+  for large packs). Do not query the main database during URI evaluation.
 - **Thread Safety:** Wrapped in `Arc<RwLock<NetworkManager>>` within the AppState.
 
 ### 🛡️ Proxy Service (`src/service/proxy/mod.rs`)

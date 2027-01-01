@@ -28,9 +28,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let elapsed = started.elapsed();
     let count = pack.get_entry_count()?;
     let result = pack.try_blocking_result(&args[1])?;
-    let file_bytes = fs::metadata(pack_dir.join("pack.db"))?.len();
+    let file_bytes = fs::metadata(pack_dir.join(ace_site_packs::PACK_FILE_NAME))?.len();
     println!(
-        "RESTORE_RESULT duration_ms={} count={} db_bytes={} sample_host={:?} block_result={:?}",
+        "RESTORE_RESULT duration_ms={} count={} pack_bytes={} sample_host={:?} block_result={:?}",
         elapsed.as_millis(),
         count,
         file_bytes,

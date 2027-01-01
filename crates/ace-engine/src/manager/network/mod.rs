@@ -152,13 +152,13 @@ impl NetworkManager {
             policy_snapshot: Arc::new(crate::manager::PolicySnapshotCell::new(initial_snapshot)),
         };
 
-        // Keep pack metadata registered, but release SQLite pools for packs
-        // that cannot participate in any currently configured block.
-        manager.release_unused_site_pack_pools();
+        // Keep pack metadata registered, but release handles and prefilters
+        // for packs that cannot participate in any currently configured block.
+        manager.release_unused_site_pack_handles();
         Ok(manager)
     }
 
-    fn release_unused_site_pack_pools(&self) {
+    fn release_unused_site_pack_handles(&self) {
         let referenced: HashSet<_> = self
             .network_blocks
             .values()
@@ -166,8 +166,8 @@ impl NetworkManager {
             .collect();
         for (id, pack) in &self.site_packs {
             if !referenced.contains(id) {
-                if let Err(error) = pack.read().release_idle_db() {
-                    warn!(site_pack_id = %id, %error, "Could not release idle site-pack database");
+                if let Err(error) = pack.read().release_idle_pack() {
+                    warn!(site_pack_id = %id, %error, "Could not release idle site-pack handle");
                 }
             }
         }

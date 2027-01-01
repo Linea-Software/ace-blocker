@@ -249,6 +249,11 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keys_fail_gracefully_without_panicking() {
+        assert!(BinaryFuse8::try_from_unique_keys(&[42, 42]).is_none());
+    }
+
+    #[test]
     fn zero_false_negatives_across_sizes() {
         for &size in &[1usize, 2, 10, 128, 1_000, 32_768, 100_000] {
             let mut state = 0x1234_5678_9abc_def0_u64 ^ (size as u64);

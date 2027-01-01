@@ -2,7 +2,7 @@ use ace_engine::core::importer::{
     Importer, SitePackCreationStatus, SitePackFormat, SitePackId, SitePackSource, SitePackSourceId,
     SitePackSourceType,
 };
-use ace_engine::core::network_block::site_pack::site_pack_db::SitePackDB;
+use ace_site_packs::PACK_FILE_NAME;
 use ace_engine::settings::Settings;
 use eyre::{Context, Result};
 use futures::StreamExt;
@@ -266,9 +266,7 @@ async fn main() -> Result<()> {
         }
         std::fs::create_dir_all(&output_dir).wrap_err("failed to create output directory")?;
 
-        let db_path = output_dir.join("pack.db");
-        let db = SitePackDB::from(&db_path)
-            .wrap_err_with(|| format!("failed to create site pack database at {:?}", db_path))?;
+        let pack_path = output_dir.join(PACK_FILE_NAME);
 
         let sources: Vec<_> = site_pack
             .sources
@@ -284,7 +282,14 @@ async fn main() -> Result<()> {
 
         info!("Generating site pack: {}", site_pack.id);
 
-        let mut stream = Importer::import_sources(&db, sources, std::env::temp_dir(), site_pack_id);
+        let mut stream = Importer::import_sources_with_metadata(
+            pack_path.clone(),
+            sources,
+            std::env::temp_dir(),
+            site_pack_id,
+            Some(site_pack.name.to_string()),
+            None,
+        );
 
         while let Some(status) = stream.next().await {
             match status {
@@ -302,10 +307,10 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        info!("Database generated at {:?}", db_path);
+        info!("ACEP pack generated at {:?}", pack_path);
 
-        // Package the SQLite database file into a zip archive compressed with
-        // zstd. The archive contains a single "pack.db" entry.
+        // Package the ACEP pack file into a ZIP archive compressed with
+        // DEFLATE. The archive contains a single "pack.acep" entry.
         let mut archive_file = site_packs_dir.clone();
         archive_file.push(if site_pack.requires_pro {
             "premium"
@@ -317,13 +322,13 @@ async fn main() -> Result<()> {
         let archive_handle =
             std::fs::File::create(&archive_file).wrap_err("failed to create zip archive")?;
         let mut archive = zip::ZipWriter::new(archive_handle);
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Zstd);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         archive
-            .start_file("pack.db", options)
+            .start_file(PACK_FILE_NAME, options)
             .wrap_err("failed to start zip entry")?;
 
-        let mut db_file = std::fs::File::open(&db_path).wrap_err("failed to open database")?;
-        std::io::copy(&mut db_file, &mut archive).wrap_err("failed to write zip entry")?;
+        let mut pack_file = std::fs::File::open(&pack_path).wrap_err("failed to open pack")?;
+        std::io::copy(&mut pack_file, &mut archive).wrap_err("failed to write zip entry")?;
         archive
             .finish()
             .wrap_err("failed to finalize zip archive")?;

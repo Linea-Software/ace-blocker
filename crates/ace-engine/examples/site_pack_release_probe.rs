@@ -1,10 +1,8 @@
-use ace_engine::core::network_block::site_pack::{
-    importer::{
-        Importer, SitePackCreationStatus, SitePackFormat, SitePackId, SitePackSource,
-        SitePackSourceId, SitePackSourceType,
-    },
-    site_pack_db::SitePackDB,
+use ace_engine::core::network_block::site_pack::importer::{
+    Importer, SitePackCreationStatus, SitePackFormat, SitePackId, SitePackSource,
+    SitePackSourceId, SitePackSourceType,
 };
+use ace_site_packs::{AcepPack, PACK_FILE_NAME};
 use futures::StreamExt;
 use std::{env, fs, time::Instant};
 use uuid::Uuid;
@@ -16,21 +14,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .without_time()
         .init();
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 3 {
-        return Err("usage: site_pack_release_probe <file-or-url> <normal|staging> <label>".into());
+    if args.len() != 2 {
+        return Err("usage: site_pack_release_probe <file-or-url> <label>".into());
     }
     let root = env::temp_dir().join(format!(
         "ace-release-benchmark-{}-{}",
-        args[2],
+        args[1],
         Uuid::new_v4()
     ));
     fs::create_dir_all(&root)?;
-    let db_path = root.join("pack.db");
-    let db = if args[1] == "staging" {
-        SitePackDB::from_staging(&db_path)?
-    } else {
-        SitePackDB::from(&db_path)?
-    };
+    let pack_path = root.join(PACK_FILE_NAME);
     let id = SitePackId::try_new("bench-pack")?;
     let source = SitePackSource {
         id: SitePackSourceId::from(Uuid::new_v4()),
@@ -47,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut completed = false;
     let mut events = 0u64;
     let mut last_pct = 0.0f64;
-    let mut stream = Importer::import_sources(&db, vec![source], root.clone(), id);
+    let mut stream = Importer::import_sources(pack_path.clone(), vec![source], root.clone(), id);
     while let Some(status) = stream.next().await {
         events += 1;
         match status {
@@ -71,26 +64,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("missing Completed event".into());
     }
     let elapsed_ms = started.elapsed().as_millis();
-    let count = db.count_entries()?;
-    let metadata_count = db.get_entry_count()?;
-    if count as i32 != metadata_count {
-        return Err("metadata count mismatch".into());
-    }
-    if args[1] == "staging" {
-        db.finish_staging(&db_path)?;
-    }
-    let db_size = fs::metadata(&db_path)?.len();
+    let verified = AcepPack::verify(&pack_path)?;
+    let pack_size = fs::metadata(&pack_path)?.len();
     println!(
-        "BENCH_RESULT label={} mode={} elapsed_ms={} count={} metadata_count={} db_bytes={} events={} dir={}",
-        args[2],
+        "BENCH_RESULT label={} elapsed_ms={} count={} layout={:?} pack_bytes={} events={} dir={}",
         args[1],
         elapsed_ms,
-        count,
-        metadata_count,
-        db_size,
+        verified.header.entry_count,
+        verified.header.layout,
+        pack_size,
         events,
         root.display()
     );
-    drop(db);
     Ok(())
 }

@@ -135,7 +135,7 @@ impl PolicySnapshot {
     }
 
     /// Attempts to answer [`Self::evaluate_request_head`] strictly from memory.
-    /// Returns `None` if any active block requires a cold site-pack SQLite lookup.
+    /// Returns `None` if any active block requires a cold site-pack disk lookup.
     pub(crate) fn evaluate_request_head_if_cached(
         &self,
         uri: &http::uri::Uri,
@@ -176,7 +176,7 @@ impl PolicySnapshot {
     }
 
     /// Attempts to answer [`Self::connect_host_policy`] strictly from memory.
-    /// Returns `None` if any active block requires a cold site-pack SQLite lookup.
+    /// Returns `None` if any active block requires a cold site-pack disk lookup.
     pub(crate) fn connect_host_policy_if_cached(&self, host: &str) -> Option<(BlockingResult, bool)> {
         let interval = crate::trusted_time::current_interval();
         #[cfg(test)]

@@ -2,17 +2,10 @@
 name = "ace-site-packs"
 version = "0.1.0"
 edition = "2024"
-description = "Per-pack SQLite database storage, migrations, and XXH3-64 lookup engine for ACE site packs"
-
-[features]
-default = ["bundled-sqlite"]
-bundled-sqlite = ["ace-db/bundled-sqlite"]
+description = "Per-pack ACEP v1 binary storage, BinaryFuse8 prefilter, and XXH3-64 lookup engine for ACE site packs"
 
 [dependencies]
 ace-core = { path = "../ace-core" }
-ace-db = { path = "../ace-db", default-features = false }
-diesel = { workspace = true }
-diesel_migrations = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

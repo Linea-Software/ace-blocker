@@ -7,9 +7,5 @@ file = "src/schema_main_db.rs"
 custom_type_derives = ["diesel::query_builder::QueryId", "Clone"]
 sqlite_integer_primary_key_is_bigint = true
 
-# Site pack content databases use their own config file (diesel_site_packs.toml)
-# and their own generated schema (src/schema_site_packs.rs).
-
-
 [migrations_directory]
 dir = "migrations"

@@ -65,7 +65,10 @@ impl NetworkManager {
                     .get_remote_id()
                     .is_some_and(|remote| wanted.contains(remote.as_ref() as &str))
                 && pack.is_synced()
-                && pack.get_db_path().join("pack.db").is_file()
+                && pack
+                    .get_pack_dir()
+                    .join(ace_site_packs::PACK_FILE_NAME)
+                    .is_file()
             {
                 ready.push(id.clone());
             }
@@ -111,7 +114,7 @@ impl NetworkManager {
             })?
             .clone();
 
-        // Reject invalid targets before a potentially expensive lazy SQLite open.
+        // Reject invalid targets before opening an idle site pack.
         self.get_network_block_from(network_block_id).ok_or(
             NetworkManagerOpErr::NetworkBlockNotFound {
                 id: network_block_id.clone(),
@@ -124,7 +127,7 @@ impl NetworkManager {
                     id: site_pack_id.clone(),
                 });
             }
-            pack.ensure_db_open()
+            pack.ensure_pack_open()
                 .map_err(|error| NetworkManagerOpErr::DatabaseError {
                     message: format!(
                         "failed to open site pack {site_pack_id} for enforcement: {error}"
@@ -189,7 +192,7 @@ impl NetworkManager {
                 ),
             })?
             .remove_site_pack(site_pack_id);
-        self.release_unused_site_pack_pools();
+        self.release_unused_site_pack_handles();
         self.publish_snapshot();
 
         Ok(())

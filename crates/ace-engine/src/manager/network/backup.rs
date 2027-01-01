@@ -134,7 +134,7 @@ impl NetworkManager {
             let script_tree = Self::try_load_resistance_mode(&db)?;
             self.site_packs = site_packs;
             self.network_blocks = network_blocks;
-            self.release_unused_site_pack_pools();
+            self.release_unused_site_pack_handles();
             self.resistance_mode.script_tree = script_tree;
             self.refresh_script_tree_snapshot();
             self.publish_snapshot();
@@ -531,7 +531,7 @@ mod tests {
             .add_local_site_pack("Custom List", None, None)
             .await
             .unwrap();
-        pack.write().reload_db().unwrap();
+        pack.write().reload_pack().unwrap();
         let pack_id = pack.read().get_id().clone();
 
         let block_id = manager

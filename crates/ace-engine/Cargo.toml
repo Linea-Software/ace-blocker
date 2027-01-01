@@ -8,7 +8,6 @@ default-run = "ace-engine"
 default = ["bundled-sqlite"]
 bundled-sqlite = [
   "ace-db/bundled-sqlite",
-  "ace-site-packs/bundled-sqlite",
   "ace-site-pack-importer/bundled-sqlite",
   "ace-proxy-runtime/bundled-sqlite",
 ]
@@ -54,7 +53,7 @@ required-features = ["dev-tools"]
 [dependencies]
 ace-core = { path = "../ace-core" }
 ace-db = { path = "../ace-db", default-features = false }
-ace-site-packs = { path = "../ace-site-packs", default-features = false }
+ace-site-packs = { path = "../ace-site-packs" }
 ace-site-pack-importer = { path = "../ace-site-pack-importer", default-features = false }
 ace-proxy-runtime = { path = "../ace-proxy-runtime", default-features = false }
 ace-engine-protocol = { path = "../ace-engine-protocol" }

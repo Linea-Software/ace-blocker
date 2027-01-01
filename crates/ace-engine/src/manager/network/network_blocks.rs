@@ -168,7 +168,7 @@ impl NetworkManager {
             })?;
 
         self.network_blocks.remove(network_block_id);
-        self.release_unused_site_pack_pools();
+        self.release_unused_site_pack_handles();
         self.publish_snapshot();
         Ok(())
     }

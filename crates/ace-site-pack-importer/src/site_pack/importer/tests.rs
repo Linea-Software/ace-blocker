@@ -1,17 +1,17 @@
     use super::*;
-    use ace_core::UriHash;
+    use ace_site_packs::{AcepPack, PACK_FILE_NAME, hash_host};
     use crate::site_pack::importer::{
         SitePackFormat, SitePackId, SitePackSource, SitePackSourceId, SitePackSourceType,
     };
-    use crate::site_pack::site_pack_db::hash_host;
     use crate::test_http::{TestHttpServer, ok_response, status_response};
     use http::StatusCode;
     use std::path::Path;
     use tempfile::tempdir;
     use uuid::Uuid;
 
-    fn test_db(db_path: &Path) -> SitePackDB {
-        SitePackDB::from(db_path).expect("failed to create test site pack db")
+    fn open_pack(pack_path: &Path) -> AcepPack {
+        AcepPack::verify(pack_path).expect("imported .acep must pass full verification");
+        AcepPack::open(pack_path, true).expect("failed to open imported .acep")
     }
 
     fn file_source(path: &str, format: SitePackFormat) -> SitePackSource {
@@ -35,12 +35,12 @@
     }
 
     async fn run_import(
-        db: &SitePackDB,
+        pack_path: &Path,
         sources: Vec<SitePackSource>,
     ) -> Vec<SitePackCreationStatus> {
         let temp = tempdir().unwrap();
         Importer::import_sources(
-            db,
+            pack_path.to_path_buf(),
             sources,
             temp.path().to_path_buf(),
             SitePackId::try_new("test-pack").unwrap(),
@@ -59,22 +59,22 @@
     #[tokio::test]
     async fn inline_sources_import_and_deduplicate_on_reimport() {
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let sources = vec![
             text_source("# comment\r\nexample.com\r\nexample.com\ninvalid..com\n"),
             text_source("0.0.0.0 example.com ads.example.com\n"),
             text_source("||tracker.example.com^\n"),
         ];
         for _ in 0..2 {
-            let statuses = run_import(&db, sources.clone()).await;
+            let statuses = run_import(&pack_path, sources.clone()).await;
             assert!(matches!(
                 statuses.last(),
                 Some(SitePackCreationStatus::Completed { .. })
             ));
-            assert_eq!(db.count_entries().unwrap(), 3);
-            assert_eq!(db.get_entry_count().unwrap(), 3);
+            let pack = open_pack(&pack_path);
+            assert_eq!(pack.entry_count(), 3);
             for domain in ["example.com", "ads.example.com", "tracker.example.com"] {
-                assert!(db.blocking_result(&hash_host(domain)).unwrap().is_blocked());
+                assert!(pack.blocking_result(&hash_host(domain)).unwrap().is_blocked());
             }
         }
     }
@@ -82,8 +82,8 @@
     #[tokio::test]
     async fn invalid_inline_sources_fail_before_clearing_existing_entries() {
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
-        let statuses = run_import(&db, vec![text_source("example.com")]).await;
+        let pack_path = temp.path().join(PACK_FILE_NAME);
+        let statuses = run_import(&pack_path, vec![text_source("example.com")]).await;
         assert!(matches!(
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
@@ -95,12 +95,12 @@
             "https://example.com",
             "@@||example.com^",
         ] {
-            let statuses = run_import(&db, vec![text_source(invalid)]).await;
+            let statuses = run_import(&pack_path, vec![text_source(invalid)]).await;
             assert!(matches!(
                 statuses.last(),
                 Some(SitePackCreationStatus::Failed { .. })
             ));
-            assert_eq!(db.count_entries().unwrap(), 1);
+            assert_eq!(open_pack(&pack_path).entry_count(), 1);
         }
         let oversized = " ".repeat(MAX_INLINE_SOURCE_BYTES + 1);
         assert!(Importer::validate_inline_source(&oversized, SitePackFormat::Auto).is_err());
@@ -190,13 +190,13 @@
             source_type: row.source_type.parse().unwrap(),
             format: row.format.parse().unwrap(),
         };
-        let pack_db = test_db(&temp.path().join("pack.db"));
-        let statuses = run_import(&pack_db, vec![reconstructed]).await;
+        let pack_path = temp.path().join(PACK_FILE_NAME);
+        let statuses = run_import(&pack_path, vec![reconstructed]).await;
         assert!(matches!(
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(pack_db.count_entries().unwrap(), 2);
+        assert_eq!(open_pack(&pack_path).entry_count(), 2);
     }
 
     #[tokio::test]
@@ -205,9 +205,9 @@
         let list_path = temp.path().join("list.txt");
         std::fs::write(&list_path, "# comment\nexample.com\nads.example.com\n").unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -219,20 +219,21 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 2);
-        assert_eq!(db.get_entry_count().unwrap(), 2);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 2);
         assert!(
-            db.blocking_result(&hash_host("example.com"))
+            pack.blocking_result(&hash_host("example.com"))
                 .unwrap()
                 .is_blocked()
         );
         assert!(
-            db.blocking_result(&hash_host("ads.example.com"))
+            pack.blocking_result(&hash_host("ads.example.com"))
                 .unwrap()
                 .is_blocked()
         );
         assert!(
-            !db.blocking_result(&hash_host("not-in-list.com"))
+            !pack
+                .blocking_result(&hash_host("not-in-list.com"))
                 .unwrap()
                 .is_blocked()
         );
@@ -248,9 +249,9 @@
         )
         .unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::Auto,
@@ -262,9 +263,10 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 2);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 2);
         assert!(
-            db.blocking_result(&hash_host("www.example.com"))
+            pack.blocking_result(&hash_host("www.example.com"))
                 .unwrap()
                 .is_blocked()
         );
@@ -280,9 +282,9 @@
         )
         .unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::Auto,
@@ -294,21 +296,23 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 2);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 2);
         assert!(
-            db.blocking_result(&hash_host("example.com"))
+            pack.blocking_result(&hash_host("example.com"))
                 .unwrap()
                 .is_blocked()
         );
         assert!(
-            !db.blocking_result(&hash_host("allowed.com"))
+            !pack
+                .blocking_result(&hash_host("allowed.com"))
                 .unwrap()
                 .is_blocked()
         );
     }
 
     #[tokio::test]
-    async fn inserts_in_batches_of_5000() {
+    async fn imports_medium_file_across_batches() {
         let temp = tempdir().unwrap();
         let list_path = temp.path().join("list.txt");
         let mut content = String::new();
@@ -317,9 +321,9 @@
         }
         std::fs::write(&list_path, content).unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -331,55 +335,13 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 12_000);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 12_000);
         assert!(
-            db.blocking_result(&hash_host("domain11999.com"))
+            pack.blocking_result(&hash_host("domain11999.com"))
                 .unwrap()
                 .is_blocked()
         );
-    }
-
-    #[test]
-    fn flush_entry_batch_sorts_and_deduplicates_signed_hashes() {
-        let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
-        let mut batch = vec![
-            EntryModel {
-                host_hash: u64::MAX as i64,
-            },
-            EntryModel { host_hash: 1 },
-            EntryModel {
-                host_hash: u64::MAX as i64,
-            },
-            EntryModel { host_hash: 0 },
-            EntryModel { host_hash: 1 },
-        ];
-        let cancel = AtomicBool::new(false);
-
-        assert_eq!(flush_entry_batch(&db, &mut batch, &cancel).unwrap(), Some(3));
-        assert!(batch.is_empty());
-        assert_eq!(db.count_entries().unwrap(), 3);
-        for hash in [0, 1, u64::MAX] {
-            assert!(
-                db.blocking_result(&UriHash::new(hash))
-                    .unwrap()
-                    .is_blocked()
-            );
-        }
-    }
-
-    #[test]
-    fn flush_entry_batch_honors_cooperative_cancellation() {
-        let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
-        let mut batch: Vec<EntryModel> = (0..1_000)
-            .map(|value| EntryModel { host_hash: value })
-            .collect();
-        let cancel = AtomicBool::new(true);
-
-        assert_eq!(flush_entry_batch(&db, &mut batch, &cancel).unwrap(), None);
-        assert!(batch.is_empty());
-        assert_eq!(db.count_entries().unwrap(), 0);
     }
 
     #[tokio::test]
@@ -394,9 +356,9 @@
             content.push_str(&format!("domain{index}.com\n"));
         }
         std::fs::write(&list_path, content).unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -407,9 +369,11 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 115_000);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 115_000);
+        assert!(pack.has_prefilter());
         assert!(
-            db.blocking_result(&hash_host("domain114999.com"))
+            pack.blocking_result(&hash_host("domain114999.com"))
                 .unwrap()
                 .is_blocked()
         );
@@ -421,9 +385,9 @@
         let list_path = temp.path().join("list.txt");
         std::fs::write(&list_path, "example.com\nexample.com\nexample.com\n").unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -435,7 +399,7 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 1);
+        assert_eq!(open_pack(&pack_path).entry_count(), 1);
     }
 
     #[tokio::test]
@@ -461,9 +425,9 @@
         let mut input = vec![b'x'; MAX_IMPORT_LINE_BYTES * 8];
         input.extend_from_slice(b"\nexample.com\n");
         std::fs::write(&list_path, input).unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -474,13 +438,11 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 1);
+        assert_eq!(open_pack(&pack_path).entry_count(), 1);
     }
 
     #[tokio::test]
     async fn malformed_lines_are_skipped() {
-        // Real-world lists contain bare IPs, underscore domains and odd
-        // lines: valid entries must be imported and the rest skipped.
         let temp = tempdir().unwrap();
         let list_path = temp.path().join("list.txt");
         std::fs::write(
@@ -489,9 +451,9 @@
         )
         .unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -503,27 +465,26 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        // example.com, 1.0.0.4 (accepted as an entry) and the underscore
-        // domain are imported; "bad..com" and the hosts-format line are
-        // skipped.
-        assert_eq!(db.count_entries().unwrap(), 3);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 3);
         assert!(
-            db.blocking_result(&hash_host("example.com"))
+            pack.blocking_result(&hash_host("example.com"))
                 .unwrap()
                 .is_blocked()
         );
         assert!(
-            db.blocking_result(&hash_host("1.0.0.4"))
+            pack.blocking_result(&hash_host("1.0.0.4"))
                 .unwrap()
                 .is_blocked()
         );
         assert!(
-            db.blocking_result(&hash_host("_domainkey.youtube.com"))
+            pack.blocking_result(&hash_host("_domainkey.youtube.com"))
                 .unwrap()
                 .is_blocked()
         );
         assert!(
-            !db.blocking_result(&hash_host("hosts-line.com"))
+            !pack
+                .blocking_result(&hash_host("hosts-line.com"))
                 .unwrap()
                 .is_blocked()
         );
@@ -532,9 +493,9 @@
     #[tokio::test]
     async fn missing_file_fails_the_import() {
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 temp.path().join("does-not-exist.txt").to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -549,6 +510,7 @@
                 ..
             }
         )));
+        assert!(!pack_path.exists());
     }
 
     #[tokio::test]
@@ -561,9 +523,9 @@
         }
         std::fs::write(&list_path, content).unwrap();
 
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![file_source(
                 list_path.to_str().unwrap(),
                 SitePackFormat::WildCardDomains,
@@ -595,9 +557,9 @@
         let url = server.url("/list.txt");
 
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![url_source(url, SitePackFormat::WildCardDomains)],
         )
         .await;
@@ -613,13 +575,15 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 2);
+        let pack = open_pack(&pack_path);
+        assert_eq!(pack.entry_count(), 2);
         assert!(
-            db.blocking_result(&hash_host("example.com"))
+            pack.blocking_result(&hash_host("example.com"))
                 .unwrap()
                 .is_blocked()
         );
     }
+
     #[tokio::test]
     async fn downloads_multiple_sources_concurrently_before_importing() {
         let rendezvous = std::sync::Arc::new(tokio::sync::Barrier::new(2));
@@ -638,11 +602,11 @@
         let first_url = server.url("/first");
         let second_url = server.url("/second");
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let statuses = tokio::time::timeout(
             Duration::from_secs(4),
             run_import(
-                &db,
+                &pack_path,
                 vec![
                     url_source(first_url, SitePackFormat::WildCardDomains),
                     url_source(second_url, SitePackFormat::WildCardDomains),
@@ -655,7 +619,7 @@
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 2);
+        assert_eq!(open_pack(&pack_path).entry_count(), 2);
         let mut previous = 0.0;
         for status in statuses {
             if let SitePackCreationStatus::InProgress { progress, .. } = status {
@@ -686,18 +650,18 @@
         .await;
         let url = server.url("/list");
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
         let sources = (0..5)
             .map(|_| url_source(url.clone(), SitePackFormat::WildCardDomains))
             .collect();
-        let statuses = tokio::time::timeout(Duration::from_secs(5), run_import(&db, sources))
+        let statuses = tokio::time::timeout(Duration::from_secs(5), run_import(&pack_path, sources))
             .await
             .unwrap();
         assert!(matches!(
             statuses.last(),
             Some(SitePackCreationStatus::Completed { .. })
         ));
-        assert_eq!(db.count_entries().unwrap(), 1);
+        assert_eq!(open_pack(&pack_path).entry_count(), 1);
         assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_DOWNLOADS);
         let mut previous = 0.0;
         for status in statuses {
@@ -716,10 +680,10 @@
         .await;
         let url = server.url("/error");
         let temp = tempdir().unwrap();
-        let db = test_db(&temp.path().join("pack.db"));
+        let pack_path = temp.path().join(PACK_FILE_NAME);
 
         let statuses = run_import(
-            &db,
+            &pack_path,
             vec![url_source(url, SitePackFormat::WildCardDomains)],
         )
         .await;
@@ -730,5 +694,5 @@
                 ..
             }
         )));
-        assert_eq!(db.count_entries().unwrap(), 0);
+        assert!(!pack_path.exists());
     }

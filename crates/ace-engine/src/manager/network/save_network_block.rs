@@ -127,7 +127,7 @@ impl NetworkManager {
                 if (!pack.is_remote() || pack.requires_pro()) && !is_pro_entitled {
                     return Err(NetworkManagerOpErr::ProPlanRequired);
                 }
-                pack.ensure_db_open()
+                pack.ensure_pack_open()
                     .map_err(|error| NetworkManagerOpErr::DatabaseError {
                         message: format!(
                             "failed to open site pack {pack_id} for enforcement: {error}"
@@ -267,7 +267,7 @@ impl NetworkManager {
             is_new,
         )?;
         self.network_blocks.insert(id.clone(), prepared_block);
-        self.release_unused_site_pack_pools();
+        self.release_unused_site_pack_handles();
         self.publish_snapshot();
         Ok(id)
     }
@@ -320,12 +320,12 @@ mod tests {
 
     #[test]
     fn unauthorized_and_missing_target_links_never_open_idle_pack() {
-        use crate::core::network_block::site_pack::site_pack_db::SitePackDB;
+        use ace_site_packs::{PACK_FILE_NAME, write_acep_from_hashes};
 
         let (mut manager, _temp) = context();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pack.db");
-        drop(SitePackDB::from(&path).unwrap());
+        let path = dir.path().join(PACK_FILE_NAME);
+        write_acep_from_hashes(&path, &[], None, 1_788_307_200).unwrap();
         let id = SitePackId::try_new("custom-pro").unwrap();
         let pack = SitePack::from(
             id.clone(),
@@ -340,7 +340,7 @@ mod tests {
             None,
         )
         .unwrap();
-        pack.release_idle_db().unwrap();
+        pack.release_idle_pack().unwrap();
         std::fs::remove_file(&path).unwrap();
         manager
             .site_packs

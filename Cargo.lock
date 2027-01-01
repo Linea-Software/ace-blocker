@@ -216,7 +216,6 @@ dependencies = [
  "async-stream",
  "bytes",
  "chrono",
- "diesel",
  "futures",
  "hex",
  "http",
@@ -241,10 +240,11 @@ name = "ace-site-packs"
 version = "0.1.0"
 dependencies = [
  "ace-core",
- "ace-db",
- "diesel",
- "diesel_migrations",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

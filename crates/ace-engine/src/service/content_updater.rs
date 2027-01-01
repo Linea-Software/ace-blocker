@@ -22,7 +22,9 @@ use crate::{
     core::{
         ApiKey, RemoteSitePackId, Sha256Digest, SitePackId, SitePackVersion,
         network_block::site_pack::{
-            extended_category_remote_id, site_pack_db::SitePackDB, stage_backup_archive,
+            extended_category_remote_id,
+            pack_storage::{AcepPack, PACK_FILE_NAME},
+            stage_backup_archive,
         },
         utils::file_download,
     },
@@ -65,7 +67,7 @@ pub struct StagedSitePack {
     pub new_version: SitePackVersion,
     /// Path of the downloaded ZIP archive (removed on drop).
     pub archive_path: PathBuf,
-    /// Directory containing the validated `pack.db` (removed on drop).
+    /// Directory containing the validated `pack.acep` (removed on drop).
     pub staging_dir: PathBuf,
 }
 
@@ -281,22 +283,27 @@ impl ContentUpdateService {
             }
         }
 
-        let staged_db = (|| -> Result<PathBuf, SitePackUpdateError> {
-            let path = stage_backup_archive(&archive_path, &staging_dir)
+        let archive_for_stage = archive_path.clone();
+        let staging_for_stage = staging_dir.clone();
+        let staged_pack = tokio::task::spawn_blocking(move || -> Result<PathBuf, SitePackUpdateError> {
+            let path = stage_backup_archive(&archive_for_stage, &staging_for_stage)
                 .map_err(|error| SitePackUpdateError::UpdateError(error.to_string()))?;
-            let db = SitePackDB::from(&path)
+            let summary = AcepPack::verify(&path)
                 .map_err(|error| SitePackUpdateError::UpdateError(error.to_string()))?;
-            let count = db
-                .count_entries()
-                .map_err(|error| SitePackUpdateError::UpdateError(error.to_string()))?;
-            if count == 0 {
+            if summary.header.entry_count == 0 {
                 return Err(SitePackUpdateError::UpdateError(
-                    "site list backup contains an empty database".to_string(),
+                    "site list backup contains an empty pack".to_string(),
                 ));
             }
             Ok(path)
-        })();
-        if let Err(error) = staged_db {
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Err(SitePackUpdateError::UpdateError(format!(
+                "site pack staging task failed: {error}"
+            )))
+        });
+        if let Err(error) = staged_pack {
             let _ = std::fs::remove_file(&archive_path);
             let _ = std::fs::remove_dir_all(&staging_dir);
             return Err(error);
@@ -475,7 +482,7 @@ impl ContentUpdateService {
                         continue;
                     }
                     let has_data = Settings::get_site_pack_path(&local_id)
-                        .join("pack.db")
+                        .join(PACK_FILE_NAME)
                         .is_file();
                     let needed = attached_pack_ids.contains(&local_model.id)
                         || required_extensions.contains(remote_id.as_ref() as &str);
@@ -916,8 +923,9 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0.as_ref(), connected_id);
 
-        // Once the database exists, a same-version pass should not re-download.
-        SitePackDB::from(&path.join("pack.db")).unwrap();
+        // Once the ACEP pack file exists, a same-version pass should not re-download.
+        ace_site_packs::write_acep_from_hashes(&path.join(PACK_FILE_NAME), &[], None, 1_788_307_200)
+            .unwrap();
         assert!(
             service
                 .get_site_packs_to_update(false)

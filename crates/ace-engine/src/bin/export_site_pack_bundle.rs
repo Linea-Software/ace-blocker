@@ -2,8 +2,8 @@
 //!
 //! Reads the canonical site-pack catalog (the id/name/tier/source registry,
 //! default `ace-app/src/lib/data/site-packs.json`), builds the selected packs
-//! into deterministic per-pack SQLite databases (`<out>/<id>/pack.db`), and
-//! emits a versioned `manifest.json` with canonical IDs, content versions,
+//! into deterministic per-pack ACEP v1 binary files (`<out>/<id>/pack.acep`),
+//! and emits a versioned `manifest.json` with canonical IDs, content versions,
 //! SHA-256 checksums, sizes and entry counts.
 //!
 //! The output directory is what the Windows installer packages under
@@ -14,8 +14,8 @@
 //!
 //! Determinism contract:
 //! - identical catalog, source overrides, `--build-date` and importer version
-//!   produce byte-identical artifacts (pack_meta `built_at` is pinned to the
-//!   build date instead of wall-clock time);
+//!   produce byte-identical artifacts (`built_at_unix` is pinned to the build
+//!   date instead of wall-clock time);
 //! - unknown or duplicate catalog IDs are rejected;
 //! - a selected pack whose content cannot be obtained (missing override file,
 //!   failed download) fails the export loudly.
@@ -39,15 +39,14 @@ use ace_engine::core::importer::{
     SitePackSourceType,
 };
 use ace_engine::core::{
-    BundleSchemaVersion, PackDbFormatVersion, RemoteSitePackId, Sha256Digest, SitePackVersion,
-    network_block::site_pack::site_pack_db::SitePackDB,
+    BundleSchemaVersion, PackFormatVersion, RemoteSitePackId, Sha256Digest, SitePackVersion,
 };
-use ace_engine::schema_site_packs::pack_meta;
 use ace_engine::service::bundled_site_packs::{
     BundledManifest as BundleManifest, BundledPackEntry as ManifestPackEntry,
     SUPPORTED_MANIFEST_SCHEMA_VERSION,
 };
-use diesel::prelude::*;
+use ace_site_packs::{ACEP_FORMAT_VERSION_STR, AcepPack, PACK_FILE_NAME};
+use chrono::NaiveDate;
 use eyre::{Context, Result, eyre};
 use futures::StreamExt;
 use serde::Deserialize;
@@ -59,9 +58,8 @@ use tracing::{Level, info};
 use tracing_subscriber::FmtSubscriber;
 use uuid::Uuid;
 
-/// Format version of the per-pack content database written by the importer
-/// (`migrations_site_packs/0001_create_site_pack`).
-pub const PACK_DB_FORMAT_VERSION: &str = "1.0";
+/// Format version of the per-pack ACEP binary written by the importer.
+pub const PACK_FORMAT_VERSION: &str = ACEP_FORMAT_VERSION_STR;
 
 const SOURCE_DATE_EPOCH_ENV: &str = "SOURCE_DATE_EPOCH";
 
@@ -240,7 +238,7 @@ fn print_help() {
          \n\
          OPTIONS:\n\
          \x20 --catalog <path>            Canonical pack catalog JSON (default apps/ace-app/src/lib/data/site-packs.json)\n\
-         \x20 --out-dir <path>            Output directory for <id>/pack.db + manifest.json (default ./bundled-packs)\n\
+         \x20 --out-dir <path>            Output directory for <id>/pack.acep + manifest.json (default ./bundled-packs)\n\
          \x20 --packs <id1,id2,...>        Restrict export to these catalog ids (default: all)\n\
          \x20 --build-date <YYYY-MM-DD>   Content date stamped into pack_meta and content_version (default: today or SOURCE_DATE_EPOCH)\n\
          \x20 --source-overrides <path>   JSON mapping catalog source URLs to local file paths\n\
@@ -306,24 +304,28 @@ fn load_catalog(path: &Path) -> Result<Vec<CatalogEntry>> {
 
 // ── Per-pack build ────────────────────────────────────────────────────
 
-/// Builds one pack into a fresh database at `db_path` (as `pack.db`),
-/// importing its sources (URLs unless overridden to local files), then pins
-/// `pack_meta.built_at`/`name` for determinism.
-async fn build_pack_db(
+/// Builds one pack into a fresh deterministic ACEP v1 file at `pack_path`
+/// (`pack.acep`), importing its sources (URLs unless overridden to local files)
+/// with `built_at_unix` pinned to `build_date`.
+async fn build_pack_file(
     entry: &CatalogEntry,
     sources: &[CatalogSource],
     overrides: &BTreeMap<String, String>,
-    db_path: &Path,
+    pack_path: &Path,
     build_date: &str,
     temp_dir: &Path,
 ) -> Result<u64> {
-    if db_path.exists() {
-        std::fs::remove_file(db_path)
-            .wrap_err_with(|| format!("failed to clean existing db at {}", db_path.display()))?;
+    if pack_path.exists() {
+        std::fs::remove_file(pack_path)
+            .wrap_err_with(|| format!("failed to clean existing pack at {}", pack_path.display()))?;
     }
 
-    let db = SitePackDB::from(db_path)
-        .wrap_err_with(|| format!("failed to create pack database at {}", db_path.display()))?;
+    let built_at_unix = NaiveDate::parse_from_str(build_date, "%Y-%m-%d")
+        .wrap_err_with(|| format!("invalid build date {build_date:?}"))?
+        .and_hms_opt(0, 0, 0)
+        .expect("00:00:00 is valid")
+        .and_utc()
+        .timestamp();
 
     let site_pack_id = SitePackId::try_new(entry.id.clone())
         .map_err(|error| eyre!("Invalid catalog site-pack ID: {error}"))?;
@@ -360,8 +362,14 @@ async fn build_pack_db(
         })
         .collect();
 
-    let mut stream =
-        Importer::import_sources(&db, import_sources, temp_dir.to_path_buf(), site_pack_id);
+    let mut stream = Importer::import_sources_with_metadata(
+        pack_path.to_path_buf(),
+        import_sources,
+        temp_dir.to_path_buf(),
+        site_pack_id,
+        Some(entry.name.clone()),
+        Some(built_at_unix),
+    );
 
     let mut failed: Option<String> = None;
     while let Some(status) = stream.next().await {
@@ -375,37 +383,9 @@ async fn build_pack_db(
         return Err(eyre!("import of pack {} failed: {error}", entry.id));
     }
 
-    // Pin deterministic metadata on the pack_meta row (the importer stamps
-    // wall-clock `built_at`; reproducibility requires a fixed value).
-    let built_at = format!("{build_date}T00:00:00Z");
-    {
-        let connection = &mut db
-            .get_db_connection()
-            .wrap_err("failed to open pack database connection")?;
-        diesel::update(pack_meta::table)
-            .set((
-                pack_meta::built_at.eq(&built_at),
-                pack_meta::name.eq(Some(entry.name.clone())),
-            ))
-            .execute(connection)
-            .wrap_err_with(|| format!("failed to pin pack_meta for {}", entry.id))?;
-
-        // Diesel's migration bookkeeping table stamps each applied migration
-        // with SQLite `CURRENT_TIMESTAMP` (wall clock, second precision),
-        // which would make the artifact bytes differ run to run. The version
-        // column is all Diesel ever reads, so pin `run_on` to the build date.
-        diesel::sql_query(
-            "UPDATE __diesel_schema_migrations SET run_on = ? WHERE run_on IS NOT NULL",
-        )
-        .bind::<diesel::sql_types::Text, _>(format!("{build_date} 00:00:00"))
-        .execute(connection)
-        .wrap_err("failed to pin migration timestamps for determinism")?;
-    }
-
-    let entry_count = db
-        .count_entries()
-        .wrap_err("failed to count pack entries")?;
-    Ok(entry_count as u64)
+    let verified = AcepPack::verify(pack_path)
+        .wrap_err_with(|| format!("failed to verify exported pack at {}", pack_path.display()))?;
+    Ok(verified.header.entry_count)
 }
 
 // ── Main ──────────────────────────────────────────────────────────────
@@ -514,13 +494,13 @@ async fn run() -> Result<RunSummary> {
         let pack_dir = out_dir.join(&entry.id);
         std::fs::create_dir_all(&pack_dir)
             .wrap_err_with(|| format!("failed to create pack dir {}", pack_dir.display()))?;
-        let db_path = pack_dir.join("pack.db");
+        let pack_path = pack_dir.join(PACK_FILE_NAME);
 
-        let entry_count = match build_pack_db(
+        let entry_count = match build_pack_file(
             entry,
             &entry.sources,
             &overrides,
-            &db_path,
+            &pack_path,
             &args.build_date,
             &temp_dir,
         )
@@ -535,8 +515,8 @@ async fn run() -> Result<RunSummary> {
             }
         };
 
-        let artifact_bytes = std::fs::read(&db_path)
-            .wrap_err_with(|| format!("failed to read built artifact {}", db_path.display()))?;
+        let artifact_bytes = std::fs::read(&pack_path)
+            .wrap_err_with(|| format!("failed to read built artifact {}", pack_path.display()))?;
         let raw_size = artifact_bytes.len() as u64;
         let deflated = deflate_size(&artifact_bytes) as u64;
         total_raw += raw_size;
@@ -547,7 +527,7 @@ async fn run() -> Result<RunSummary> {
         let content_version = SitePackVersion::try_new(args.build_date.replace('-', "."))
             .map_err(|error| eyre!("invalid bundle content version: {error}"))?;
         let digest = Sha256Digest::from_bytes(&artifact_bytes);
-        let file_rel = format!("{}/pack.db", entry.id);
+        let file_rel = format!("{}/{PACK_FILE_NAME}", entry.id);
         manifest_packs.push(ManifestPackEntry {
             id: remote_id,
             name: entry.name.clone(),
@@ -585,8 +565,8 @@ async fn run() -> Result<RunSummary> {
             .expect("supported manifest schema version is non-zero"),
         build_date: args.build_date.clone(),
         generated_at: Some(chrono::Utc::now().to_rfc3339()),
-        pack_db_format_version: PackDbFormatVersion::try_new(PACK_DB_FORMAT_VERSION.to_string())
-            .expect("pack DB format version is non-empty"),
+        pack_format_version: PackFormatVersion::try_new(PACK_FORMAT_VERSION.to_string())
+            .expect("pack format version is non-empty"),
         packs: manifest_packs,
     };
     let manifest_path = out_dir.join("manifest.json");

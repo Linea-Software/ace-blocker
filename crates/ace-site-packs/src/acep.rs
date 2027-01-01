@@ -66,6 +66,8 @@ pub enum AcepError {
     UnsupportedVersion(u16),
     #[error("unsupported ACEP layout id: {0}")]
     UnsupportedLayout(u8),
+    #[error("ACEP Flat64 layout exceeds maximum entry threshold ({0} >= {BUCKETED_THRESHOLD})")]
+    FlatLayoutExceedsThreshold(u64),
     #[error("unsupported ACEP header flags: {0:#x}")]
     UnsupportedFlags(u8),
     #[error("non-zero reserved header field: {0:#x}")]
@@ -113,9 +115,14 @@ impl AcepLayout {
     /// and the [`MAX_PACK_FILE_BYTES`] cap.
     fn expected_payload_len(self, entry_count: u64) -> Result<u64, AcepError> {
         let len = match self {
-            Self::Flat64 => entry_count
-                .checked_mul(8)
-                .ok_or(AcepError::FileTooLarge(u64::MAX))?,
+            Self::Flat64 => {
+                if entry_count >= BUCKETED_THRESHOLD {
+                    return Err(AcepError::FlatLayoutExceedsThreshold(entry_count));
+                }
+                entry_count
+                    .checked_mul(8)
+                    .ok_or(AcepError::FileTooLarge(u64::MAX))?
+            }
             Self::Bucketed16x48 => {
                 if entry_count > u64::from(u32::MAX) {
                     return Err(AcepError::FileTooLarge(u64::MAX));
@@ -389,8 +396,16 @@ impl AcepPack {
                 let mut raw = vec![0u8; count * 8];
                 file.read_exact(&mut raw)?;
                 let mut hashes = Vec::with_capacity(count);
+                let mut prev: Option<u64> = None;
                 for &chunk in raw.as_chunks::<8>().0 {
-                    hashes.push(u64::from_le_bytes(chunk));
+                    let value = u64::from_le_bytes(chunk);
+                    if let Some(previous) = prev
+                        && value <= previous
+                    {
+                        return Err(AcepError::UnsortedOrDuplicateHashes);
+                    }
+                    prev = Some(value);
+                    hashes.push(value);
                 }
                 AcepBackend::FlatInMemory(hashes.into_boxed_slice())
             }
@@ -673,6 +688,11 @@ pub fn write_acep_from_hashes(
     meta: Option<&AcepMeta>,
     built_at_unix: i64,
 ) -> Result<u64, AcepError> {
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
     let mut sorted = hashes.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
@@ -774,13 +794,23 @@ fn write_acep_from_sorted_slice(
             writer.write_all(&raw_offsets)?;
             hasher.update(&raw_offsets);
 
+            // Chunk 6-byte suffixes (4096 * 6 = 24 KiB) so SHA-256 and BufWriter
+            // process full blocks instead of 6-byte calls.
+            let mut chunk_buf = Vec::with_capacity(4096 * 6);
             for (idx, &hash) in sorted_unique.iter().enumerate() {
                 if idx & 0xFFFF == 0 && cancel.load(Ordering::Acquire) {
                     return Err(AcepError::Cancelled);
                 }
-                let bytes = hash.to_le_bytes();
-                writer.write_all(&bytes[..6])?;
-                hasher.update(&bytes[..6]);
+                chunk_buf.extend_from_slice(&hash.to_le_bytes()[..6]);
+                if chunk_buf.len() == 4096 * 6 {
+                    writer.write_all(&chunk_buf)?;
+                    hasher.update(&chunk_buf);
+                    chunk_buf.clear();
+                }
+            }
+            if !chunk_buf.is_empty() {
+                writer.write_all(&chunk_buf)?;
+                hasher.update(&chunk_buf);
             }
         }
     }
@@ -906,11 +936,15 @@ fn write_acep_from_runs(
     }
     drop(head_hashes);
 
+    let max_bucketed_entries =
+        (MAX_PACK_FILE_BYTES.saturating_sub(payload_offset + BUCKET_OFFSETS_BYTES as u64) / 6)
+            .min(u64::from(u32::MAX));
+
     while let Some(hash) = pop_next(&mut heap, &mut sources)? {
         if entry_count & 0xFFFF == 0 && cancel.load(Ordering::Acquire) {
             return Err(AcepError::Cancelled);
         }
-        if entry_count >= u64::from(u32::MAX) {
+        if entry_count >= max_bucketed_entries {
             return Err(AcepError::FileTooLarge(MAX_PACK_FILE_BYTES + 1));
         }
         counts[(hash >> 48) as usize] += 1;
@@ -1061,9 +1095,17 @@ fn read_all_bucketed_keys(
     for bucket in 0..BUCKET_COUNT {
         let count = (offsets[bucket + 1] - offsets[bucket]) as usize;
         let hi = (bucket as u64) << 48;
+        let mut prev_suffix: Option<u64> = None;
         for _ in 0..count {
             reader.read_exact(&mut suffix_buf)?;
-            keys.push(hi | decode_u48_le(suffix_buf));
+            let suffix = decode_u48_le(suffix_buf);
+            if let Some(previous) = prev_suffix
+                && suffix <= previous
+            {
+                return Err(AcepError::UnsortedOrDuplicateHashes);
+            }
+            prev_suffix = Some(suffix);
+            keys.push(hi | suffix);
         }
     }
     Ok(keys)
@@ -1170,6 +1212,13 @@ mod tests {
             std::fs::read(&p2).unwrap(),
             "same inputs must produce byte-identical .acep files"
         );
+        // Cross-language golden SHA-256 matching ace-hosts/scripts/build_site_packs.py.
+        let flat_digest: [u8; 32] = Sha256::digest(std::fs::read(&p1).unwrap()).into();
+        let flat_hex: String = flat_digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            flat_hex,
+            "9b91bf83bfc4b18312d5be7098211e3c92625ef7a743b36471c70d66b6238d55"
+        );
 
         let verified = AcepPack::verify(&p1).unwrap();
         assert_eq!(verified.header.layout, AcepLayout::Flat64);
@@ -1200,6 +1249,16 @@ mod tests {
 
         let count = write_acep_from_hashes(&path, &hashes, Some(&test_meta()), 1_788_307_200).unwrap();
         assert_eq!(count, 40_000);
+        // Cross-language golden SHA-256 matching ace-hosts/scripts/build_site_packs.py.
+        let bucketed_digest: [u8; 32] = Sha256::digest(std::fs::read(&path).unwrap()).into();
+        let bucketed_hex: String = bucketed_digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            bucketed_hex,
+            "86acd4843561a352599670b44667fe50db6793845fe9b4aa7dfa621269a9ad05"
+        );
 
         let verified = AcepPack::verify(&path).unwrap();
         assert_eq!(verified.header.layout, AcepLayout::Bucketed16x48);
@@ -1355,6 +1414,146 @@ mod tests {
             AcepLayout::Bucketed16x48
         );
         AcepPack::verify(&at_path).unwrap();
+    }
+
+    #[test]
+    fn verify_and_open_reject_all_malformed_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("malformed.acep");
+        let hashes: Vec<u64> = (0..10u64).map(|idx| hash_host_u64(&format!("h{idx}.test"))).collect();
+        write_acep_from_hashes(&path, &hashes, Some(&test_meta()), 100).unwrap();
+        let good = std::fs::read(&path).unwrap();
+
+        // Unsupported layout
+        let mut bad = good.clone();
+        bad[6] = 9;
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(AcepPack::verify(&path), Err(AcepError::UnsupportedLayout(9))));
+
+        // Non-zero reserved field
+        let mut bad = good.clone();
+        bad[28..32].copy_from_slice(&1u32.to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(AcepPack::verify(&path), Err(AcepError::NonZeroReserved(1))));
+
+        // Metadata too large
+        let mut bad = good.clone();
+        bad[24..28].copy_from_slice(&((MAX_META_LEN as u32) + 1).to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(AcepPack::verify(&path), Err(AcepError::MetadataTooLarge(_))));
+
+        // Flat64 above BUCKETED_THRESHOLD rejected before allocation
+        let mut bad = good.clone();
+        bad[8..16].copy_from_slice(&BUCKETED_THRESHOLD.to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(
+            AcepPack::open(&path, false),
+            Err(AcepError::FlatLayoutExceedsThreshold(BUCKETED_THRESHOLD))
+        ));
+
+        // Trailing garbage (actual > expected)
+        let mut bad = good.clone();
+        bad.push(0);
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(
+            AcepPack::verify(&path),
+            Err(AcepError::FileSizeMismatch { .. })
+        ));
+
+        // Non-zero padding after metadata (ensure metadata len not multiple of 8)
+        let odd_meta = AcepMeta {
+            id: "x".to_string(),
+            name: None,
+        };
+        write_acep_from_hashes(&path, &hashes, Some(&odd_meta), 100).unwrap();
+        let mut bad = std::fs::read(&path).unwrap();
+        let meta_len = u32::from_le_bytes(bad[24..28].try_into().unwrap()) as usize;
+        assert_ne!(meta_len % 8, 0);
+        bad[64 + meta_len] = 0xFF;
+        let recomputed: [u8; 32] = Sha256::digest(&bad[64..]).into();
+        bad[32..64].copy_from_slice(&recomputed);
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(AcepPack::verify(&path), Err(AcepError::NonZeroPadding)));
+
+        // Invalid UTF-8 / JSON metadata
+        let mut bad = std::fs::read(&path).unwrap();
+        bad[64 + meta_len] = 0;
+        bad[64] = b'{';
+        bad[65] = b'{';
+        let recomputed: [u8; 32] = Sha256::digest(&bad[64..]).into();
+        bad[32..64].copy_from_slice(&recomputed);
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(AcepPack::verify(&path), Err(AcepError::InvalidMetadata(_))));
+
+        // Unsorted Flat64 hashes with valid SHA-256 rejected by both verify and open
+        write_acep_from_hashes(&path, &[10, 20], None, 100).unwrap();
+        let mut bad = std::fs::read(&path).unwrap();
+        bad[64..72].copy_from_slice(&20u64.to_le_bytes());
+        bad[72..80].copy_from_slice(&10u64.to_le_bytes());
+        let recomputed: [u8; 32] = Sha256::digest(&bad[64..]).into();
+        bad[32..64].copy_from_slice(&recomputed);
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(
+            AcepPack::verify(&path),
+            Err(AcepError::UnsortedOrDuplicateHashes)
+        ));
+        assert!(matches!(
+            AcepPack::open(&path, false),
+            Err(AcepError::UnsortedOrDuplicateHashes)
+        ));
+    }
+
+    #[test]
+    fn bucketed_large_single_bucket_and_no_prefilter_and_bad_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skewed.acep");
+
+        // Force > 341 entries into bucket 0 (exceeding 2048-byte stack buffer)
+        // plus enough total entries to use Bucketed16x48.
+        let mut hashes: Vec<u64> = (1..=500u64).collect();
+        for idx in 0..BUCKETED_THRESHOLD {
+            hashes.push(hash_host_u64(&format!("skew-{idx}.test")));
+        }
+        write_acep_from_hashes(&path, &hashes, None, 42).unwrap();
+
+        // Open without prefilter and verify heap fallback path for bucket 0.
+        let pack_no_fuse = AcepPack::open(&path, false).unwrap();
+        assert!(!pack_no_fuse.has_prefilter());
+        assert_eq!(
+            pack_no_fuse.blocking_result(&UriHash::new(250)).unwrap(),
+            BlockingResult::Blocked
+        );
+        assert_eq!(
+            pack_no_fuse.blocking_result(&UriHash::new(501)).unwrap(),
+            BlockingResult::NotBlocked
+        );
+
+        // Corrupt offsets[0] != 0 with valid SHA-256 -> InvalidBucketOffsets.
+        let mut bad = std::fs::read(&path).unwrap();
+        bad[64..68].copy_from_slice(&1u32.to_le_bytes());
+        let recomputed: [u8; 32] = Sha256::digest(&bad[64..]).into();
+        bad[32..64].copy_from_slice(&recomputed);
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(
+            AcepPack::verify(&path),
+            Err(AcepError::InvalidBucketOffsets(_))
+        ));
+    }
+
+    #[test]
+    fn writer_respects_cancellation_in_spill_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancelled-spill.acep");
+        let cancel = AtomicBool::new(false);
+        let mut writer = AcepWriter::with_memory_budget(dir.path().join("runs"), 50);
+        for idx in 0..200u64 {
+            writer.push(hash_host_u64(&format!("spill-cancel-{idx}.test"))).unwrap();
+        }
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(
+            writer.finish(&path, None, 0, &cancel),
+            Err(AcepError::Cancelled)
+        ));
     }
 
     #[test]

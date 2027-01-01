@@ -234,7 +234,7 @@ foreach ($pack in $manifest.packs) {
     )
     [void] $sb.AppendLine(
         (
-            '          <File Id="{0}" Name="pack.db" Source="{1}" KeyPath="yes" />' -f $fileId,
+            '          <File Id="{0}" Name="pack.acep" Source="{1}" KeyPath="yes" />' -f $fileId,
             $source
         )
     )

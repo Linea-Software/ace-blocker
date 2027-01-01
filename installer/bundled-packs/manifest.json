@@ -2,7 +2,7 @@
   "schema_version": 1,
   "build_date": "2026-11-08",
   "generated_at": "2026-11-08T00:00:00Z",
-  "pack_db_format_version": "1.0",
+  "pack_format_version": "1",
   "packs": [
     {
       "id": "pack-adult-free",
@@ -10,11 +10,11 @@
       "description": "Blocks known adult content websites.",
       "requires_pro": false,
       "content_version": "2026.09.02",
-      "sha256": "3b08eaffa5629e43fe72a24c966b8cb8114d4c3710329be423f9a8dd6944eb43",
-      "size_bytes": 2834432,
+      "sha256": "af5d5c87a4695ddb35e225ae1ed9d268e65389644131b057a11a79a0071ff05d",
+      "size_bytes": 1354906,
       "entry_count": 182105,
       "built_at": "2026-09-02T00:00:00Z",
-      "file": "pack-adult-free/pack.db"
+      "file": "pack-adult-free/pack.acep"
     },
     {
       "id": "pack-gambling-free",
@@ -22,11 +22,11 @@
       "description": "Blocks popular gambling and betting sites.",
       "requires_pro": false,
       "content_version": "2026.11.08",
-      "sha256": "95de72ba4d36ef6a889f5af74ac72919e838876de106a35d116cf07e0493f064",
-      "size_bytes": 16384,
+      "sha256": "9ef016f36dde9e310a6830bcd64213b8fddc897ab0c114e4ab5e84ea2641a7b4",
+      "size_bytes": 240,
       "entry_count": 14,
       "built_at": "2026-11-08T00:00:00Z",
-      "file": "pack-gambling-free/pack.db"
+      "file": "pack-gambling-free/pack.acep"
     },
     {
       "id": "pack-gaming-free",
@@ -34,11 +34,11 @@
       "description": "Blocks online gaming sites and services.",
       "requires_pro": false,
       "content_version": "2026.09.02",
-      "sha256": "adcfa7fae10fe4c623cd836cdf64c997627a40c42af6e2234133c9aca0d9e69f",
-      "size_bytes": 958464,
+      "sha256": "22018a8254dcbf7b86dd0f085b560bdd0c9af446a5bf846483d28eaf1bf869eb",
+      "size_bytes": 627370,
       "entry_count": 60849,
       "built_at": "2026-09-02T00:00:00Z",
-      "file": "pack-gaming-free/pack.db"
+      "file": "pack-gaming-free/pack.acep"
     },
     {
       "id": "pack-social-free",
@@ -46,11 +46,11 @@
       "description": "Blocks social media sites.",
       "requires_pro": false,
       "content_version": "2026.09.02",
-      "sha256": "e4d77ef5d7d9bf5487ee54843491ef8e9d6484da7c0eef593c9d1c32aad7a3f8",
-      "size_bytes": 1314816,
+      "sha256": "796be8428a86dc107c65180da28118c04dc703ac691bef22d29556495b80e4a9",
+      "size_bytes": 761910,
       "entry_count": 83271,
       "built_at": "2026-09-02T00:00:00Z",
-      "file": "pack-social-free/pack.db"
+      "file": "pack-social-free/pack.acep"
     },
     {
       "id": "pack-streaming-free",
@@ -58,11 +58,11 @@
       "description": "Blocks popular video services.",
       "requires_pro": false,
       "content_version": "2026.11.08",
-      "sha256": "f18418d8530080b1ec916cf1fc4502acdb221cba2bebbc4e2a968940198cd969",
-      "size_bytes": 16384,
+      "sha256": "8241d13664a9fd7fd341bf1aa655ccc079805f62e3918f7610da28c247d320d2",
+      "size_bytes": 208,
       "entry_count": 9,
       "built_at": "2026-11-08T00:00:00Z",
-      "file": "pack-streaming-free/pack.db"
+      "file": "pack-streaming-free/pack.acep"
     }
   ]
 }

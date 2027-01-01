@@ -35,15 +35,16 @@
 //! - no legacy version formats are supported by this pre-release build.
 //!
 //! Packs installed from the bundle are marked with a small marker file
-//! (`.bundled`) next to `pack.db` so the API can report "bundled and ready"
+//! (`.bundled`) next to `pack.acep` so the API can report "bundled and ready"
 //! vs "downloaded and ready". Any later engine update that swaps the pack
 //! directory (downloaded refresh / user resync) replaces the whole directory
 //! and therefore clears the marker — the label always reflects disk state.
 
 use crate::{
     core::{
-        BundleSchemaVersion, PackDbFormatVersion, RemoteSitePackId, Sha256Digest, SitePackId,
-        SitePackVersion, network_block::site_pack::site_pack_db::SitePackDB,
+        BundleSchemaVersion, PackFormatVersion, RemoteSitePackId, Sha256Digest, SitePackId,
+        SitePackVersion,
+        network_block::site_pack::pack_storage::{ACEP_MAGIC, AcepPack, PACK_FILE_NAME},
     },
     db::EngineDB,
     settings::Settings,
@@ -59,7 +60,7 @@ use tracing::{info, warn};
 pub const BUNDLED_PACKS_DIR_NAME: &str = "bundled-packs";
 /// File name of the versioned bundle manifest.
 pub const BUNDLED_MANIFEST_FILE: &str = "manifest.json";
-/// Marker file written next to `pack.db` when the data was installed from the
+/// Marker file written next to `pack.acep` when the data was installed from the
 /// installer bundle (cleared automatically by any engine directory swap).
 pub const BUNDLED_MARKER_FILE: &str = ".bundled";
 /// Manifest schema version this engine understands.
@@ -73,7 +74,7 @@ pub struct BundledManifest {
     pub build_date: String,
     #[serde(default)]
     pub generated_at: Option<String>,
-    pub pack_db_format_version: PackDbFormatVersion,
+    pub pack_format_version: PackFormatVersion,
     pub packs: Vec<BundledPackEntry>,
 }
 
@@ -214,20 +215,16 @@ fn is_safe_relative_path(raw: &str) -> bool {
 
 // ── Validation helpers ────────────────────────────────────────────────
 
-/// True when a pack directory contains usable local rules: the `pack.db`
-/// exists, opens, and reports a positive entry count. Missing or corrupt
-/// files (including a dir without a database) are "not valid".
+/// True when a pack directory contains usable local rules: the `pack.acep`
+/// exists, parses cleanly, and reports a positive entry count. Missing or
+/// corrupt files are "not valid".
 fn pack_dir_has_usable_rules(pack_dir: &Path) -> bool {
-    let db_file = pack_dir.join("pack.db");
-    if !db_file.is_file() {
+    let pack_file = pack_dir.join(PACK_FILE_NAME);
+    if !pack_file.is_file() {
         return false;
     }
-    let db = match SitePackDB::from(&db_file) {
-        Ok(db) => db,
-        Err(_) => return false,
-    };
-    match db.count_entries() {
-        Ok(count) => count > 0,
+    match AcepPack::inspect(&pack_file) {
+        Ok(summary) => summary.header.entry_count > 0,
         Err(_) => false,
     }
 }
@@ -297,45 +294,27 @@ fn import_bundled_pack(
         return BundledPackAction::Rejected("sha256 checksum mismatch".to_string());
     }
 
-    // Avoid an open/retry loop on malformed non-SQLite payloads. The SHA-256
-    // and file-length checks above have already verified artifact integrity.
-    if !bytes.starts_with(b"SQLite format 3\0") {
-        warn!("bundled pack {} has no SQLite header", entry.id);
-        return BundledPackAction::Rejected("invalid SQLite database header".to_string());
+    // Reject malformed non-ACEP payloads immediately.
+    if !bytes.starts_with(&ACEP_MAGIC) {
+        warn!("bundled pack {} has no ACEP header", entry.id);
+        return BundledPackAction::Rejected("invalid ACEP pack header".to_string());
     }
 
-    // 2. The artifact must itself be a usable pack database (opens + non-zero
-    //    entries + entry count consistent with the manifest).
-    {
-        let staged_check = match std::fs::read(artifact_path) {
-            Ok(_) => artifact_path.to_path_buf(),
-            Err(error) => {
-                return BundledPackAction::Rejected(format!("artifact unreadable: {error}"));
-            }
-        };
-        let db_check = match SitePackDB::from(&staged_check) {
-            Ok(db) => db,
-            Err(error) => {
-                warn!(
-                    "bundled pack {} database failed to open: {}",
-                    entry.id, error
-                );
-                return BundledPackAction::Rejected("database does not open".to_string());
-            }
-        };
-        match db_check.count_entries() {
-            Ok(count) if count > 0 && count as u64 == entry.entry_count => {}
-            Ok(count) => {
-                warn!(
-                    "bundled pack {} entry count mismatch (manifest {}, db {})",
-                    entry.id, entry.entry_count, count
-                );
-                return BundledPackAction::Rejected("entry count mismatch".to_string());
-            }
-            Err(error) => {
-                warn!("bundled pack {} database unreadable: {error}", entry.id);
-                return BundledPackAction::Rejected("database unreadable".to_string());
-            }
+    // 2. The artifact must itself be a verified ACEP pack with a non-zero entry
+    //    count matching the manifest.
+    match AcepPack::verify(artifact_path) {
+        Ok(summary)
+            if summary.header.entry_count > 0 && summary.header.entry_count == entry.entry_count => {}
+        Ok(summary) => {
+            warn!(
+                "bundled pack {} entry count mismatch (manifest {}, pack {})",
+                entry.id, entry.entry_count, summary.header.entry_count
+            );
+            return BundledPackAction::Rejected("entry count mismatch".to_string());
+        }
+        Err(error) => {
+            warn!("bundled pack {} verification failed: {error}", entry.id);
+            return BundledPackAction::Rejected("pack verification failed".to_string());
         }
     }
 
@@ -411,12 +390,12 @@ fn import_bundled_pack(
     let staging_dir = sites_dir.join(format!(".bundled-staging-{unique}"));
     let old_dir = sites_dir.join(format!(".{}.bundled-old-{}", entry.id, unique));
 
-    // Stage: copy the verified artifact into the staging dir as pack.db.
+    // Stage: copy the verified artifact into the staging dir as pack.acep.
     if let Err(error) = std::fs::create_dir_all(&staging_dir) {
         warn!("failed to create staging dir: {error}");
         return BundledPackAction::Rejected(format!("staging failed: {error}"));
     }
-    if let Err(error) = std::fs::copy(artifact_path, staging_dir.join("pack.db")) {
+    if let Err(error) = std::fs::copy(artifact_path, staging_dir.join(PACK_FILE_NAME)) {
         let _ = std::fs::remove_dir_all(&staging_dir);
         warn!("failed to stage bundled pack {}: {error}", entry.id);
         return BundledPackAction::Rejected(format!("staging failed: {error}"));
@@ -428,7 +407,7 @@ fn import_bundled_pack(
         &staging_dir,
         &old_dir,
         || {
-            SitePackDB::from(&live_dir.join("pack.db"))
+            AcepPack::open(&live_dir.join(PACK_FILE_NAME), false)
                 .map(|_| ())
                 .map_err(|error| format!("activated bundled pack failed to open: {error}"))
         },
@@ -498,8 +477,9 @@ fn import_bundled_pack(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::network_block::site_pack::site_pack_db::{NewPackMetaModel, hash_host};
-    use crate::core::network_block::uri_hash::UriHash;
+    use crate::core::network_block::site_pack::pack_storage::{
+        AcepMeta, AcepPack, PACK_FILE_NAME, hash_host, hash_host_u64, write_acep_from_hashes,
+    };
     use crate::db::EngineDB;
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use uuid::Uuid;
@@ -564,19 +544,14 @@ mod tests {
 
     fn write_pack_db(dir: &Path, id: &str, hosts: &[&str]) -> Vec<u8> {
         std::fs::create_dir_all(dir).unwrap();
-        let db_path = dir.join("pack.db");
-        let db = SitePackDB::from(&db_path).unwrap();
-        let hashes: Vec<UriHash> = hosts.iter().map(|host| hash_host(host)).collect();
-        db.insert_entries(&hashes).unwrap();
-        db.insert_pack_meta(NewPackMetaModel {
+        let pack_path = dir.join(PACK_FILE_NAME);
+        let hashes: Vec<u64> = hosts.iter().map(|host| hash_host_u64(host)).collect();
+        let meta = AcepMeta {
             id: id.to_string(),
-            format_version: "1.0".to_string(),
             name: None,
-            entry_count: hosts.len() as i32,
-            built_at: "2026-09-02T00:00:00Z".to_string(),
-        })
-        .unwrap();
-        std::fs::read(&db_path).unwrap()
+        };
+        write_acep_from_hashes(&pack_path, &hashes, Some(&meta), 1_788_307_200).unwrap();
+        std::fs::read(&pack_path).unwrap()
     }
 
     fn entry(id: &str, version: &str, bytes: &[u8], entry_count: u64) -> BundledPackEntry {
@@ -590,7 +565,7 @@ mod tests {
             size_bytes: bytes.len() as u64,
             entry_count,
             built_at: Some("2026-09-02T00:00:00Z".to_string()),
-            file: format!("{id}/pack.db"),
+            file: format!("{id}/{PACK_FILE_NAME}"),
         }
     }
 
@@ -600,7 +575,7 @@ mod tests {
                 .unwrap(),
             build_date: "2026-09-02".to_string(),
             generated_at: None,
-            pack_db_format_version: PackDbFormatVersion::try_new("1.0".to_string()).unwrap(),
+            pack_format_version: PackFormatVersion::try_new("1".to_string()).unwrap(),
             packs,
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -608,8 +583,8 @@ mod tests {
     }
 
     fn db_contains(env: &TestEnv, id: &str, host: &str) -> bool {
-        let db = SitePackDB::from(&env.sites_dir.join(id).join("pack.db")).unwrap();
-        db.blocking_result(&hash_host(host)).unwrap().is_blocked()
+        let pack = AcepPack::open(&env.sites_dir.join(id).join(PACK_FILE_NAME), false).unwrap();
+        pack.blocking_result(&hash_host(host)).unwrap().is_blocked()
     }
 
     #[test]
@@ -705,8 +680,8 @@ mod tests {
         let env = setup();
         let dir = env.bundle_dir.join("pack-gaming-free");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("pack.db"), b"not a sqlite database").unwrap();
-        let bytes = std::fs::read(dir.join("pack.db")).unwrap();
+        std::fs::write(dir.join(PACK_FILE_NAME), b"not an acep pack").unwrap();
+        let bytes = std::fs::read(dir.join(PACK_FILE_NAME)).unwrap();
         write_manifest(
             &env,
             vec![entry("pack-gaming-free", "2026.09.02", &bytes, 1)],
@@ -751,7 +726,7 @@ mod tests {
             schema_version: BundleSchemaVersion::try_new(999).unwrap(),
             build_date: "2026-09-02".to_string(),
             generated_at: None,
-            pack_db_format_version: PackDbFormatVersion::try_new("1.0".to_string()).unwrap(),
+            pack_format_version: PackFormatVersion::try_new("1".to_string()).unwrap(),
             packs: vec![],
         };
         std::fs::write(
@@ -964,10 +939,10 @@ mod tests {
             &["host.example.com"],
         );
         let mut pack = entry("pack-gaming-free", "2026.09.02", &bytes, 1);
-        pack.file = "pack-gaming-free/pack.db".to_string();
+        pack.file = format!("pack-gaming-free/{PACK_FILE_NAME}");
         write_manifest(&env, vec![pack]);
         // Remove the artifact so the manifest points at nothing.
-        std::fs::remove_file(env.bundle_dir.join("pack-gaming-free/pack.db")).unwrap();
+        std::fs::remove_file(env.bundle_dir.join("pack-gaming-free").join(PACK_FILE_NAME)).unwrap();
 
         let report = apply_bundled_packs(&env.db);
         assert_eq!(report.rejected().len(), 1);
@@ -986,7 +961,7 @@ mod tests {
   "schema_version": 1,
   "build_date": "2026-09-02",
   "generated_at": "2026-09-02T15:56:25.903535800+00:00",
-  "pack_db_format_version": "1.0",
+  "pack_format_version": "1",
   "packs": [
     {
       "id": "pack-adult-free",
@@ -995,10 +970,10 @@ mod tests {
       "requires_pro": false,
       "content_version": "2026.09.02",
       "sha256": "3b08eaffa5629e43fe72a24c966b8cb8114d4c3710329be423f9a8dd6944eb43",
-      "size_bytes": 2834432,
+      "size_bytes": 1354906,
       "entry_count": 182105,
       "built_at": "2026-09-02T00:00:00Z",
-      "file": "pack-adult-free/pack.db"
+      "file": "pack-adult-free/pack.acep"
     },
     {
       "id": "pack-gaming-free",
@@ -1007,10 +982,10 @@ mod tests {
       "requires_pro": false,
       "content_version": "2026.09.02",
       "sha256": "adcfa7fae10fe4c623cd836cdf64c997627a40c42af6e2234133c9aca0d9e69f",
-      "size_bytes": 958464,
+      "size_bytes": 627370,
       "entry_count": 60849,
       "built_at": "2026-09-02T00:00:00Z",
-      "file": "pack-gaming-free/pack.db"
+      "file": "pack-gaming-free/pack.acep"
     },
     {
       "id": "pack-social-free",
@@ -1019,10 +994,10 @@ mod tests {
       "requires_pro": false,
       "content_version": "2026.09.02",
       "sha256": "e4d77ef5d7d9bf5487ee54843491ef8e9d6484da7c0eef593c9d1c32aad7a3f8",
-      "size_bytes": 1314816,
+      "size_bytes": 761910,
       "entry_count": 83271,
       "built_at": "2026-09-02T00:00:00Z",
-      "file": "pack-social-free/pack.db"
+      "file": "pack-social-free/pack.acep"
     }
   ]
 }"#;
@@ -1032,7 +1007,7 @@ mod tests {
         let manifest: BundledManifest = serde_json::from_str(REAL_EXPORTER_MANIFEST)
             .expect("real exporter manifest must parse");
         assert_eq!(manifest.schema_version.into_inner(), 1);
-        assert_eq!(manifest.pack_db_format_version.as_ref(), "1.0");
+        assert_eq!(manifest.pack_format_version.as_ref(), "1");
         assert_eq!(manifest.build_date, "2026-09-02");
         assert_eq!(manifest.packs.len(), 3);
         let ids: Vec<&str> = manifest.packs.iter().map(|pack| pack.id.as_str()).collect();
@@ -1043,18 +1018,18 @@ mod tests {
         let adult = &manifest.packs[0];
         assert_eq!(adult.content_version.as_ref(), "2026.09.02");
         assert!(!adult.requires_pro, "free packs must not require Pro");
-        assert_eq!(adult.size_bytes, 2_834_432);
+        assert_eq!(adult.size_bytes, 1_354_906);
         assert_eq!(adult.entry_count, 182_105);
-        assert_eq!(adult.file, "pack-adult-free/pack.db");
+        assert_eq!(adult.file, "pack-adult-free/pack.acep");
     }
 
     #[test]
     fn unsafe_manifest_file_path_is_rejected() {
-        assert!(is_safe_relative_path("pack-adult-free/pack.db"));
-        assert!(!is_safe_relative_path("../evil.db"));
-        assert!(!is_safe_relative_path("C:/evil.db"));
-        assert!(!is_safe_relative_path("/abs/pack.db"));
-        assert!(!is_safe_relative_path("a\\b\\pack.db"));
+        assert!(is_safe_relative_path("pack-adult-free/pack.acep"));
+        assert!(!is_safe_relative_path("../evil.acep"));
+        assert!(!is_safe_relative_path("C:/evil.acep"));
+        assert!(!is_safe_relative_path("/abs/pack.acep"));
+        assert!(!is_safe_relative_path("a\\b\\pack.acep"));
         assert!(!is_safe_relative_path(""));
     }
 }

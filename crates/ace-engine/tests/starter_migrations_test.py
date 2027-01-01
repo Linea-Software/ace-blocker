@@ -62,24 +62,38 @@ class StarterMigrationsTest(unittest.TestCase):
             )
 
     def test_installer_bundle_contains_usable_verified_free_packs(self):
+        import struct
+
         bundle = Path(__file__).resolve().parents[3] / "installer" / "bundled-packs"
         manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["pack_format_version"], "1")
         packs = {entry["id"]: entry for entry in manifest["packs"]}
-        for id, count in [("pack-gambling-free", 14), ("pack-streaming-free", 9)]:
-            entry = packs[id]
+        expected_counts = {
+            "pack-adult-free": (182105, 1),
+            "pack-gambling-free": (14, 0),
+            "pack-gaming-free": (60849, 1),
+            "pack-social-free": (83271, 1),
+            "pack-streaming-free": (9, 0),
+        }
+        for pack_id, (count, expected_layout) in expected_counts.items():
+            entry = packs[pack_id]
             file = bundle / entry["file"]
             data = file.read_bytes()
             self.assertFalse(entry["requires_pro"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
             self.assertEqual(len(data), entry["size_bytes"])
-            self.assertEqual(data[:16], b"SQLite format 3\x00")
-            with sqlite3.connect("file:" + str(file) + "?mode=ro", uri=True) as db:
-                self.assertEqual(
-                    db.execute("SELECT COUNT(*) FROM entries").fetchone()[0], count
-                )
-                self.assertEqual(
-                    db.execute("SELECT id FROM pack_meta").fetchone()[0], id
-                )
+            magic, version, layout, flags, entry_count, _built_at, meta_len, reserved, payload_sha = (
+                struct.unpack("<4sHBBQqII32s", data[:64])
+            )
+            self.assertEqual(magic, b"ACEP")
+            self.assertEqual(version, 1)
+            self.assertEqual(layout, expected_layout)
+            self.assertEqual(flags, 0)
+            self.assertEqual(reserved, 0)
+            self.assertEqual(entry_count, count)
+            self.assertEqual(hashlib.sha256(data[64:]).digest(), payload_sha)
+            meta = json.loads(data[64 : 64 + meta_len].decode("utf-8"))
+            self.assertEqual(meta["id"], pack_id)
 
     def test_original_tables_have_final_columns(self):
         with sqlite3.connect(":memory:") as db:

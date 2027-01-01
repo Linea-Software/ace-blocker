@@ -1,15 +1,14 @@
 //! Site pack importer.
 //!
-//! Imports domain blocklists (hosts, wildcard, adblock) into a [`SitePackDB`]:
-//! every domain is hashed with XXH3-64 and inserted into `entries.host_hash`
-//! in batches of [`INSERT_BATCH_SIZE`].
+//! Imports domain blocklists (hosts, wildcard, adblock) into an `ACEP` v1
+//! binary file (`pack.acep`): every domain is hashed with XXH3-64 and streamed
+//! through an [`AcepWriter`] with bounded memory and automatic external
+//! merge-sort for very large custom lists.
 
 use super::stream::{SitePackCreationStatus, SitePackImportPhase, SitePackImportStream};
 use super::{SitePackFormat, SitePackId, SitePackImportError, SitePackSource, SitePackSourceType};
 use ace_core::Percentage;
-use crate::site_pack::site_pack_db::{
-    EntryModel, NewPackMetaModel, SitePackDB, hash_host_i64,
-};
+use ace_site_packs::{AcepMeta, AcepWriter, hash_host_u64};
 
 use ace_domain_blocklist::{DomainLineParsingResult, DomainListFormatKind, detect_format};
 use async_stream::stream;
@@ -28,15 +27,17 @@ use tracing::{info, warn};
 
 use crate::file_download;
 
-/// Number of hashes accumulated before flushing to SQLite (which uses smaller SQL statements).
-const INSERT_BATCH_SIZE: usize = 50_000;
-/// Number of recycled `Vec<EntryModel>` buffers shared between parser and writer.
+/// Number of `u64` hashes accumulated per recycled buffer (~512 KiB).
+const HASH_BATCH_SIZE: usize = 65_536;
+/// Number of recycled `Vec<u64>` buffers shared between parser and writer.
 const WRITER_BUFFER_POOL_SIZE: usize = 3;
 /// A domain/hosts/adblock rule should never need a 16 KiB line. Keep the
 /// parser's memory usage independent from the (up to GiB-sized) input file.
 const MAX_IMPORT_LINE_BYTES: usize = 16 * 1024;
 /// Maximum UTF-8 bytes for an inline list.
 const MAX_INLINE_SOURCE_BYTES: usize = 256 * 1024;
+/// Streaming file read buffer capacity (256 KiB reduces read syscalls on large lists).
+const FILE_READER_CAPACITY: usize = 256 * 1024;
 
 /// Aborts a spawned helper task as soon as the owning import stream is dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -60,6 +61,34 @@ impl Drop for DownloadDirCleanup {
                 "failed to clean temporary site pack download directory {}: {error}",
                 self.0.display()
             );
+        }
+    }
+}
+
+/// Removes a temporary `.acep` staging file once both the importer stream and
+/// the writer thread have dropped it (preventing Windows handle races on cancel).
+struct TempOutputCleanup {
+    path: PathBuf,
+    armed: AtomicBool,
+}
+
+impl TempOutputCleanup {
+    fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            armed: AtomicBool::new(true),
+        })
+    }
+
+    fn disarm(&self) {
+        self.armed.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for TempOutputCleanup {
+    fn drop(&mut self) {
+        if self.armed.load(Ordering::Acquire) {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -92,30 +121,32 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// A bounded producer/consumer pipeline with recycled `Vec<EntryModel>` buffers
-/// and cooperative cancellation: parsing never holds a SQLite writer connection,
-/// steady-state batches perform zero heap allocations, and cancellation stops
-/// the worker promptly without draining queued batches.
-struct BatchWriter {
-    full_tx: Option<mpsc::Sender<Vec<EntryModel>>>,
-    free_rx: mpsc::Receiver<Vec<EntryModel>>,
+/// A bounded producer/consumer pipeline with recycled `Vec<u64>` buffers and
+/// cooperative cancellation feeding [`AcepWriter`].
+struct HashBatchWriter {
+    full_tx: Option<mpsc::Sender<Vec<u64>>>,
+    free_rx: mpsc::Receiver<Vec<u64>>,
     cancel: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<Result<WriteStats, ace_db::error::DBError>>>,
+    worker: Option<std::thread::JoinHandle<Result<WriteStats, ace_site_packs::AcepError>>>,
 }
 
 #[derive(Default)]
 struct WriteStats {
     submitted: usize,
+    unique_entries: u64,
     elapsed: Duration,
 }
 
-impl BatchWriter {
-    fn start(db: SitePackDB) -> Result<Self, SitePackImportError> {
-        let (full_tx, mut full_rx) = mpsc::channel::<Vec<EntryModel>>(WRITER_BUFFER_POOL_SIZE);
-        let (free_tx, free_rx) = mpsc::channel::<Vec<EntryModel>>(WRITER_BUFFER_POOL_SIZE);
+impl HashBatchWriter {
+    fn start(
+        staging_dir: PathBuf,
+        temp_output_cleanup: Arc<TempOutputCleanup>,
+        meta: AcepMeta,
+        built_at_unix: i64,
+    ) -> Result<Self, SitePackImportError> {
+        let (full_tx, mut full_rx) = mpsc::channel::<Vec<u64>>(WRITER_BUFFER_POOL_SIZE);
+        let (free_tx, free_rx) = mpsc::channel::<Vec<u64>>(WRITER_BUFFER_POOL_SIZE);
         for _ in 0..WRITER_BUFFER_POOL_SIZE {
-            // Start empty so small inline lists stay lightweight; large imports
-            // grow up to INSERT_BATCH_SIZE once and recycle those buffers.
             let _ = free_tx.try_send(Vec::new());
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -123,23 +154,42 @@ impl BatchWriter {
         let worker = std::thread::Builder::new()
             .name("ace-site-pack-writer".into())
             .spawn(move || {
+                // Keep cleanup guard alive until after AcepWriter and its output file close.
+                let _temp_guard = temp_output_cleanup;
+                let mut writer = AcepWriter::new(staging_dir);
                 let mut stats = WriteStats::default();
+                let mut cancelled = false;
+
                 while let Some(mut batch) = full_rx.blocking_recv() {
                     if worker_cancel.load(Ordering::Acquire) {
+                        cancelled = true;
                         break;
                     }
                     let started = Instant::now();
-                    let Some(submitted) = flush_entry_batch(&db, &mut batch, &worker_cancel)?
-                    else {
-                        break;
-                    };
-                    stats.submitted += submitted;
+                    let count = batch.len();
+                    writer.extend_from_slice(&batch)?;
+                    stats.submitted += count;
                     stats.elapsed += started.elapsed();
+                    batch.clear();
                     let _ = free_tx.try_send(batch);
                 }
+
+                if cancelled || worker_cancel.load(Ordering::Acquire) {
+                    return Err(ace_site_packs::AcepError::Cancelled);
+                }
+
+                let finish_started = Instant::now();
+                let unique_entries = writer.finish(
+                    &_temp_guard.path,
+                    Some(&meta),
+                    built_at_unix,
+                    &worker_cancel,
+                )?;
+                stats.unique_entries = unique_entries;
+                stats.elapsed += finish_started.elapsed();
                 Ok(stats)
             })
-            .map_err(|error| SitePackImportError::DatabaseFailure {
+            .map_err(|error| SitePackImportError::PackStorageFailure {
                 message: format!("failed to start site pack writer: {error}"),
             })?;
         Ok(Self {
@@ -150,25 +200,25 @@ impl BatchWriter {
         })
     }
 
-    async fn acquire_batch(&mut self) -> Result<Vec<EntryModel>, SitePackImportError> {
+    async fn acquire_batch(&mut self) -> Result<Vec<u64>, SitePackImportError> {
         self.free_rx
             .recv()
             .await
-            .ok_or_else(|| SitePackImportError::DatabaseFailure {
+            .ok_or_else(|| SitePackImportError::PackStorageFailure {
                 message: "site pack writer stopped before returning a batch buffer".to_string(),
             })
     }
 
-    async fn enqueue(&self, batch: Vec<EntryModel>) -> Result<(), SitePackImportError> {
+    async fn enqueue(&self, batch: Vec<u64>) -> Result<(), SitePackImportError> {
         if let Some(sender) = &self.full_tx {
             sender
                 .send(batch)
                 .await
-                .map_err(|_| SitePackImportError::DatabaseFailure {
+                .map_err(|_| SitePackImportError::PackStorageFailure {
                     message: "site pack writer stopped before accepting a batch".to_string(),
                 })
         } else {
-            Err(SitePackImportError::DatabaseFailure {
+            Err(SitePackImportError::PackStorageFailure {
                 message: "site pack writer is closed".to_string(),
             })
         }
@@ -177,35 +227,32 @@ impl BatchWriter {
     async fn finish(mut self) -> Result<WriteStats, SitePackImportError> {
         self.full_tx.take();
         let Some(worker) = self.worker.take() else {
-            return Err(SitePackImportError::DatabaseFailure {
+            return Err(SitePackImportError::PackStorageFailure {
                 message: "site pack writer already joined".to_string(),
             });
         };
         tokio::task::spawn_blocking(move || {
             worker
                 .join()
-                .map_err(|_| SitePackImportError::DatabaseFailure {
+                .map_err(|_| SitePackImportError::PackStorageFailure {
                     message: "site pack writer panicked".to_string(),
                 })?
                 .map_err(Into::into)
         })
         .await
-        .map_err(|error| SitePackImportError::DatabaseFailure {
+        .map_err(|error| SitePackImportError::PackStorageFailure {
             message: format!("failed to await site pack writer shutdown: {error}"),
         })?
     }
 }
 
-impl Drop for BatchWriter {
+impl Drop for HashBatchWriter {
     fn drop(&mut self) {
-        // Signal cooperative cancellation so the writer exits immediately
-        // instead of draining queued batches, while still guaranteeing the
-        // worker has exited before StagedPackCleanup removes the staging dir.
         self.cancel.store(true, Ordering::Release);
         self.full_tx.take();
         if let Some(worker) = self.worker.take() {
             match worker.join() {
-                Ok(Ok(_)) => {}
+                Ok(Ok(_)) | Ok(Err(ace_site_packs::AcepError::Cancelled)) => {}
                 Ok(Err(error)) => warn!(%error, "site pack writer failed during cancellation"),
                 Err(_) => warn!("site pack writer panicked during cancellation"),
             }
@@ -306,18 +353,27 @@ impl Importer {
         Ok(())
     }
 
-    /// Imports the given sources into `db`, reporting progress through the
-    /// returned stream.
-    ///
-    /// The database is rebuilt from scratch: previous entries and metadata
-    /// are dropped before the sources are imported. On success a fresh
-    /// `pack_meta` row is written with the final entry count.
-    pub fn import_sources<'a>(
-        db: &'a SitePackDB,
+    /// Imports the given sources into an `ACEP` v1 file at `output_path`,
+    /// reporting progress through the returned stream.
+    pub fn import_sources(
+        output_path: PathBuf,
         sources: Vec<SitePackSource>,
         temp_dir: PathBuf,
         site_pack_id: SitePackId,
-    ) -> SitePackImportStream<'a> {
+    ) -> SitePackImportStream<'static> {
+        Self::import_sources_with_metadata(output_path, sources, temp_dir, site_pack_id, None, None)
+    }
+
+    /// Like [`Self::import_sources`], with explicit metadata (`pack_name`,
+    /// `built_at_unix`) for deterministic bundle exports.
+    pub fn import_sources_with_metadata(
+        output_path: PathBuf,
+        sources: Vec<SitePackSource>,
+        temp_dir: PathBuf,
+        site_pack_id: SitePackId,
+        pack_name: Option<String>,
+        built_at_unix: Option<i64>,
+    ) -> SitePackImportStream<'static> {
         Box::pin(stream! {
             yield SitePackCreationStatus::Started {
                 site_pack_id: site_pack_id.clone(),
@@ -334,32 +390,42 @@ impl Importer {
                 }
             }
 
-            let db_for_clear = db.clone();
-            match tokio::task::spawn_blocking(move || db_for_clear.clear()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    yield Self::failed(error, SitePackImportPhase::Initializing);
-                    return;
-                }
-                Err(error) => {
-                    yield Self::failed(
-                        SitePackImportError::DatabaseFailure {
-                            message: format!("failed to clear site pack database: {error}"),
-                        },
-                        SitePackImportPhase::Initializing,
-                    );
-                    return;
-                }
+            if let Some(parent) = output_path.parent()
+                && let Err(error) = tokio::fs::create_dir_all(parent).await
+            {
+                yield Self::failed(io_error(error), SitePackImportPhase::Initializing);
+                return;
+            }
+            if let Err(error) = tokio::fs::create_dir_all(&temp_dir).await {
+                yield Self::failed(io_error(error), SitePackImportPhase::Initializing);
+                return;
             }
 
-            let mut writer = match BatchWriter::start(db.clone()) {
+            let temp_output_path = output_path.with_file_name(format!(
+                ".pack.acep.tmp-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let temp_output_cleanup = TempOutputCleanup::new(temp_output_path.clone());
+
+            let meta = AcepMeta {
+                id: site_pack_id.to_string(),
+                name: pack_name,
+            };
+            let timestamp = built_at_unix.unwrap_or_else(|| Utc::now().timestamp());
+
+            let mut writer = match HashBatchWriter::start(
+                temp_dir.clone(),
+                Arc::clone(&temp_output_cleanup),
+                meta,
+                timestamp,
+            ) {
                 Ok(writer) => writer,
                 Err(error) => {
                     yield Self::failed(error, SitePackImportPhase::Importing);
                     return;
                 }
             };
-            let mut entry_batch = match writer.acquire_batch().await {
+            let mut hash_batch = match writer.acquire_batch().await {
                 Ok(batch) => batch,
                 Err(error) => {
                     yield Self::failed(error, SitePackImportPhase::Importing);
@@ -406,8 +472,6 @@ impl Importer {
             let _download_task = if let Some(download_dir_guard) = download_dir.clone() {
                 let sources_for_download = sources.clone();
                 let handle = tokio::spawn(async move {
-                    // Declared first so Rust drops `active_downloads` (closing all
-                    // open `tokio::fs::File` handles) BEFORE dropping the guard.
                     let _dir_guard = download_dir_guard;
                     let mut active_downloads = futures::stream::SelectAll::new();
                     let mut download_percents = vec![0_u32; sources_for_download.len()];
@@ -504,7 +568,6 @@ impl Importer {
                             ready = ready_rx.recv() => {
                                 match ready {
                                     Some(Ok(index)) => {
-                                        // Flush any final download percentage update before parsing.
                                         let download_sum = *download_progress_rx.borrow_and_update();
                                         let progress = compute_overall_progress(
                                             download_sum,
@@ -588,7 +651,7 @@ impl Importer {
                     (
                         kind,
                         total_bytes,
-                        Box::new(BufReader::with_capacity(64 * 1024, file)),
+                        Box::new(BufReader::with_capacity(FILE_READER_CAPACITY, file)),
                     )
                 } else {
                     let kind = inline_format(&source.source, source.format);
@@ -633,11 +696,9 @@ impl Importer {
                         Ok(DomainLineParsingResult::Skip) => {}
                         Ok(DomainLineParsingResult::Domains(domains)) => {
                             for domain in domains {
-                                entry_batch.push(EntryModel {
-                                    host_hash: hash_host_i64(&domain.into_inner()),
-                                });
+                                hash_batch.push(hash_host_u64(&domain.into_inner()));
                                 total_candidate_hashes += 1;
-                                if entry_batch.len() >= INSERT_BATCH_SIZE {
+                                if hash_batch.len() >= HASH_BATCH_SIZE {
                                     let enqueue_started = Instant::now();
                                     let next_batch = match writer.acquire_batch().await {
                                         Ok(batch) => batch,
@@ -649,7 +710,7 @@ impl Importer {
                                             return;
                                         }
                                     };
-                                    let full_batch = std::mem::replace(&mut entry_batch, next_batch);
+                                    let full_batch = std::mem::replace(&mut hash_batch, next_batch);
                                     if let Err(error) = writer.enqueue(full_batch).await {
                                         yield Self::failed(error, SitePackImportPhase::Importing);
                                         return;
@@ -700,66 +761,39 @@ impl Importer {
                 }
             }
 
-            // Flush any remaining hashes across all sources before finishing the single writer.
-            if !entry_batch.is_empty() {
-                if let Err(error) = writer.enqueue(entry_batch).await {
-                    yield Self::failed(error, SitePackImportPhase::Importing);
-                    return;
-                }
+            if !hash_batch.is_empty()
+                && let Err(error) = writer.enqueue(hash_batch).await
+            {
+                yield Self::failed(error, SitePackImportPhase::Importing);
+                return;
             }
 
             let write_stats = match writer.finish().await {
                 Ok(stats) => stats,
                 Err(error) => {
-                    yield Self::failed(error, SitePackImportPhase::Importing);
+                    yield Self::failed(error, SitePackImportPhase::Finalizing);
                     return;
                 }
             };
+
+            if let Err(error) = tokio::fs::rename(&temp_output_path, &output_path).await {
+                yield Self::failed(io_error(error), SitePackImportPhase::Finalizing);
+                return;
+            }
+            temp_output_cleanup.disarm();
+
             info!(
                 site_pack_id = %site_pack_id,
                 sources = sources.len(),
                 candidate_hashes = total_candidate_hashes,
                 submitted_hashes = write_stats.submitted,
+                unique_entries = write_stats.unique_entries,
                 elapsed_ms = import_started.elapsed().as_millis(),
                 enqueue_ms = total_enqueue_time.as_millis(),
-                db_write_ms = write_stats.elapsed.as_millis(),
-                "site pack import pipeline timing"
+                pack_write_ms = write_stats.elapsed.as_millis(),
+                "site pack ACEP import pipeline timing"
             );
 
-            // ── 4. Finalize: write the pack metadata off the async executor ──
-            let db_for_finalize = db.clone();
-            let site_pack_id_for_meta = site_pack_id.to_string();
-            let entry_count = match tokio::task::spawn_blocking(move || {
-                let entry_count = db_for_finalize.count_entries()?;
-                let pack_meta = NewPackMetaModel {
-                    id: site_pack_id_for_meta,
-                    format_version: "1.0".to_string(),
-                    name: None,
-                    entry_count: entry_count as i32,
-                    built_at: Utc::now().to_rfc3339(),
-                };
-                db_for_finalize.insert_pack_meta(pack_meta)?;
-                Ok::<i64, ace_db::error::DBError>(entry_count)
-            })
-            .await
-            {
-                Ok(Ok(count)) => count,
-                Ok(Err(error)) => {
-                    yield Self::failed(error, SitePackImportPhase::Finalizing);
-                    return;
-                }
-                Err(error) => {
-                    yield Self::failed(
-                        SitePackImportError::DatabaseFailure {
-                            message: format!("failed to finalize site pack metadata: {error}"),
-                        },
-                        SitePackImportPhase::Finalizing,
-                    );
-                    return;
-                }
-            };
-
-            info!("site pack {site_pack_id} imported: {entry_count} entries");
             yield SitePackCreationStatus::Completed {
                 site_pack_id,
                 progress: Percentage::new(100.0),
@@ -788,30 +822,6 @@ impl Importer {
             error: error.into().to_string(),
             phase: Some(phase),
         }
-    }
-}
-
-/// Sort by SQLite's signed INTEGER PRIMARY KEY order, then remove duplicates
-/// before binding. This reduces random B-tree writes and repeated SQL work.
-/// Returns `Ok(None)` when cancelled cooperatively mid-batch.
-fn flush_entry_batch(
-    db: &SitePackDB,
-    batch: &mut Vec<EntryModel>,
-    cancel: &AtomicBool,
-) -> Result<Option<usize>, ace_db::error::DBError> {
-    if cancel.load(Ordering::Acquire) {
-        batch.clear();
-        return Ok(None);
-    }
-    batch.sort_unstable_by_key(|row| row.host_hash);
-    batch.dedup_by_key(|row| row.host_hash);
-    let count = batch.len();
-    let completed = db.insert_entry_models_cancellable(batch, cancel)?;
-    batch.clear();
-    if completed {
-        Ok(Some(count))
-    } else {
-        Ok(None)
     }
 }
 

@@ -22,15 +22,23 @@ pub enum SitePackImportError {
     IoFailure { message: String },
     #[error("Failed to parse a line of the source: {message}")]
     ParsingFailure { message: String },
-    #[error("Failed to access the site pack database: {message}")]
-    DatabaseFailure { message: String },
+    #[error("Failed to read or write the site pack archive: {message}")]
+    PackStorageFailure { message: String },
     #[error("Failed to restore the site pack from backup: {message}")]
     BackupFailure { message: String },
 }
 
-impl From<ace_db::error::DBError> for SitePackImportError {
-    fn from(error: ace_db::error::DBError) -> Self {
-        SitePackImportError::DatabaseFailure {
+impl From<ace_core::DBError> for SitePackImportError {
+    fn from(error: ace_core::DBError) -> Self {
+        SitePackImportError::PackStorageFailure {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<ace_site_packs::AcepError> for SitePackImportError {
+    fn from(error: ace_site_packs::AcepError) -> Self {
+        SitePackImportError::PackStorageFailure {
             message: error.to_string(),
         }
     }

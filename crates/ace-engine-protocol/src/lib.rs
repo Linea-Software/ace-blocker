@@ -55,7 +55,7 @@ pub fn shared_data_dir() -> std::io::Result<std::path::PathBuf> {
     }
 }
 
-/// XXH3-64 hash of a host name, matching `ace-engine`'s `site_pack_db::hash_host`.
+/// XXH3-64 hash of a host name, matching `ace-site-packs::hash_host`.
 pub fn hash_host(host: &str) -> u64 {
     xxhash_rust::xxh3::xxh3_64(host.as_bytes())
 }

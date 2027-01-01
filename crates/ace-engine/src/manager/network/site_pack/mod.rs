@@ -19,7 +19,9 @@ use crate::core::{
         SitePackFormat, SitePackImportStream, SitePackSource, SitePackSourceId, SitePackSourceType,
     },
     network_block::site_pack::{
-        SitePackCreationStatus, importer::stream::SitePackImportPhase, site_pack_db::SitePackDB,
+        SitePackCreationStatus,
+        importer::stream::SitePackImportPhase,
+        pack_storage::{AcepPack, PACK_FILE_NAME},
     },
     utils::file_download,
 };
@@ -61,7 +63,7 @@ impl Drop for StagedPackCleanup {
 }
 
 /// The sole local-import coordinator. Keep the live pack in service while its
-/// replacement is parsed, then emit COMPLETED only after the database swap.
+/// replacement is parsed, then emit COMPLETED only after the atomic directory swap.
 fn run_local_import(
     site_pack: Arc<RwLock<SitePack>>,
     sources: Vec<SitePackSource>,
@@ -72,41 +74,24 @@ fn run_local_import(
 ) -> SitePackImportStream<'static> {
     Box::pin(stream! {
         let _sync_guard = sync_guard;
-        let live_dir = site_pack.read().get_db_path().clone();
+        let (live_dir, pack_name) = {
+            let guard = site_pack.read();
+            (guard.get_pack_dir().clone(), guard.get_name().to_string())
+        };
         let stage_dir = live_dir.with_file_name(format!(
             ".{}.staging-{}", site_pack_id, Uuid::new_v4()
         ));
         let _stage_cleanup = StagedPackCleanup(stage_dir.clone());
-
-        let staged_db_path = stage_dir.join("pack.db");
-        let staged_db = match tokio::task::spawn_blocking(move || {
-            SitePackDB::from_staging(&staged_db_path)
-        })
-        .await
-        {
-            Ok(Ok(db)) => db,
-            Ok(Err(error)) => {
-                yield SitePackCreationStatus::Failed {
-                    error: error.to_string(),
-                    phase: Some(SitePackImportPhase::Initializing),
-                };
-                return;
-            }
-            Err(error) => {
-                yield SitePackCreationStatus::Failed {
-                    error: format!("failed to initialize staging database: {error}"),
-                    phase: Some(SitePackImportPhase::Initializing),
-                };
-                return;
-            }
-        };
+        let staged_pack_path = stage_dir.join(PACK_FILE_NAME);
 
         let mut completed = false;
-        for await status in crate::core::network_block::site_pack::Importer::import_sources(
-            &staged_db,
+        for await status in crate::core::network_block::site_pack::Importer::import_sources_with_metadata(
+            staged_pack_path.clone(),
             sources,
             stage_dir.clone(),
             site_pack_id.clone(),
+            Some(pack_name),
+            None,
         ) {
             match status {
                 SitePackCreationStatus::Completed { .. } => completed = true,
@@ -126,15 +111,10 @@ fn run_local_import(
             return;
         }
 
-        // The importer writes pack_meta last. Validate it and close every
-        // staging connection off the async executor before renaming the file.
-        let stage_db_for_finish = stage_dir.join("pack.db");
+        // Verify the staged ACEP artifact off the async executor before activation.
+        let stage_pack_for_verify = staged_pack_path.clone();
         let validation = tokio::task::spawn_blocking(move || {
-            let result = staged_db
-                .get_entry_count()
-                .and_then(|_| staged_db.finish_staging(&stage_db_for_finish));
-            drop(staged_db);
-            result
+            AcepPack::verify(&stage_pack_for_verify).map(|_| ())
         })
         .await;
         match validation {
@@ -148,7 +128,7 @@ fn run_local_import(
             }
             Err(error) => {
                 yield SitePackCreationStatus::Failed {
-                    error: format!("failed to finalize staging database: {error}"),
+                    error: format!("failed to verify staged site pack: {error}"),
                     phase: Some(SitePackImportPhase::Finalizing),
                 };
                 return;
@@ -162,7 +142,7 @@ fn run_local_import(
             let site_pack_id = site_pack_id.clone();
             tokio::task::spawn_blocking(move || {
                 let mut pack = site_pack.write();
-                pack.install_staged_db(&stage_dir).map(|()| {
+                pack.install_staged_pack(&stage_dir).map(|()| {
                     let now = Local::now();
                     pack.set_last_updated_at(now);
                     if let Err(error) = main_db.update_site_pack_last_updated(&site_pack_id, &now) {
@@ -172,7 +152,7 @@ fn run_local_import(
             })
             .await
             .unwrap_or_else(|error| {
-                Err(SitePackImportError::DatabaseFailure {
+                Err(SitePackImportError::PackStorageFailure {
                     message: format!("site pack activation task failed: {error}"),
                 })
             })
@@ -327,7 +307,7 @@ impl NetworkManager {
                 }
             })?;
 
-        let site_pack = SitePack::from(
+        let site_pack = match SitePack::from(
             site_pack_id.clone(),
             None,
             pack_name.to_string(),
@@ -338,7 +318,13 @@ impl NetworkManager {
             &db_path,
             Vec::new(),
             None,
-        )?;
+        ) {
+            Ok(pack) => pack,
+            Err(error) => {
+                let _ = self.db.delete_site_pack(&site_pack_id);
+                return Err(error.into());
+            }
+        };
         let site_pack_arc = Arc::new(RwLock::new(site_pack));
         self.site_packs.insert(site_pack_id, site_pack_arc.clone());
         Ok(site_pack_arc)
@@ -397,7 +383,7 @@ impl NetworkManager {
                 }
             })?;
 
-        // Start unsynced without creating an empty `pack.db` on disk: only a
+        // Start unsynced without creating an empty `pack.acep` on disk: only a
         // completed staged import marks the new local pack as synced.
         let db_path = Settings::get_site_pack_path(&site_pack_id);
         let site_pack_arc = Arc::new(RwLock::new(SitePack::from_unsynced(
@@ -444,14 +430,14 @@ impl NetworkManager {
             });
         }
 
-        let db_path = self
+        let pack_dir = self
             .site_packs
             .get(site_pack_id)
             .ok_or_else(|| NetworkManagerOpErr::SitePackNotFound {
                 id: site_pack_id.clone(),
             })?
             .read()
-            .get_db_path()
+            .get_pack_dir()
             .clone();
 
         self.db.delete_site_pack(site_pack_id).map_err(|error| {
@@ -460,7 +446,7 @@ impl NetworkManager {
             }
         })?;
 
-        self.site_packs.remove(site_pack_id);
+        let removed = self.site_packs.remove(site_pack_id);
 
         self.network_blocks
             .iter_mut()
@@ -469,16 +455,22 @@ impl NetworkManager {
             });
         self.publish_snapshot();
 
-        if let Err(error) = fs::remove_dir_all(db_path.as_path()) {
+        // Release any open pack file handle before deleting the directory on Windows,
+        // even if an in-flight proxy task still holds the prior PolicySnapshot.
+        if let Some(removed_pack) = removed {
+            removed_pack.write().close_pack();
+        }
+
+        if let Err(error) = fs::remove_dir_all(pack_dir.as_path()) {
             error!(
-                "Failed to delete sites list database at {}: {}",
-                db_path.as_path().to_str().unwrap_or_default(),
+                "Failed to delete site pack directory at {}: {}",
+                pack_dir.as_path().to_str().unwrap_or_default(),
                 error
             );
             return Err(NetworkManagerOpErr::InternalError {
                 message: format!(
-                    "failed to delete sites list database directory {}: {}",
-                    db_path.as_path().to_str().unwrap_or_default(),
+                    "failed to delete site pack directory {}: {}",
+                    pack_dir.as_path().to_str().unwrap_or_default(),
                     error
                 ),
             });
@@ -601,13 +593,13 @@ impl NetworkManager {
                     phase: SitePackImportPhase::Restoring,
                 };
 
-                let live_db_path = site_pack_arc_clone.read().get_db_path().clone();
+                let live_pack_dir = site_pack_arc_clone.read().get_pack_dir().clone();
 
                 let stage_result = {
                     let zip_path = zip_path.clone();
                     let pack_id = site_pack_id.clone();
                     tokio::task::spawn_blocking(move || {
-                        SitePack::stage_and_validate_backup(&zip_path, &live_db_path, &pack_id)
+                        SitePack::stage_and_validate_backup(&zip_path, &live_pack_dir, &pack_id)
                     })
                     .await
                     .unwrap_or_else(|error| {
@@ -636,7 +628,7 @@ impl NetworkManager {
                     let pack_id = site_pack_id.clone();
                     tokio::task::spawn_blocking(move || {
                         let mut list = site_pack_arc.write();
-                        let result = list.install_staged_db(&staging_dir);
+                        let result = list.install_staged_pack(&staging_dir);
                         if result.is_ok() {
                             let now = Local::now();
                             let _ = db.update_site_pack_last_updated(&pack_id, &now);

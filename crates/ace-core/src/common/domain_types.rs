@@ -208,9 +208,9 @@ impl SitePackVersion {
 }
 
 validated_string_newtype!(
-    PackDbFormatVersion,
-    PackDbFormatVersionError,
-    "pack DB format version cannot be empty",
+    PackFormatVersion,
+    PackFormatVersionError,
+    "pack format version cannot be empty",
     sanitize = |s| s.trim().to_owned(),
     validate = |s: &str| !s.is_empty()
 );

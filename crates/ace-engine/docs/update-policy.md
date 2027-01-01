@@ -87,8 +87,8 @@ Use `ContentUpdateService::version_is_newer` for semver-style dotted comparison.
 
 1. Register remote metadata before staging. `ContentUpdateService::get_site_packs_to_update(is_pro)` compares installed versions and selects missing packs referenced by configured blocks, including their canonical Extended companions when Pro is active. Ignore hidden packs and do not download Pro content without entitlement.
 2. **Staging (no manager lock)**: For each newer remote pack, download its backup archive to a unique temporary file.
-   Enforce download size and time limits. Extract the SQLite database into a staging directory with traversal protection.
-   Verify that the database opens and contains entries.
+   Enforce download size and time limits. Extract `pack.acep` into a staging directory with traversal and decompressed-size protection.
+   Verify the ACEP v1 header, SHA-256 payload digest, ordering, and non-zero entry count.
 3. **Commit (manager write lock)**: Swap the pack directory atomically (live → old, staged → live).
    Roll back the swap if it fails. Save the new version in the **same** `site_packs` row.
    Keep the pack UUID unchanged to preserve network-block references and join rows.
@@ -116,7 +116,7 @@ unavailable`. A row already backed by usable local rules is kept unless the
   version; versions from the server that are not bundle-style are never
   overwritten (the bundle only fills gaps). Packs the user ignored are never
   resurrected.
-- Mark packs installed from the bundle with a `.bundled` file beside `pack.db`.
+- Mark packs installed from the bundle with a `.bundled` file beside `pack.acep`.
   Online updates and user resync replace the whole directory and clear the marker.
 - Online, the normal per-pack version flow then updates bundled rows like any
   other pack (a bundled row records its content version, so a newer server

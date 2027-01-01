@@ -6,14 +6,14 @@ description = "Site-pack container, outbound download utilities, and streaming b
 
 [features]
 default = ["bundled-sqlite"]
-bundled-sqlite = ["ace-db/bundled-sqlite", "ace-site-packs/bundled-sqlite"]
+bundled-sqlite = ["ace-db/bundled-sqlite"]
 
 [dependencies]
 ace-core = { path = "../ace-core" }
 ace-db = { path = "../ace-db", default-features = false }
 ace-domain-blocklist = { path = "../ace-domain-blocklist" }
 ace-engine-protocol = { path = "../ace-engine-protocol" }
-ace-site-packs = { path = "../ace-site-packs", default-features = false }
+ace-site-packs = { path = "../ace-site-packs" }
 async-stream = "~0.3"
 bytes = { workspace = true }
 chrono = { workspace = true }
@@ -26,10 +26,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zip = { version = "~9.0", default-features = false, features = ["zstd", "deflate"] }
+zip = { version = "~9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-diesel = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }

@@ -8,7 +8,7 @@ pub mod site_pack_types;
 
 pub use common::constants;
 pub use common::domain_types::{
-    ApiKey, BundleSchemaVersion, PackDbFormatVersion, RemoteSitePackId, Sha256Digest,
+    ApiKey, BundleSchemaVersion, PackFormatVersion, RemoteSitePackId, Sha256Digest,
     SitePackVersion,
 };
 pub use common::lock::{Lock, LockState};
