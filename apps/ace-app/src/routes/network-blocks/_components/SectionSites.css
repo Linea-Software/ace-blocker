@@ -3,7 +3,31 @@
 #sites .category-scroll-list {
     max-height: 360px;
     overflow-y: auto;
-    padding-right: 2px;
+    padding-right: 4px;
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+}
+#sites .category-scroll-list::-webkit-scrollbar {
+    width: 7px;
+}
+#sites .category-scroll-list::-webkit-scrollbar-track {
+    background: transparent;
+}
+#sites .category-scroll-list::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--border-strong) 70%, transparent);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+}
+#sites .category-scroll-list::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+#sites .category-scroll-list::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
 }
 #sites .pro-categories {
     border-top: 1px solid var(--border);

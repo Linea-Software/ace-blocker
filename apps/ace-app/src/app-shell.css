@@ -21,8 +21,37 @@
     flex: 1;
     overflow: auto;
     scrollbar-gutter: stable;
+    scrollbar-width: auto;
+    scrollbar-color: auto;
     container-type: inline-size;
     container-name: ace-workspace;
+}
+.workspace:has(> .block-editor-page) {
+    overflow: hidden;
+    scrollbar-gutter: auto;
+}
+.workspace::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+.workspace::-webkit-scrollbar-track {
+    background: transparent;
+}
+.workspace::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--border-strong) 75%, transparent);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+}
+.workspace::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+.workspace::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
 }
 
 /* Acknowledge pending lazy-route navigation without replacing the current page. */

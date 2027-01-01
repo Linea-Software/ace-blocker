@@ -77,6 +77,9 @@ export default function BlockEditor(props: BlockEditorProps) {
     const [dataLoadFailed, setDataLoadFailed] = createSignal(false);
     const [saveConfirmationWarning, setSaveConfirmationWarning] =
         createSignal(false);
+    const [hasMoreBelow, setHasMoreBelow] = createSignal(false);
+    let scrollAreaEl: HTMLDivElement | undefined;
+    let contentColEl: HTMLDivElement | undefined;
 
     function leaveEditor() {
         if (!isSubmitting() && !scheduleEditorOpen()) props.onClose?.();
@@ -232,6 +235,44 @@ export default function BlockEditor(props: BlockEditorProps) {
 
     onSettled(() => {
         document.title = `${canonicalBlock() ? m.edit_block() : m.create_block()} · ${m.app_name()}`;
+        const updateScrollAffordance = () => {
+            if (!scrollAreaEl) {
+                setHasMoreBelow(false);
+                return;
+            }
+            const remaining =
+                scrollAreaEl.scrollHeight -
+                scrollAreaEl.scrollTop -
+                scrollAreaEl.clientHeight;
+            setHasMoreBelow(remaining > 4);
+        };
+        scrollAreaEl?.addEventListener("scroll", updateScrollAffordance, {
+            passive: true,
+        });
+        const resizeObserver =
+            typeof ResizeObserver === "function"
+                ? new ResizeObserver(() => {
+                      updateScrollAffordance();
+                  })
+                : null;
+        if (scrollAreaEl) resizeObserver?.observe(scrollAreaEl);
+        if (contentColEl) resizeObserver?.observe(contentColEl);
+        const mutationObserver =
+            typeof MutationObserver === "function" && contentColEl
+                ? new MutationObserver(() => {
+                      updateScrollAffordance();
+                  })
+                : null;
+        if (contentColEl) {
+            mutationObserver?.observe(contentColEl, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ["open"],
+            });
+        }
+        const rafId = requestAnimationFrame(updateScrollAffordance);
+
         void (async () => {
             try {
                 if (canonicalBlock()) {
@@ -257,15 +298,23 @@ export default function BlockEditor(props: BlockEditorProps) {
                 toast.error(m.failed_to_load_block());
             } finally {
                 setIsLoadingData(false);
-                if (props.initialSection === "schedule") {
-                    queueMicrotask(() => {
+                queueMicrotask(() => {
+                    if (props.initialSection === "schedule") {
                         document
                             .getElementById("block-when")
                             ?.scrollIntoView({ block: "start" });
-                    });
-                }
+                    }
+                    updateScrollAffordance();
+                });
             }
         })();
+
+        return () => {
+            cancelAnimationFrame(rafId);
+            scrollAreaEl?.removeEventListener("scroll", updateScrollAffordance);
+            resizeObserver?.disconnect();
+            mutationObserver?.disconnect();
+        };
     });
 
     async function handleSave() {
@@ -339,7 +388,19 @@ export default function BlockEditor(props: BlockEditorProps) {
             class="block-editor-page"
             aria-label={canonicalBlock() ? m.edit_block() : m.create_block()}
         >
-            <header class="editor-page-header">
+            <div
+                ref={(el) => {
+                    scrollAreaEl = el;
+                }}
+                class="editor-scroll-area"
+            >
+                <div
+                    ref={(el) => {
+                        contentColEl = el;
+                    }}
+                    class="editor-content-column"
+                >
+                    <header class="editor-page-header">
                 <button
                     type="button"
                     class="back-link"
@@ -660,8 +721,17 @@ export default function BlockEditor(props: BlockEditorProps) {
                     </Show>
                 </Show>
             </div>
+                </div>
+            </div>
 
-            <footer class="editor-page-footer">
+            <footer
+                class={{
+                    "editor-page-footer": true,
+                    "has-more-below": hasMoreBelow(),
+                }}
+                data-has-more-below={hasMoreBelow() ? "true" : "false"}
+            >
+                <div class="editor-footer-inner">
                 <div class="footer-status" aria-live="polite">
                     <Show
                         when={!scheduleEditorOpen()}
@@ -718,6 +788,7 @@ export default function BlockEditor(props: BlockEditorProps) {
                               ? m.save()
                               : m.block_button_create_activate()}
                     </Button>
+                </div>
                 </div>
             </footer>
         </main>
